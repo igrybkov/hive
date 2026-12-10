@@ -273,3 +273,14 @@ def test_heartbeat_renews_and_records_session(tmp_path):
     assert claims.read().expires > first
     beat.on_event("implement", AgentEvent("session", session_id="thread-1"))
     assert claims.read().session_id == "thread-1"
+
+
+def test_errors_never_hard_wrap(monkeypatch, capsys):
+    from rich.console import Console
+
+    from hive_cli.ui import console
+
+    monkeypatch.setattr(console, "console", Console(stderr=True, width=20))
+    long = "/a/very/long/path/to/f.yml:2:13: [0].severity"
+    console.error(long)
+    assert long in capsys.readouterr().err

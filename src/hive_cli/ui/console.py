@@ -33,8 +33,12 @@ def warn(msg: str) -> None:
 
 
 def error(msg: str) -> None:
-    """Print error message in red."""
-    console.print(msg, style="bold red")
+    """Print error message in red.
+
+    No hard wraps: errors carry `file:line:col` positions and paths that
+    agents and scripts parse, so a line must stay one line.
+    """
+    console.print(msg, style="bold red", soft_wrap=True)
 
 
 def prompt(msg: str) -> None:
