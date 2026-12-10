@@ -72,8 +72,11 @@ def setup_handoff_symlink(worktree_path: Path, branch: str, main_repo: Path) -> 
 
     Creates:
     1. .claude/handoffs/ directory in main repo (if needed)
-    2. Empty handoff file for the branch (if needed)
-    3. Symlink from worktree/.claude/HANDOFF.md to the handoff file
+    2. Symlink from worktree/.claude/HANDOFF.md to the handoff file
+
+    The handoff file itself is not created: the symlink dangles until a
+    handoff is written through it (or `hive handoff create`/`edit`), so a
+    fresh worktree carries no empty handoff for agents to stumble over.
 
     Args:
         worktree_path: Path to the worktree.
@@ -81,17 +84,13 @@ def setup_handoff_symlink(worktree_path: Path, branch: str, main_repo: Path) -> 
         main_repo: Path to main repository.
 
     Returns:
-        Path to the handoff file in main repo.
+        Path to the handoff file in main repo (it may not exist yet).
     """
     # Ensure handoffs directory exists
     ensure_handoffs_dir(main_repo)
 
     # Get handoff file path
     handoff_file = get_handoff_file(branch, main_repo)
-
-    # Create empty handoff file if it doesn't exist
-    if not handoff_file.exists():
-        handoff_file.touch()
 
     # Create .claude directory in worktree
     worktree_claude_dir = worktree_path / ".claude"

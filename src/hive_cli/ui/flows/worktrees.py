@@ -376,6 +376,7 @@ def run_in_worktree(
     auto_select_branch: str | None = None,
     auto_select_timeout: float = 3.0,
     ctx: pane.PaneContext | None = None,
+    brief_agent: str | None = None,
 ) -> int:
     """Execute command in worktree with optional restart loop.
 
@@ -404,6 +405,8 @@ def run_in_worktree(
         ctx: Pane context (see services.pane.open_pane_context); opened here
             when None. Pass `pane.null_context()` for commands that are not
             agent panes.
+        brief_agent: Agent whose task brief the exec path appends as its
+            first prompt (see services.pane.run_loop).
 
     Returns:
         Exit code (only if restart=False and use_execvp=False).
@@ -438,6 +441,7 @@ def run_in_worktree(
         on_branch_selected=on_branch_selected,
         clear_screen=console.clear,
         progress=console.print,
+        brief_agent=brief_agent,
         confirm_restart=confirm_restart,
         ctx=ctx,
     )

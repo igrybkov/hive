@@ -49,6 +49,7 @@ COMMANDS: dict[str, list[str]] = {
     "config": ["bootstrap"],
     "status": [],
     "task": ["show", "set", "edit", "clear"],
+    "ticket": ["show"],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],
     "rebase-check": [],

@@ -29,6 +29,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..agents import launch
 from ..agents.profiles import resolve_profile_env
 from ..config import get_runtime_settings, get_settings
 from ..core import paths, trace
@@ -279,6 +280,15 @@ def run_with_resume(
         final_cmd = [current_cmd[0], *injected, *current_cmd[1:]]
     else:
         final_cmd = current_cmd
+    if not args:
+        # A fresh session in an issue worktree: hand over the task brief as the
+        # first prompt (agents with a SessionStart hook get [] here).
+        final_cmd = [
+            *final_cmd,
+            *launch.task_prompt_args(
+                current_agent_name, Path.cwd(), settings=get_settings()
+            ),
+        ]
 
     return run_agent(final_cmd, env, ctx)
 
@@ -388,8 +398,13 @@ def _single_run(
     auto_select_timeout: float,
     on_branch_selected: Callable[[str | None], None],
     clear_screen: Callable[[], None],
+    brief_agent: str | None = None,
 ) -> int:
-    """Select a worktree once and run command, replacing the process if possible."""
+    """Select a worktree once and run command, replacing the process if possible.
+
+    brief_agent: on the exec path, append that agent's first-prompt task brief
+    (see agents.launch.task_prompt_args) once the worktree is known.
+    """
     ctx.update(status="selecting")
     success, selected_branch = pick(
         worktree,
@@ -415,6 +430,13 @@ def _single_run(
             # Agent was changed - rebuild command with new agent.
             # Keep original args (everything after the command name).
             final_command = [rt.agent, *command[1:]]
+        if brief_agent:
+            final_command = [
+                *final_command,
+                *launch.task_prompt_args(
+                    rt.agent or brief_agent, Path.cwd(), settings=get_settings()
+                ),
+            ]
         os.execvpe(final_command[0], final_command, child_env())
         # execvp doesn't return, but for type checker:
         return 0
@@ -444,6 +466,7 @@ def run_loop(
     confirm_restart: Callable[[], None] = _noop,
     ctx: PaneContext | None = None,
     restart_floor: RestartFloor | None = None,
+    brief_agent: str | None = None,
 ) -> int:
     """Run command in a worktree, optionally looping with --restart.
 
@@ -479,6 +502,8 @@ def run_loop(
             return, so the pane socket disappears when the loop ends.
         restart_floor: Backoff applied after fast exits in --restart mode
             (default: a real RestartFloor; tests inject a fake clock/sleep).
+        brief_agent: Agent whose first-prompt task brief the exec path
+            appends (None: no brief; the dynamic runner adds its own).
 
     Returns:
         Exit code (only if restart=False and use_execvp=False).
@@ -530,6 +555,7 @@ def run_loop(
             auto_select_timeout=auto_select_timeout,
             on_branch_selected=on_branch_selected,
             clear_screen=clear_screen,
+            brief_agent=brief_agent,
         )
     finally:
         ctx.close()

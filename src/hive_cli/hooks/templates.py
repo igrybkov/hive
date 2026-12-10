@@ -76,28 +76,33 @@ def summary_for(agent: str, payload: dict) -> str | None:
     return prompt.strip().splitlines()[0][:SUMMARY_MAX_LEN]
 
 
-def claude_settings(hive_hook: str) -> dict:
-    """JSON for `claude --settings`: one command hook per event, + Notification."""
-    events = [*CLAUDE_EVENTS, "Notification"]
+def _claude_command(command: str) -> list[dict]:
     # "matcher": "" = fire for every tool / notification type / session source
     # (documented for Notification; undocumented for session events, so always send "").
-    return {
-        "hooks": {
-            e: [
-                {
-                    "matcher": "",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": f"{hive_hook} claude",
-                            "timeout": 5,
-                        }
-                    ],
-                }
-            ]
-            for e in events
+    return [
+        {
+            "matcher": "",
+            "hooks": [{"type": "command", "command": command, "timeout": 5}],
         }
-    }
+    ]
+
+
+def claude_settings(hive_hook: str, *, status: bool = True, task: bool = False) -> dict:
+    """JSON for `claude --settings`.
+
+    status: one `hive-hook claude` hook per event, + Notification.
+    task: a SessionStart `hive-hook task` hook that prints the worktree's task
+    brief; Claude adds SessionStart stdout to the session's context.
+    """
+    hooks: dict[str, list[dict]] = {}
+    if status:
+        for e in [*CLAUDE_EVENTS, "Notification"]:
+            hooks[e] = _claude_command(f"{hive_hook} claude")
+    if task:
+        hooks.setdefault("SessionStart", []).extend(
+            _claude_command(f"{hive_hook} task")
+        )
+    return {"hooks": hooks}
 
 
 def codex_notify(hive_hook: str) -> str:

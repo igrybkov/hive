@@ -20,7 +20,7 @@ of being a review comment.
 | 1 | config | `config/` | settings (pydantic) and per-invocation `RuntimeSettings`; pure: no git, no subprocess | core | git, subprocess |
 | 1 | state | `state/` | `PaneState`, socket protocol, server, client (stdlib only — shared with `hive-hook`) | core | config, pydantic, rich |
 | 1 | hooks | `hooks/` | `hive-hook` entry point; must start in < 30 ms | core, state | everything else |
-| 2 | domain | `git/`, `agents/`, `layout/`, `mux/` | facts and effects on one external system each: git/gh, agent binaries & profiles, the neutral layout model, the multiplexer | core, config, state; `mux → layout` (model only) | each other otherwise; ui, commands, rich, prompt_toolkit |
+| 2 | domain | `git/`, `agents/`, `layout/`, `mux/`, `work/` | facts and effects on one external system each: git/gh, agent binaries & profiles, the neutral layout model, the multiplexer; `work/` holds the `hive work` workflow/step/artifact/finding models and the Jinja environment (pure, no I/O beyond reading workflow files) | core, config, state; `mux → layout` (model only) | each other otherwise; ui, commands, rich, prompt_toolkit |
 | 3 | services | `services/` | use-cases that compose layer 2: provisioning a worktree, running an agent in a pane, session/tab/pane operations, status facts, tasks, handoffs, the session event stream | 0–2 | ui, commands, rich, prompt_toolkit, textual; `print`, `input`, `sys.exit` |
 | 4 | ui | `ui/` | everything that draws or reads keys: console messages, pickers, live boards, the Textual control plane, interactive flows | 0–3 | commands |
 | 5 | cli | `commands/`, `app.py` | cyclopts apps: parse → call services / ui → print → exit code | 0–4 | other `commands/*` modules (except `app` and completion) |
@@ -51,12 +51,17 @@ hive_cli/
            errors.py     HiveError, ProcError
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
+           work.py       the `work:` section (WorkConfig: artifacts, forge_identity, workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
            protocol.py   NDJSON ops (get/set/subscribe/restart/stop/ping/call), encode/decode
            server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets
   git/     repo.py worktree.py status.py github.py analysis.py   (facts + effects on git/gh; no prompts, no prints)
-  agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5); no unified build_command -- see F5 divergences
+  agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
+           (planned) runners for `hive work` steps: one module per agent (claude/copilot/codex) behind the AgentRunner protocol,
+           plus the headless step process with streamed output (an agent launch, so it joins SUBPROCESS_OK)
+  work/    (planned) workflow models + lookup + strict validation with positions, Jinja sandbox/templates,
+           step/outcome/artifact/finding models, JSON Schema export
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
            zellij/       backend.py (CLI calls), kdl.py (render TabSpec/SessionSpec), keybinds.py (render keybind block)
@@ -72,6 +77,8 @@ hive_cli/
             doctor.py    environment() and timings() (phase | ms | spawns) for `hive doctor`
             watch.py     watch_session() → AsyncIterator[SessionEvent]
             tasks.py handoffs.py editors.py
+            tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
+            work/        (planned) ticket sources, artifact stores, forges, claims, the runner and the pure advance()
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*
@@ -82,9 +89,11 @@ hive_cli/
            views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels)
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
-            pane.py tab.py
+            pane.py tab.py ticket.py work.py (planned)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
+           task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's
+                         SessionStart; agents.launch.task_prompt_args passes it as the first prompt to the others
 ```
 
 ## How parts connect

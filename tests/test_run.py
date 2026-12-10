@@ -128,6 +128,83 @@ class TestRunCommand:
             # execvp replaces process, so we check it was called correctly
             mock_execvpe.assert_called_once_with("claude", ["claude"], ANY)
 
+    def test_task_context_is_a_no_op_without_a_task_file(
+        self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
+    ):
+        # The default (task_context on) must launch a plain repo exactly as
+        # before the feature existed.
+        monkeypatch.delenv("HIVE_HOOKS_TASK_CONTEXT")
+        reload_config()
+        with (
+            patch("shutil.which", return_value="/usr/bin/hive-hook"),
+            patch("os.execvpe") as mock_execvpe,
+        ):
+            cli_runner.invoke(app, ["run", "-a", "claude"])
+        mock_execvpe.assert_called_once_with("claude", ["claude"], ANY)
+
+    def test_task_context_adds_claude_session_start_hook(
+        self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
+    ):
+        monkeypatch.setenv("HIVE_HOOKS_TASK_CONTEXT", "true")
+        reload_config()
+        claude_dir = temp_git_repo / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "task.local.md").write_text("# Task: Fix it\n")
+        with (
+            patch("shutil.which", return_value="/usr/bin/hive-hook"),
+            patch("os.execvpe") as mock_execvpe,
+        ):
+            cli_runner.invoke(app, ["run", "-a", "claude"])
+        argv = mock_execvpe.call_args.args[1]
+        assert argv[:2] == ["claude", "--settings"]
+        hooks = json.loads(argv[2])["hooks"]
+        assert list(hooks) == ["SessionStart"]
+        assert hooks["SessionStart"][0]["hooks"][0]["command"].endswith(" task")
+
+    def test_task_context_first_prompt_for_codex(
+        self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
+    ):
+        monkeypatch.setenv("HIVE_HOOKS_TASK_CONTEXT", "true")
+        reload_config()
+        claude_dir = temp_git_repo / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "task.local.md").write_text(
+            "# Task: Fix it\n\n**Issue:** [#9](https://x/9)\n"
+        )
+        # codex has extra_args, so this goes through the dynamic runner.
+        with (
+            patch("shutil.which", return_value="/usr/bin/codex"),
+            patch("os.execvpe") as mock_execvpe,
+            patch("hive_cli.services.pane.run_agent", return_value=0) as mock_run,
+        ):
+            cli_runner.invoke(app, ["run", "-a", "codex"])
+        mock_execvpe.assert_not_called()
+        argv = mock_run.call_args.args[0]
+        assert argv[-1].startswith("Task: #9 Fix it.")
+        assert "hive ticket show 9" in argv[-1]
+
+    def test_task_context_first_prompt_on_exec_path(
+        self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
+    ):
+        monkeypatch.setenv("HIVE_HOOKS_TASK_CONTEXT", "true")
+        reload_config()
+        claude_dir = temp_git_repo / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "task.local.md").write_text("# Task: Fix it\n")
+        with (
+            patch("shutil.which", return_value="/usr/bin/copilot"),
+            patch("os.execvpe") as mock_execvpe,
+            patch("hive_cli.services.pane.run_agent", return_value=0) as mock_run,
+        ):
+            cli_runner.invoke(app, ["run", "-a", "copilot"])
+        mock_run.assert_not_called()
+        argv = mock_execvpe.call_args.args[1]
+        assert argv[0] == "copilot"
+        assert argv[-2:] == [
+            "-i",
+            "Task: Fix it. Details are in .claude/task.local.md.",
+        ]
+
     def test_run_passes_args_to_agent(
         self, cli_runner: CycloptsTestRunner, temp_git_repo
     ):

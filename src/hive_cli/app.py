@@ -75,6 +75,11 @@ LAZY_COMMANDS: list[tuple[str, str, str]] = [
     ),
     ("task", "hive_cli.commands.task:task_app", "Manage agent tasks."),
     (
+        "ticket",
+        "hive_cli.commands.ticket:ticket_app",
+        "Read tickets (GitHub issues for now).",
+    ),
+    (
         "handoff",
         "hive_cli.commands.handoff:handoff_app",
         "Manage branch handoff notes.",

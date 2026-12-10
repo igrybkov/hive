@@ -1,5 +1,8 @@
 """hive-hook <agent> [payload-json]: map an agent hook event to a pane status.
 
+`hive-hook task` is Claude's SessionStart hook: it prints the worktree's task
+brief (hooks/task.py), which Claude adds to the session's context.
+
 Always exits 0.
 """
 
@@ -10,7 +13,7 @@ import os
 import sys
 from pathlib import Path
 
-from hive_cli.hooks import templates
+from hive_cli.hooks import task, templates
 from hive_cli.state import client
 
 
@@ -31,10 +34,26 @@ def read_payload(argv: list[str]) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def print_task(payload: dict) -> int:
+    """Print the task brief for a fresh or compacted session.
+
+    A resumed session already holds it, so `source: resume` prints nothing.
+    """
+    if payload.get("source") == "resume":
+        return 0
+    cwd = payload.get("cwd")
+    brief = task.task_context(Path(cwd) if isinstance(cwd, str) else Path.cwd())
+    if brief:
+        print(brief)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
     if len(argv) < 2:
         return 0
+    if argv[1] == "task":
+        return print_task(read_payload(argv))
     sock = os.environ.get("HIVE_PANE_SOCK")
     if not sock:
         return 0

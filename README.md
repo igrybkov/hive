@@ -117,6 +117,27 @@ never touches your real Gemini config. Each agent's wiring mode is
 configurable per-agent under `agents.configs.<name>.hooks.mode`
 (`cli` | `profile` | `unsupported`).
 
+#### Task brief in issue worktrees
+
+A worktree made from a GitHub issue has `.claude/task.local.md`. When an agent
+starts there, it gets a short brief without being asked:
+
+```
+Task: #42 Fix the login redirect. Run `hive ticket show 42` for the current state.
+```
+
+The brief also carries `.claude/HANDOFF.md` when that file has content.
+Claude gets it from a SessionStart hook (`hive-hook task`, sent in the same
+`--settings` as the status hooks; a resumed session gets nothing new). The
+other agents get it as their first prompt, using
+`agents.configs.<name>.prompt_args` (for example `["-i", "{prompt}"]` for
+Copilot). The prompt goes in only when you pass no arguments of your own.
+Without a task file, nothing changes: every agent starts exactly as before.
+Turn it off with `hooks.task_context: false`.
+
+`hive ticket show <ref>` prints the issue's live text, labels and comments.
+`<ref>` is `42`, `#42` or `gh:owner/repo#42`.
+
 ### `hive zellij`
 
 Open Zellij with an AI agent layout.
@@ -658,6 +679,7 @@ extra_dirs: []
 # Agent lifecycle hooks -> pane status (see "Agent hooks" above).
 hooks:
   enabled: false
+  task_context: true # task brief for agents in issue worktrees
 
 # Env re-read before every agent launch (see "env" below).
 env:

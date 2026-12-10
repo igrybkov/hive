@@ -1,10 +1,10 @@
 # AGENTS.md
 
-This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+This file provides guidance to coding agents (Claude Code, Codex, Copilot, …) when working with code in this repository.
 
 ## What this is
 
-`hive` is a CLI for running AI coding agents (Codex, Gemini, Codex, Copilot, Cursor
+`hive` is a CLI for running AI coding agents (Claude, Gemini, Codex, Copilot, Cursor
 Agent, …) in isolated git worktrees, with a Zellij-based multi-agent layout, agent
 auto-detection, config-profile isolation (separate credentials/history per agent
 per profile), and small git-analysis helpers (`diff`, `rebase-check`,

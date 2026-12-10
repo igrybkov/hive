@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, ClassVar
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import PydanticBaseSettingsSource
 
 from ..core import trace
@@ -30,6 +30,7 @@ from .schema import (
     WorktreesConfig,
     ZellijConfig,
 )
+from .work import WorkConfig
 
 
 class MergedYamlSource(PydanticBaseSettingsSource):
@@ -92,6 +93,15 @@ class HiveSettings(HiveBaseSettings):
     tabs: Annotated[dict[str, TabConfig], Field(default_factory=dict)]
     hooks: Annotated[HooksConfig, Field(default_factory=HooksConfig)]
     env: Annotated[EnvConfig, Field(default_factory=EnvConfig)]
+    work: Annotated[WorkConfig, Field(default_factory=WorkConfig)]
+
+    @field_validator("work", mode="before")
+    @classmethod
+    def _work_lenient(cls, value: object) -> object:
+        """A bad `work:` section only fails `hive work` (WorkConfig.checked)."""
+        if isinstance(value, WorkConfig):
+            return value
+        return WorkConfig.lenient(value)
 
     @classmethod
     def settings_customise_sources(

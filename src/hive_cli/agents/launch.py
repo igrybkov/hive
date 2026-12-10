@@ -9,7 +9,7 @@ from pathlib import Path
 from .. import config
 from ..core import paths
 from ..core.errors import HiveError
-from ..hooks import templates
+from ..hooks import task, templates
 
 
 def get_extra_dirs_args(agent_name: str, resolved_dirs: list[str]) -> list[str]:
@@ -64,26 +64,56 @@ def hive_hook_path() -> str:
 
 
 def hook_args(
-    agent_name: str, *, hive_hook: str, settings: config.HiveSettings
+    agent_name: str,
+    *,
+    hive_hook: str,
+    settings: config.HiveSettings,
+    worktree: Path | None = None,
 ) -> list[str]:
     """CLI args wiring `agent_name`'s own hook mechanism to `hive_hook`.
 
-    [] unless settings.hooks.enabled and the agent's hooks.mode is "cli":
     claude -> ["--settings", <compact JSON of templates.claude_settings(...)>]
-    codex  -> ["-c", codex_notify(hive_hook)]
+      with the status hooks when settings.hooks.enabled and the agent's
+      hooks.mode is "cli", plus the SessionStart task hook when
+      settings.hooks.task_context, hive-hook was found, and `worktree`
+      (default: cwd) has a task brief -- so a plain repo launches
+      exactly as before.
+    codex  -> ["-c", codex_notify(hive_hook)] when hooks are enabled in "cli" mode.
     Gemini's "profile" mode and "unsupported" agents never get CLI args here
     -- see agents/profiles.py:ensure_gemini_hooks for the profile-mode path.
     """
-    if not settings.hooks.enabled:
-        return []
     agent_cfg = settings.agents.configs.get(agent_name, config.AgentConfig())
-    if agent_cfg.hooks.mode != "cli":
-        return []
+    status = settings.hooks.enabled and agent_cfg.hooks.mode == "cli"
     if agent_name == "claude":
+        with_task = (
+            settings.hooks.task_context
+            and bool(hive_hook)
+            and task.task_context(worktree or Path.cwd()) is not None
+        )
+        if not (status or with_task):
+            return []
         payload = json.dumps(
-            templates.claude_settings(hive_hook), separators=(",", ":")
+            templates.claude_settings(hive_hook, status=status, task=with_task),
+            separators=(",", ":"),
         )
         return ["--settings", payload]
-    if agent_name == "codex":
+    if agent_name == "codex" and status:
         return ["-c", templates.codex_notify(hive_hook)]
     return []
+
+
+def task_prompt_args(
+    agent_name: str, worktree: Path, *, settings: config.HiveSettings
+) -> list[str]:
+    """First-prompt args carrying the task brief, for agents without a
+    SessionStart-style hook. [] when task_context is off, the agent has no
+    `prompt_args`, or the worktree has no task file."""
+    if not settings.hooks.task_context:
+        return []
+    agent_cfg = settings.agents.configs.get(agent_name, config.AgentConfig())
+    if not agent_cfg.prompt_args:
+        return []
+    brief = task.task_context(worktree)
+    if brief is None:
+        return []
+    return [a.replace("{prompt}", brief) for a in agent_cfg.prompt_args]

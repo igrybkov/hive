@@ -65,6 +65,9 @@ class AgentConfig(BaseModel):
             (e.g., "--add-dir" for Claude, "--directory" for Cursor).
         profile: Config-dir profile support configuration.
         hooks: How hive wires this agent's hook mechanism to `hive-hook`.
+        prompt_args: How to start a session with a first prompt; "{prompt}"
+            is replaced by the text. [] = the agent gets the task brief some
+            other way (Claude: a SessionStart hook) or not at all.
     """
 
     resume_args: Annotated[list[str], Field(default_factory=list)]
@@ -73,6 +76,7 @@ class AgentConfig(BaseModel):
     extra_dirs_flag: str | None = None
     profile: AgentProfileConfig | None = None
     hooks: Annotated[AgentHooksConfig, Field(default_factory=AgentHooksConfig)]
+    prompt_args: Annotated[list[str], Field(default_factory=list)]
 
 
 class AgentsConfig(HiveBaseSettings):
@@ -393,11 +397,15 @@ class HooksConfig(HiveBaseSettings):
     Attributes:
         enabled: When true, hive injects hook wiring per launch (or into a
             named profile) so agent lifecycle events reach the pane socket.
+        task_context: When true, an agent started in an issue worktree gets
+            the task brief: Claude through a SessionStart hook, other agents
+            as their first prompt (see `AgentConfig.prompt_args`).
     """
 
     model_config = SettingsConfigDict(env_prefix="HIVE_HOOKS_")
 
     enabled: bool = False
+    task_context: bool = True
 
 
 class EnvConfig(HiveBaseSettings):
