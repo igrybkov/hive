@@ -10,9 +10,17 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    model_validator,
+)
 from pydantic_settings import SettingsConfigDict
 
+from ..core.errors import HiveError
 from .base import HiveBaseSettings
 
 
@@ -79,3 +87,35 @@ class WorkConfig(HiveBaseSettings):
     forge_identity: Annotated[
         ForgeIdentityConfig, Field(default_factory=ForgeIdentityConfig)
     ]
+    # Set when the YAML `work:` section was invalid and defaults stand in.
+    _problems: list[str] = PrivateAttr(default_factory=list)
+
+    @classmethod
+    def lenient(cls, value: object) -> WorkConfig:
+        """Validate `work:`, or fall back to defaults and keep the problems.
+
+        A typo in `work:` must not break `hive wt`, `hive run` and the rest;
+        `hive work` commands call `checked()` and refuse to run instead.
+        """
+        try:
+            return cls.model_validate(value if value is not None else {})
+        except ValidationError as exc:
+            fallback = cls()
+            fallback._problems = [
+                "work."
+                + ".".join(str(p) for p in err["loc"])
+                + ": "
+                + err["msg"].removeprefix("Value error, ")
+                for err in exc.errors()
+            ]
+            return fallback
+
+    def checked(self) -> WorkConfig:
+        """This config, or a HiveError listing what is wrong with `work:`."""
+        if self._problems:
+            raise HiveError(
+                "invalid work: section in hive config:\n  "
+                + "\n  ".join(self._problems),
+                hint="run `hive config schema` for the allowed keys",
+            )
+        return self

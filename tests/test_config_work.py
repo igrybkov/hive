@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from hive_cli.config import deep_merge, get_settings, reset_settings
 from hive_cli.config.work import ArtifactsConfig, ForgeIdentityConfig, WorkConfig
+from hive_cli.core.errors import HiveError
 
 
 class TestReplaceWholePaths:
@@ -51,6 +52,40 @@ class TestReplaceWholePaths:
                 reset_settings()
         assert artifacts.backend == "forge"
         assert artifacts.s3 is None
+
+
+class TestLenientLoad:
+    def _settings(self, tmp_path, text):
+        repo_file = tmp_path / ".hive.yml"
+        repo_file.write_text(text)
+        with patch(
+            "hive_cli.config.loader.find_config_files", return_value=[repo_file]
+        ):
+            reset_settings()
+            try:
+                return get_settings()
+            finally:
+                reset_settings()
+
+    def test_typo_does_not_break_settings(self, tmp_path):
+        settings = self._settings(
+            tmp_path, "agents:\n  order: [codex]\nwork:\n  artifact: {}\n"
+        )
+        assert settings.agents.order == ["codex"]
+        assert settings.work.artifacts.backend == "local"
+        with pytest.raises(HiveError, match=r"work\.artifact: Extra inputs"):
+            settings.work.checked()
+
+    def test_cross_field_error_is_reported(self, tmp_path):
+        settings = self._settings(tmp_path, "work:\n  artifacts: {backend: s3}\n")
+        with pytest.raises(HiveError, match="needs an 's3:' block"):
+            settings.work.checked()
+
+    def test_valid_section_checks_clean(self, tmp_path):
+        settings = self._settings(
+            tmp_path, "work:\n  workflow_by_label: {bug: bugfix}\n"
+        )
+        assert settings.work.checked().workflow_by_label == {"bug": "bugfix"}
 
 
 class TestWorkModels:
