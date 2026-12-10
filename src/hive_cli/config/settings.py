@@ -30,6 +30,7 @@ from .schema import (
     WorktreesConfig,
     ZellijConfig,
 )
+from .work import WorkConfig
 
 
 class MergedYamlSource(PydanticBaseSettingsSource):
@@ -92,6 +93,7 @@ class HiveSettings(HiveBaseSettings):
     tabs: Annotated[dict[str, TabConfig], Field(default_factory=dict)]
     hooks: Annotated[HooksConfig, Field(default_factory=HooksConfig)]
     env: Annotated[EnvConfig, Field(default_factory=EnvConfig)]
+    work: Annotated[WorkConfig, Field(default_factory=WorkConfig)]
 
     @classmethod
     def settings_customise_sources(
