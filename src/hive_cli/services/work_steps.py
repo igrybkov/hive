@@ -327,7 +327,14 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     )
     body = f"## Summary\n\n{summary.strip()}\n" if summary else ""
     with env.commit_lock:
-        commit_changes(env.worktree, f"{run.path}: {_first_line(summary) or outcome}")
+        failed = commit_changes(
+            env.worktree, f"{run.path}: {_first_line(summary) or outcome}"
+        )
+    if failed:
+        # Never retry unsigned: an error retries the step with backoff, and
+        # the changes stay in the worktree for the next commit.
+        meta.outcome = "error"
+        body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
     return Artifact(meta=meta, body=body), None
 
 
@@ -339,15 +346,20 @@ def _first_line(text: str) -> str:
     return ""
 
 
-def commit_changes(worktree: Path, message: str) -> bool:
+def commit_changes(worktree: Path, message: str) -> str | None:
     """The runner commits after agent steps; agents never do. No changes, no
-    commit. Uses the user's git identity and signing."""
+    commit. Uses the user's git identity and signing. Returns git's error
+    text when `add` or `commit` fails, else None."""
     git = ["git", "-C", str(worktree)]
-    if not proc.run([*git, "add", "-A"], timeout=60).ok:
-        return False
+    added = proc.run([*git, "add", "-A"], timeout=60)
+    if not added.ok:
+        return (added.stderr or added.stdout).strip() or "git add failed"
     if proc.run([*git, "diff", "--cached", "--quiet"], timeout=60).ok:
-        return False
-    return proc.run([*git, "commit", "-q", "-m", message], timeout=120).ok
+        return None
+    done = proc.run([*git, "commit", "-q", "-m", message], timeout=120)
+    if not done.ok:
+        return (done.stderr or done.stdout).strip() or "git commit failed"
+    return None
 
 
 def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:

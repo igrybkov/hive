@@ -224,3 +224,52 @@ class TestCommands:
         assert "## implement  round 1, attempt 1: pass" in shown.output
         status = runner.invoke(app, ["work", "status"])
         assert "local:1" in status.output and "done" in status.output
+
+
+def test_stopped_run_resumes_from_artifacts(repo):
+    class Interrupting(FakeAgent):
+        def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+            if env["HIVE_WORK_STEP"] == "verify/review":
+                raise KeyboardInterrupt
+            return super().__call__(
+                runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event
+            )
+
+    # Round 1: test fails, fixer runs; round 2: test passes, review is cut.
+    with pytest.raises(KeyboardInterrupt):
+        _run(repo, Interrupting())
+    root = work_local.work_root(repo)
+    assert work_local.LocalClaims(root / "runs" / "1").read() is None
+    assert work_local.LocalTickets(root / "tickets").get("1").status == "ready"
+
+    again = FakeAgent()
+    report = _run(repo, again)
+    assert report.finished == "done"
+    assert [c["step"] for c in again.calls] == ["verify/review"]
+
+
+def test_failed_commit_is_an_error_not_silent(repo):
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'agent returned an error' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    report = _run(repo, FakeAgent())
+    assert report.finished == "needs-human"
+    impl = [m for m in report.artifacts if m.step == "implement"]
+    assert [m.outcome for m in impl] == ["error"] * 4
+    store = work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
+    body = next(a.body for a in store.all() if a.meta.step == "implement")
+    assert "Commit failed" in body and "agent returned an error" in body
+
+
+def test_heartbeat_renews_and_records_session(tmp_path):
+    claims = work_local.LocalClaims(tmp_path)
+    claim = claims.acquire("me:1:r", "implement", ttl=0.3)
+    beat = work_run.Heartbeat(claims, claim, ttl=0.3)
+    first = claims.read().expires
+    with beat:
+        import time
+
+        time.sleep(0.35)
+    assert claims.read().expires > first
+    beat.on_event("implement", AgentEvent("session", session_id="thread-1"))
+    assert claims.read().session_id == "thread-1"

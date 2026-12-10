@@ -8,6 +8,7 @@ stops (crash, Ctrl+C, reboot) continues from its artifacts next time.
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -167,6 +168,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     claims = work_local.LocalClaims(run_dir)
     run_id = uuid.uuid4().hex[:8]
     claim = claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)
+    beat = Heartbeat(claims, claim)
     tickets.set_status(ticket.id, "in-progress")
     base = render.base_context(
         render.TicketVars(
@@ -192,7 +194,10 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         base_ctx=base,
         runners=opts.runners or agent_runners.RUNNERS,
         launch=opts.launch or work_steps.headless.run,
-        on_event=opts.on_event,
+        on_event=lambda step, event: (
+            beat.on_event(step, event),
+            opts.on_event(step, event),
+        ),
         run_dir=run_dir,
         preamble_file=source.folder / wf_validate.PREAMBLE_FILE
         if source.is_folder
@@ -200,9 +205,14 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         step_agents=_step_agents(model),
     )
     try:
-        nxt = _loop(env, model, store, claims, claim, opts)
+        nxt = _loop(env, model, store, beat, opts)
+    except BaseException:
+        # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
+        # ticket is ready to continue.
+        tickets.set_status(ticket.id, "ready")
+        raise
     finally:
-        claims.release(claim)
+        claims.release(beat.claim)
     status: TicketStatus = _FINAL_STATUS.get(nxt.finished or "", "needs-input")
     tickets.set_status(ticket.id, status)
     return RunReport(
@@ -217,6 +227,45 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     )
 
 
+class Heartbeat:
+    """Keeps the claim alive while steps run (a step can outlast the TTL),
+    and records each agent's session id in it as soon as it is known."""
+
+    def __init__(self, claims: work_local.LocalClaims, claim, ttl: float = CLAIM_TTL):
+        self.claims = claims
+        self.claim = claim
+        self.ttl = ttl
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def renew(self, **changes: str | None) -> None:
+        with self._lock:
+            self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+
+    def on_event(self, step: str, event: AgentEvent) -> None:
+        if event.kind == "session" and event.session_id:
+            self.renew(session_id=event.session_id)
+
+    def _beat(self) -> None:
+        while not self._stop.wait(self.ttl / 3):
+            try:
+                self.renew()
+            except HiveError:
+                return  # taken over: the next renew() between steps raises
+
+    def __enter__(self) -> Heartbeat:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+
+
 def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
     out = {}
     for a in found:
@@ -225,7 +274,7 @@ def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
     return out
 
 
-def _loop(env, model, store, claims, claim, opts: Options) -> engine.Next:
+def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:
     while True:
         found = store.all()
         _refresh(env, found, store)
@@ -244,14 +293,23 @@ def _loop(env, model, store, claims, claim, opts: Options) -> engine.Next:
                 reason="interactive steps need a pane; rerun with --headless",
             )
         _wait_after_errors(nxt.runs, opts)
-        claim = claims.renew(claim, CLAIM_TTL, step=nxt.runs[0].path)
+        beat.renew(step=nxt.runs[0].path)
         for run in nxt.runs:
             opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
-        with ThreadPoolExecutor(max_workers=len(nxt.runs)) as pool:
+        with beat, ThreadPoolExecutor(max_workers=len(nxt.runs)) as pool:
             results = list(pool.map(lambda r: work_steps.execute(env, r), nxt.runs))
         for run, (artifact, log) in zip(nxt.runs, results):
-            store.put(artifact, log=log)
+            _store(store, artifact, log, opts)
             opts.progress(f"  {run.path}: {artifact.meta.outcome}")
+
+
+def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
+    try:
+        store.put(artifact, log=log)
+    except FileExistsError:
+        # Someone else wrote this (step, round, attempt) first. Artifacts are
+        # final: keep theirs, and let the next advance() read it.
+        opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
 
 
 def _wait_after_errors(runs, opts: Options) -> None:

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ...services.work_ops import RunRow
-from ...services.work_run import RunReport
 from ...services.workflows import Preview
-from ...work.artifacts import Artifact, Finding
 from ...work.lookup import WorkflowSource
 from ...work.validate import LoadedWorkflow
+
+if TYPE_CHECKING:
+    from ...services.work_ops import RunRow
+    from ...services.work_run import RunReport
+    from ...work.artifacts import Artifact, Finding
 
 
 def display_path(path: Path, cwd: Path) -> str:

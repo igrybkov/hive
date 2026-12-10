@@ -14,7 +14,7 @@ from cyclopts import App, Parameter
 
 from ..core.errors import HiveError
 from ..git import get_main_repo
-from ..services import work_ops, work_run, workflows
+from ..services import workflows
 from ..ui.console import error
 from ..ui.views import work as work_views
 
@@ -118,6 +118,8 @@ def start(
     ticket
         Ticket reference: local:ID (a markdown file in the work tickets folder).
     """
+    from ..services import work_run
+
     if ticket is None:
         work_app.help_print([])
         return
@@ -158,6 +160,8 @@ def done(
     verdict
         pass or fail.
     """
+    from ..services import work_ops
+
     try:
         note = work_ops.done(verdict, summary, findings)
     except HiveError as exc:
@@ -191,6 +195,8 @@ def findings(
     ticket
         Ticket reference; inside a step, the current run.
     """
+    from ..services import work_ops
+
     try:
         run_dir = work_ops.run_dir_for(ticket, _repo_root())
     except HiveError as exc:
@@ -212,6 +218,8 @@ def show(ticket: str) -> None:
     ticket
         Ticket reference: local:ID.
     """
+    from ..services import work_ops
+
     try:
         run_dir = work_ops.run_dir_for(ticket, _repo_root())
     except HiveError as exc:
@@ -222,6 +230,8 @@ def show(ticket: str) -> None:
 @work_app.command(name="status")
 def status() -> None:
     """List this repo's runs: status, last step, cost, and who runs them."""
+    from ..services import work_ops
+
     root = _repo_root()
     if root is None:
         _fail(HiveError("hive work status needs a git repository"))
