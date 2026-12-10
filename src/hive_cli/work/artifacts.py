@@ -7,7 +7,7 @@ runs readable when the format grows.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import yaml
@@ -84,10 +84,7 @@ class ArtifactMeta(BaseModel):
     options: list[str] = Field(default_factory=list)
     created: str = Field(
         default_factory=lambda: (
-            datetime.now(timezone.utc)
-            .replace(microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
+            datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         )
     )
     findings: list[Finding] = Field(default_factory=list)

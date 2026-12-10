@@ -239,7 +239,7 @@ def _meta(env: StepEnv, run: RunStep, outcome: Outcome, **kw: Any) -> ArtifactMe
 def read_outbox(path: Path) -> dict | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
 
 

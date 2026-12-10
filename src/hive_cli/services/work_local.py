@@ -169,7 +169,7 @@ class LocalClaims:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             return Claim(**data)
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             return None
 
     def _text(self, claim: Claim) -> str:

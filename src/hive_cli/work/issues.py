@@ -130,7 +130,7 @@ def _value_at(path: Path_, raw: Any) -> Any:
     for part in path:
         try:
             node = node[part]
-        except (KeyError, IndexError, TypeError):
+        except KeyError, IndexError, TypeError:
             return None
     return node
 
