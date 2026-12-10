@@ -1,0 +1,243 @@
+"""advance(): the pure run engine, driven by scripted outcomes.
+
+`drive()` plays the runner: it asks `advance` what to run, writes one
+artifact per run from a script, and repeats until the run finishes or waits.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import yaml
+
+from hive_cli.work.artifacts import ArtifactMeta, Finding
+from hive_cli.work.engine import Next, advance
+from hive_cli.work.models import Workflow
+
+Script = Callable[[str, int, int], str]  # (path, round, attempt) -> outcome
+
+
+def wf(text: str) -> Workflow:
+    return Workflow.model_validate(yaml.safe_load(text))
+
+
+def meta(path, round_, attempt, outcome, kind="agent", findings=()):
+    return ArtifactMeta(
+        ticket="local:1",
+        workflow="t",
+        step=path,
+        kind=kind,
+        round=round_,
+        attempt=attempt,
+        outcome=outcome,
+        findings=list(findings),
+    )
+
+
+def drive(workflow: Workflow, script: Script, limit: int = 50):
+    artifacts: list[ArtifactMeta] = []
+    log: list[tuple[str, int, int]] = []
+    for _ in range(limit):
+        nxt = advance(workflow, artifacts)
+        assert advance(workflow, artifacts) == nxt  # idempotent
+        if nxt.finished or not nxt.runs:
+            return nxt, log, artifacts
+        for run in nxt.runs:
+            outcome = script(run.path, run.round, run.attempt)
+            log.append((run.path, run.round, run.attempt))
+            artifacts.append(meta(run.path, run.round, run.attempt, outcome, run.kind))
+    raise AssertionError("run did not settle")
+
+
+def always(outcome: str) -> Script:
+    return lambda path, r, a: outcome
+
+
+VERIFY = """
+steps:
+  - {name: implement, prompt: x}
+  - name: verify
+    loop:
+      max: 3
+      fix: {resume: implement, prompt: fix it}
+    steps:
+      - name: checks
+        parallel:
+          - {name: test, shell: make test}
+          - {name: review, prompt: review}
+      - {name: gate, shell: "true"}
+  - {name: ready, action: mark_pr_ready}
+"""
+
+
+def test_passes_first_time():
+    nxt, log, _ = drive(wf(VERIFY), always("pass"))
+    assert nxt == Next(finished="done", reason="every step passed")
+    assert [p for p, _, _ in log] == [
+        "implement",
+        "verify/checks/test",
+        "verify/checks/review",
+        "verify/gate",
+        "ready",
+    ]
+
+
+def test_parallel_children_start_together():
+    nxt = advance(wf(VERIFY), [meta("implement", 1, 1, "pass")])
+    assert [r.path for r in nxt.runs] == ["verify/checks/test", "verify/checks/review"]
+
+
+def test_fails_tests_once_then_fixed():
+    def script(path, r, a):
+        return "fail" if (path, r) == ("verify/checks/test", 1) else "pass"
+
+    nxt, log, _ = drive(wf(VERIFY), script)
+    assert nxt.finished == "done"
+    assert ("verify/fix", 1, 1) in log
+    assert ("verify/checks/test", 2, 1) in log
+    # Round 1's gate never ran: the failed parallel block ended the body.
+    assert ("verify/gate", 1, 1) not in log
+
+
+def test_fixer_gets_batched_feedback_and_resume_target():
+    workflow = wf(VERIFY)
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "fail", "shell"),
+        meta("verify/checks/review", 1, 1, "fail"),
+    ]
+    summaries = {("verify/checks/test", 1, 1): "2 tests failed"}
+    (run,) = advance(workflow, arts, summaries=summaries).runs
+    assert (run.path, run.kind, run.round, run.resume) == (
+        "verify/fix",
+        "fix",
+        1,
+        "implement",
+    )
+    assert [f.step for f in run.feedback] == [
+        "verify/checks/test",
+        "verify/checks/review",
+    ]
+    assert run.feedback[0].summary == "2 tests failed"
+
+
+def test_exhausts_max():
+    def script(path, r, a):
+        return "fail" if path == "verify/checks/test" else "pass"
+
+    nxt, log, _ = drive(wf(VERIFY), script)
+    assert nxt.finished == "needs-human"
+    assert nxt.reason == "verify: failed 3 rounds"
+    assert [x for x in log if x[0] == "verify/fix"] == [
+        ("verify/fix", 1, 1),
+        ("verify/fix", 2, 1),
+    ]
+
+
+def test_on_exhausted_fail_fails_the_run():
+    text = VERIFY.replace("max: 3", "max: 2\n      on_exhausted: fail")
+    nxt, _, _ = drive(wf(text), lambda p, r, a: "fail" if "test" in p else "pass")
+    assert nxt.finished == "failed"
+
+
+def _finding(severity="critical", fid="F1"):
+    return Finding(id=fid, path="a.py", severity=severity, body="bad")
+
+
+def test_stop_if_no_progress():
+    text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+    workflow = wf(text)
+    arts = [meta("implement", 1, 1, "pass")]
+    for r in (1, 2):
+        arts += [
+            meta("verify/checks/test", r, 1, "pass", "shell"),
+            meta("verify/checks/review", r, 1, "fail", findings=[_finding()]),
+        ]
+        if r == 1:
+            arts.append(meta("verify/fix", 1, 1, "pass", "fix"))
+    nxt = advance(workflow, arts)
+    assert nxt.finished == "needs-human"
+    assert nxt.reason == "verify: no progress"
+
+
+def test_progress_keeps_looping():
+    text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "pass", "shell"),
+        meta(
+            "verify/checks/review",
+            1,
+            1,
+            "fail",
+            findings=[_finding(fid="F1"), _finding(fid="F2")],
+        ),
+        meta("verify/fix", 1, 1, "pass", "fix"),
+        meta("verify/checks/test", 2, 1, "pass", "shell"),
+        meta("verify/checks/review", 2, 1, "fail", findings=[_finding()]),
+    ]
+    (run,) = advance(wf(text), arts).runs
+    assert (run.path, run.round) == ("verify/fix", 2)
+
+
+def test_error_retries_without_using_a_round():
+    def script(path, r, a):
+        if path == "verify/checks/review" and a <= 2:
+            return "error"
+        return "pass"
+
+    nxt, log, _ = drive(wf(VERIFY), script)
+    assert nxt.finished == "done"
+    reviews = [x for x in log if x[0] == "verify/checks/review"]
+    assert reviews == [
+        ("verify/checks/review", 1, 1),
+        ("verify/checks/review", 1, 2),
+        ("verify/checks/review", 1, 3),
+    ]
+    assert all(r == 1 for _, r, _ in log)
+
+
+def test_errors_give_up_after_retries():
+    nxt, log, _ = drive(wf("steps:\n  - {name: a, prompt: x}\n"), always("error"))
+    assert nxt.finished == "needs-human"
+    assert len(log) == 4  # first try + 3 retries
+
+
+def test_step_that_exits_without_done_fails_the_run():
+    # The runner records a step that exits without `hive work done` as fail.
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n  - {name: b, prompt: y}\n")
+    nxt, log, _ = drive(workflow, lambda p, r, a: "fail" if p == "a" else "pass")
+    assert nxt.finished == "failed"
+    assert nxt.reason == "failed: a"
+    assert log == [("a", 1, 1)]
+
+
+def test_retry_flaky_shell():
+    workflow = wf("steps:\n  - {name: t, shell: make, retry_flaky: 1}\n")
+    nxt, log, _ = drive(workflow, lambda p, r, a: "fail" if a == 1 else "pass")
+    assert nxt.finished == "done"
+    assert log == [("t", 1, 1), ("t", 1, 2)]
+
+
+def test_needs_input_waits_and_answer_continues():
+    workflow = wf("steps:\n  - {name: plan, prompt: x}\n  - {name: b, shell: y}\n")
+    arts = [meta("plan", 1, 1, "needs_input")]
+    nxt = advance(workflow, arts)
+    assert nxt == Next(waiting=("plan",))
+    arts.append(meta("plan", 1, 2, "pass"))
+    (run,) = advance(workflow, arts).runs
+    assert run.path == "b"
+
+
+def test_parallel_waits_for_all_even_after_a_failure():
+    workflow = wf(
+        "steps:\n  - name: p\n    parallel:\n"
+        "      - {name: a, shell: x}\n      - {name: b, shell: y}\n"
+    )
+    nxt = advance(workflow, [meta("p/a", 1, 1, "fail", "shell")])
+    assert [r.path for r in nxt.runs] == ["p/b"]
+    nxt = advance(
+        workflow,
+        [meta("p/a", 1, 1, "fail", "shell"), meta("p/b", 1, 1, "pass", "shell")],
+    )
+    assert nxt.finished == "failed"

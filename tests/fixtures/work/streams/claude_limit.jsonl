@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"7f3c-2"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Claude usage limit reached. Resets at 5pm.","session_id":"7f3c-2"}

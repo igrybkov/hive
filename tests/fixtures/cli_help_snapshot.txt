@@ -477,15 +477,24 @@ Print a ticket's live text and comments.
 │ *  REF --ref  Ticket reference: 123, #123 or gh:owner/repo#123. [required]                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work --help ===
-Usage: hive work COMMAND
+Usage: hive work COMMAND [OPTIONS] [ARGS]
 
 Drive tickets through agent workflows.
 
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ config     Show the workflow a ticket gets and why, and render every template.                   │
+│ done       End the current step (agents call this). Then stop working.                           │
+│ findings   List the run's current findings (each step's latest artifact).                        │
 │ schema     Print the workflow JSON Schema.                                                       │
+│ show       Show every artifact of a ticket's run, oldest first.                                  │
+│ status     List this repo's runs: status, last step, cost, and who runs them.                    │
 │ validate   Validate a workflow file or folder; with no path, every visible workflow.             │
 │ workflows  List workflow names and the file each resolves to (first match wins).                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder).        │
+│ --workflow -w    Workflow name.                                                                  │
+│ --headless       Run interactive steps headless too. [default: False]                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work workflows --help ===
 Usage: hive work workflows
@@ -515,6 +524,39 @@ values and PR text.
 │ *  TICKET --ticket         Ticket reference: 123, #123 or gh:owner/repo#123. [required]          │
 │    WORKFLOW --workflow -w  Workflow name.                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work done --help ===
+Usage: hive work done --verdict LITERAL[PASS, FAIL] [OPTIONS]
+
+End the current step (agents call this). Then stop working.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  --verdict   Did the step's task pass? [choices: pass, fail] [required]                        │
+│    --summary   Markdown file with what you did and why.                                          │
+│    --findings  YAML or JSON list of findings.                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work findings --help ===
+Usage: hive work findings [OPTIONS] [ARGS]
+
+List the run's current findings (each step's latest artifact).
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ TICKET --ticket  Ticket reference; inside a step, the current run.                               │
+│ --severity       Only this severity and worse. [choices: critical, major, minor, nit]            │
+│ --status         Only findings with this status. [choices: open, fixed, dismissed]               │
+│ --none           Exit 1 when anything matches (gates). [default: False]                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work show --help ===
+Usage: hive work show TICKET
+
+Show every artifact of a ticket's run, oldest first.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work status --help ===
+Usage: hive work status
+
+List this repo's runs: status, last step, cost, and who runs them.
 === hive handoff --help ===
 Usage: hive handoff COMMAND
 

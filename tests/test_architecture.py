@@ -50,6 +50,7 @@ SUBPROCESS_OK = {
     "mux/tmux/backend.py",
     "commands/zellij.py",
     "commands/session.py",
+    "agents/headless.py",  # hive work step: streamed agent output, read per line
 }
 EXIT_PRINT_OK = {"ui", "commands", "app", "hooks"}
 MAX_LINES = 600

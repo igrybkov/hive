@@ -113,12 +113,12 @@ def setup_handoff_symlink(worktree_path: Path, branch: str, main_repo: Path) -> 
         symlink_path.symlink_to(handoff_file)
 
     # The symlink is hive's, not the project's: keep `git add -A` from staging it.
-    _exclude_from_git(worktree_path, HANDOFF_SYMLINK)
+    exclude_from_git(worktree_path, HANDOFF_SYMLINK)
 
     return handoff_file
 
 
-def _exclude_from_git(worktree_path: Path, rel_path: str) -> None:
+def exclude_from_git(worktree_path: Path, rel_path: str) -> None:
     """Add ``rel_path`` to the repository's ``info/exclude`` file.
 
     ``git rev-parse --git-path info/exclude`` resolves to the shared exclude

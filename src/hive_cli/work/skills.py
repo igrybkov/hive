@@ -74,3 +74,16 @@ def known_names(
             names.update(p.parent.name for p in d.glob("*/SKILL.md"))
             names.update(p.stem for p in d.glob("*.md"))
     return sorted(names)
+
+
+def skill_body(name: str, dirs: list[Path]) -> str | None:
+    """The SKILL.md text without its frontmatter (Copilot's -p can't expand
+    `/name`, so the runner sends the body as the prompt)."""
+    for folder in dirs:
+        path = folder / name / "SKILL.md"
+        if path.is_file():
+            text = path.read_text(encoding="utf-8")
+            if text.startswith("---\n") and "\n---\n" in text[4:]:
+                text = text[4:].partition("\n---\n")[2]
+            return text.strip()
+    return None

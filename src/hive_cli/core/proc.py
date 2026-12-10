@@ -51,7 +51,10 @@ def run(
     except FileNotFoundError:
         result = Result(args, 127, "", f"{args[0]}: command not found")
     except subprocess.TimeoutExpired as exc:
-        result = Result(args, 124, exc.stdout or "", f"timed out after {timeout}s")
+        out = exc.stdout or ""
+        if isinstance(out, bytes):  # TimeoutExpired keeps raw bytes
+            out = out.decode("utf-8", "replace")
+        result = Result(args, 124, out, f"timed out after {timeout}s")
     trace.event(
         "proc", args[0], ms=(time.perf_counter() - started) * 1000, rc=result.returncode
     )

@@ -1,0 +1,2 @@
+nested_loop.yml:6:15: steps[0].steps[0].loop
+  loops cannot nest: artifacts are keyed by a single round number

@@ -1,0 +1,290 @@
+"""advance(): the next actions for a run, from the workflow and its artifacts.
+
+Pure: no files, processes or network. The run's position is never stored;
+it is recomputed from the artifacts every time, so `advance` is re-entrant
+and idempotent. Executors around it run the returned steps and write one
+artifact per (step, round, attempt).
+
+Rules:
+- `steps:` runs children in order; a failed child ends the block.
+- `parallel:` runs children at once and always waits for all of them.
+- A loop runs its body; after a failed round it runs the fixer once with
+  the feedback of every failed step, then runs the body again. It stops when
+  the body passes, at `max`, or when `stop_if_no_progress` sees no drop in
+  blocking problems. Then `on_exhausted` applies.
+- `error` (crash, timeout, limits) retries the same round with attempt+1,
+  up to `error_retries`, then the run needs a human.
+- A shell step that fails retries up to `retry_flaky` times first.
+- `needs_input` waits for an answer; the answer comes back as attempt+1.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from .actions import ActionStepBase
+from .artifacts import ArtifactMeta, Finding
+from .models import AgentStep, Fix, Loop, ParallelBlock, ShellStep, StepsBlock, Workflow
+
+Finish = Literal["done", "failed", "needs-human"]
+
+
+@dataclass(frozen=True)
+class Feedback:
+    """What one failed step reports to the fixer."""
+
+    step: str
+    kind: str
+    summary: str
+    findings: tuple[Finding, ...] = ()
+
+
+@dataclass(frozen=True)
+class RunStep:
+    path: str  # slash path; a loop's fixer is "<block>/fix"
+    kind: str  # agent | shell | action | fix
+    step: Any  # AgentStep | ShellStep | an action model | Fix
+    round: int
+    attempt: int
+    loop_max: int | None = None
+    feedback: tuple[Feedback, ...] = ()
+    resume: str | None = None  # fixer: path of the agent step to resume
+
+
+@dataclass(frozen=True)
+class Next:
+    runs: tuple[RunStep, ...] = ()
+    waiting: tuple[str, ...] = ()  # step paths waiting for an answer
+    finished: Finish | None = None
+    reason: str = ""
+
+
+@dataclass
+class _State:
+    status: Literal["passed", "failed", "pending", "stop"]
+    runs: list[RunStep] = field(default_factory=list)
+    waiting: list[str] = field(default_factory=list)
+    feedback: list[Feedback] = field(default_factory=list)
+    stop: Finish | None = None
+    reason: str = ""
+
+
+class _Index:
+    """Artifacts by (step, round), attempts in order."""
+
+    def __init__(self, metas: Iterable[ArtifactMeta]):
+        self.by_key: dict[tuple[str, int], list[ArtifactMeta]] = {}
+        for meta in sorted(metas, key=lambda m: m.attempt):
+            self.by_key.setdefault((meta.step, meta.round), []).append(meta)
+
+    def attempts(self, path: str, round_: int) -> list[ArtifactMeta]:
+        return self.by_key.get((path, round_), [])
+
+
+def _kind(step: Any) -> str:
+    if isinstance(step, AgentStep):
+        return "agent"
+    if isinstance(step, ShellStep):
+        return "shell"
+    if isinstance(step, ActionStepBase):
+        return "action"
+    return "fix"
+
+
+def _feedback(meta: ArtifactMeta, body_summary: str) -> Feedback:
+    return Feedback(meta.step, meta.kind, body_summary, tuple(meta.findings))
+
+
+@dataclass
+class _Run:
+    """One evaluation of the tree."""
+
+    index: _Index
+    summaries: dict[tuple[str, int, int], str]
+    error_retries: int
+    agent_paths: dict[str, str]  # step name and path -> path, for fix.resume
+
+    def leaf(
+        self,
+        step: Any,
+        path: str,
+        round_: int,
+        loop: Loop | None,
+        extra: dict[str, Any] | None = None,
+    ) -> _State:
+        tries = self.index.attempts(path, round_)
+        run = RunStep(
+            path,
+            _kind(step),
+            step,
+            round_,
+            len(tries) + 1,
+            loop.max if loop else None,
+            **(extra or {}),
+        )
+        if not tries:
+            return _State("pending", runs=[run])
+        last = tries[-1]
+        if last.outcome == "pass":
+            return _State("passed")
+        if last.outcome == "needs_input":
+            return _State("pending", waiting=[path])
+        if last.outcome == "error":
+            errors = sum(1 for m in tries if m.outcome == "error")
+            if errors <= self.error_retries:
+                return _State("pending", runs=[run])
+            return _State(
+                "stop",
+                stop="needs-human",
+                reason=f"{path}: still failing with errors after {errors} tries",
+            )
+        flaky = getattr(step, "retry_flaky", 0)
+        fails = sum(1 for m in tries if m.outcome == "fail")
+        if fails <= flaky:
+            return _State("pending", runs=[run])
+        summary = self.summaries.get(last.key, "")
+        return _State("failed", feedback=[_feedback(last, summary)])
+
+    def node(self, step: Any, prefix: str, round_: int, loop: Loop | None) -> _State:
+        path = f"{prefix}{step.name}"
+        if isinstance(step, (StepsBlock, ParallelBlock)):
+            if step.loop:
+                return self.loop_block(step, path, step.loop)
+            return self.body(step, path, round_, loop)
+        return self.leaf(step, path, round_, loop)
+
+    def body(self, block: Any, path: str, round_: int, loop: Loop | None) -> _State:
+        prefix = f"{path}/" if path else ""
+        if isinstance(block, ParallelBlock):
+            states = [self.node(c, prefix, round_, loop) for c in block.parallel]
+            return _merge_parallel(states)
+        for child in block.steps:
+            state = self.node(child, prefix, round_, loop)
+            if state.status != "passed":
+                return state
+        return _State("passed")
+
+    def loop_block(self, block: Any, path: str, loop: Loop) -> _State:
+        previous: int | None = None
+        for round_ in range(1, loop.max + 1):
+            state = self.body(block, path, round_, loop)
+            if state.status != "failed":
+                return state
+            problems = _problem_count(state.feedback)
+            done = _exhaustion(loop, round_, problems, previous)
+            if done:
+                return _exhausted(loop, path, state, done)
+            previous = problems
+            if loop.fix:
+                fix = self.fixer(loop.fix, path, round_, loop, state.feedback)
+                if fix.status in ("pending", "stop"):
+                    return fix
+        raise AssertionError("unreachable: the last round always exhausts")
+
+    def fixer(
+        self,
+        fix: Fix,
+        path: str,
+        round_: int,
+        loop: Loop,
+        feedback: list[Feedback],
+    ) -> _State:
+        fix_path = f"{path}/fix" if path else "fix"
+        extra = {
+            "feedback": tuple(feedback),
+            "resume": self.agent_paths.get(fix.resume) if fix.resume else None,
+        }
+        state = self.leaf(fix, fix_path, round_, loop, extra)
+        # A fixer that reports `fail` still hands over to the next round:
+        # the checks decide.
+        return _State("passed") if state.status == "failed" else state
+
+
+def _merge_parallel(states: Sequence[_State]) -> _State:
+    stops = [s for s in states if s.status == "stop"]
+    if stops:
+        return stops[0]
+    runs = [r for s in states for r in s.runs]
+    waiting = [w for s in states for w in s.waiting]
+    if runs or waiting:
+        return _State("pending", runs=runs, waiting=waiting)
+    failed = [f for s in states if s.status == "failed" for f in s.feedback]
+    if failed:
+        return _State("failed", feedback=failed)
+    return _State("passed")
+
+
+def _problem_count(feedback: Sequence[Feedback]) -> int:
+    """Blocking findings, or 1 for a failed step that reported none."""
+    total = 0
+    for item in feedback:
+        blocking = sum(1 for f in item.findings if f.blocking)
+        total += blocking or 1
+    return total
+
+
+def _exhaustion(
+    loop: Loop, round_: int, problems: int, previous: int | None
+) -> str | None:
+    """Why a failed round ends the loop, or None to fix and go again."""
+    if round_ == loop.max:
+        return f"failed {loop.max} rounds"
+    if loop.stop_if_no_progress and previous is not None and problems >= previous:
+        return "no progress"
+    return None
+
+
+def _exhausted(loop: Loop, path: str, state: _State, why: str) -> _State:
+    if loop.on_exhausted == "fail":
+        return state  # the loop block fails like any failed block
+    return _State(
+        "stop",
+        feedback=state.feedback,
+        stop="needs-human",
+        reason=f"{path or 'workflow'}: {why}",
+    )
+
+
+def agent_paths(workflow: Workflow) -> dict[str, str]:
+    """Agent step name and slash path -> slash path (for fix.resume)."""
+    out: dict[str, str] = {}
+
+    def walk(steps: Sequence[Any], prefix: str) -> None:
+        for step in steps:
+            path = f"{prefix}{step.name}"
+            if isinstance(step, AgentStep):
+                out.setdefault(step.name, path)
+                out[path] = path
+            for key in ("steps", "parallel"):
+                children = getattr(step, key, None)
+                if isinstance(children, list):
+                    walk(children, f"{path}/")
+
+    walk(workflow.steps, "")
+    return out
+
+
+def advance(
+    workflow: Workflow,
+    artifacts: Iterable[ArtifactMeta],
+    *,
+    summaries: dict[tuple[str, int, int], str] | None = None,
+    error_retries: int = 3,
+) -> Next:
+    """What to do next. `summaries` maps artifact keys to the feedback text a
+    fixer gets (the artifact body's summary); missing keys mean ""."""
+    run = _Run(_Index(artifacts), summaries or {}, error_retries, agent_paths(workflow))
+    if workflow.loop:
+        state = run.loop_block(workflow, "", workflow.loop)
+    else:
+        state = run.body(workflow, "", 1, None)
+    if state.status == "passed":
+        return Next(finished="done", reason="every step passed")
+    if state.status == "failed":
+        failed = ", ".join(f.step for f in state.feedback)
+        return Next(finished="failed", reason=f"failed: {failed}")
+    if state.status == "stop":
+        return Next(finished=state.stop, reason=state.reason)
+    return Next(runs=tuple(state.runs), waiting=tuple(state.waiting))

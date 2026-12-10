@@ -114,6 +114,20 @@ class RuntimeSettings(HiveBaseSettings):
             return True
         return bool(v) if v is not None else False
 
+    # `hive work` step context, set by the runner for agent and shell steps
+    # so `hive work done|findings` know which run and step they belong to.
+    work_run: Annotated[str | None, Field(None, validation_alias="HIVE_WORK_RUN")]
+    work_ticket: Annotated[str | None, Field(None, validation_alias="HIVE_WORK_TICKET")]
+    work_step: Annotated[str | None, Field(None, validation_alias="HIVE_WORK_STEP")]
+    work_round: Annotated[int | None, Field(None, validation_alias="HIVE_WORK_ROUND")]
+    work_attempt: Annotated[
+        int | None, Field(None, validation_alias="HIVE_WORK_ATTEMPT")
+    ]
+    work_outbox: Annotated[
+        Path | None, Field(None, validation_alias="HIVE_WORK_OUTBOX")
+    ]
+    work_dir: Annotated[Path | None, Field(None, validation_alias="HIVE_WORK_DIR")]
+
     zellij_session_name: Annotated[
         str, Field("default", validation_alias="ZELLIJ_SESSION_NAME")
     ]

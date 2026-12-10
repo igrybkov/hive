@@ -1,0 +1,4 @@
+{"type":"assistant.message","data":{"content":"Thinking about it","phase":"commentary"}}
+{"type":"tool.execution_start","data":{"toolName":"shell","message":"hive work done --verdict fail"}}
+{"type":"assistant.message","data":{"content":"Review failed: 2 findings.","phase":"final_answer"}}
+{"type":"result","data":{"sessionId":"c0p-1","usage":{"premiumRequests":1}}}

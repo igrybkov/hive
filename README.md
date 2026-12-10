@@ -478,8 +478,8 @@ hive task --watch                     # every agent's task file
 ### `hive work` (in progress)
 
 `hive work` drives a ticket to a ready PR through a series of agent steps.
-The runner lands in stages; today you can write, check and preview
-workflows:
+The runner lands in stages. Today you can write, check and preview
+workflows, and run local tickets headless:
 
 ```bash
 hive work workflows            # every workflow name and the file it resolves to
@@ -487,7 +487,42 @@ hive work validate [path]      # check one file/folder, or every visible workflo
 hive work config 123           # which workflow #123 gets and why; render every template
 hive work schema               # JSON Schema for workflow files
 hive config schema             # JSON Schema for hive.yml
+
+hive work local:1 --headless   # run local ticket 1 to the end, or continue it
+hive work status               # this repo's runs
+hive work show local:1         # every step's artifact
+hive work findings local:1     # current findings; --none exits 1 if any match
 ```
+
+#### Running a local ticket
+
+A local ticket is a markdown file in
+`$XDG_DATA_HOME/hive/work/<repo>/tickets/<id>.md` (or under
+`work.artifacts.local_dir`):
+
+```markdown
+---
+title: Add a greeting
+labels: [feature]
+---
+Print "hi" on start.
+```
+
+`hive work local:1 --headless` claims the ticket, makes the worktree
+`local-1-add-a-greeting`, and runs the workflow. Each step writes one
+artifact under `runs/<id>/<step>/<round>-<attempt>.md`, with the full log
+next to it. A stopped run continues from its artifacts. Without a forge,
+`open_pr` and `mark_pr_ready` record a skip, so the run ends at a local
+branch plus the report. Interactive steps pause the run until panes land;
+`--headless` runs them headless.
+
+Agents finish a step with `hive work done --verdict pass|fail [--summary F]
+[--findings F]`. A step that exits without it fails. Agents never commit:
+the runner commits their changes after each agent step, with your git
+identity and signing. Agents never push: `git push` is denied for every
+agent, and the agent's environment comes from an allowlist, so it holds no
+forge token and no cloud credentials. Claude, Copilot and Codex run
+headless today.
 
 #### Where workflows come from
 
