@@ -159,7 +159,7 @@ class TestWorktreeExistsReal:
 class TestIsWorktreeDirty:
     def test_clean_worktree_is_not_dirty(self, make_worktree):
         # make_worktree's .claude/HANDOFF.md symlink is deliberately added
-        # to the repo's info/exclude (see handoffs._exclude_from_git), so a
+        # to the repo's info/exclude (see handoffs.exclude_from_git), so a
         # freshly created worktree is genuinely clean, not just "clean but
         # for an untracked file we happen to ignore in this assertion".
         wt_path = make_worktree("feat-a")

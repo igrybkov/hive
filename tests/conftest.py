@@ -130,6 +130,7 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
     xdg_dir.mkdir()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_tmp))
     # Keep argv assertions stable: the task brief (Claude's SessionStart
@@ -139,6 +140,13 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
     monkeypatch.setattr("hive_cli.mux.zellij.backend._session_target", None)
     monkeypatch.setattr("hive_cli.mux.zellij.backend._session_probed", False)
     for var in (
+        "HIVE_WORK_RUN",
+        "HIVE_WORK_TICKET",
+        "HIVE_WORK_STEP",
+        "HIVE_WORK_ROUND",
+        "HIVE_WORK_ATTEMPT",
+        "HIVE_WORK_OUTBOX",
+        "HIVE_WORK_DIR",
         "HIVE_PANE_LABEL",
         "HIVE_PANE_SOCK",
         "HIVE_TRACE",

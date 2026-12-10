@@ -147,11 +147,16 @@ class _Draft:
     message: str = ""
     allowed: tuple[str, ...] = ()
     hint: str | None = None
+    item_model: type[BaseModel] | None = None  # list documents (findings)
 
 
 def _extra(d: _Draft, err: dict, located: Located) -> None:
     key = str(d.path[-1])
-    model = model_at(d.path[:-1], located.data)
+    parent = d.path[:-1]
+    if d.item_model and len(parent) == 1 and isinstance(parent[0], int):
+        model: type[BaseModel] | None = d.item_model
+    else:
+        model = model_at(parent, located.data)
     d.allowed = tuple(model.model_fields) if model else ()
     d.message = f'unknown key "{key}"'
     d.hint = did_you_mean(key, d.allowed)
@@ -218,12 +223,18 @@ _HANDLERS = {
 
 
 def from_validation_error(
-    exc: ValidationError, located: Located, file: Path
+    exc: ValidationError,
+    located: Located,
+    file: Path,
+    *,
+    item_model: type[BaseModel] | None = None,
 ) -> list[Issue]:
+    """Issues for a workflow file; or, with `item_model`, for a document that
+    is a list of `item_model` mappings (the findings input)."""
     issues = []
     for err in exc.errors():
         path = clean_loc(err["loc"], located.data)
-        draft = _Draft(path, located.value_pos(path))
+        draft = _Draft(path, located.value_pos(path), item_model=item_model)
         _HANDLERS.get(err["type"], _other)(draft, err, located)
         issues.append(
             Issue(

@@ -8,7 +8,7 @@ from conftest import git
 
 from hive_cli.services.handoffs import (
     HANDOFF_SYMLINK,
-    _exclude_from_git,
+    exclude_from_git,
     setup_handoff_symlink,
 )
 
@@ -38,12 +38,12 @@ def test_exclude_preserves_existing_entries_without_trailing_newline(temp_git_re
     exclude = _exclude_file(temp_git_repo)
     exclude.parent.mkdir(parents=True, exist_ok=True)
     exclude.write_text("build/")
-    _exclude_from_git(temp_git_repo, "scratch.txt")
+    exclude_from_git(temp_git_repo, "scratch.txt")
     assert exclude.read_text() == "build/\nscratch.txt\n"
 
 
 def test_exclude_is_a_noop_outside_git(tmp_path):
     plain = tmp_path / "not-a-repo"
     plain.mkdir()
-    _exclude_from_git(plain, "x")
+    exclude_from_git(plain, "x")
     assert list(plain.iterdir()) == []

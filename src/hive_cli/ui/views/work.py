@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ...services.work_ops import RunRow
+from ...services.work_run import RunReport
 from ...services.workflows import Preview
+from ...work.artifacts import Artifact, Finding
 from ...work.lookup import WorkflowSource
 from ...work.validate import LoadedWorkflow
 
@@ -78,3 +81,80 @@ def preview(result: Preview, cwd: Path) -> str:
         else:
             lines.append((item.text or "").rstrip("\n"))
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Runs
+# ---------------------------------------------------------------------------
+
+
+def run_report(report: RunReport, cwd: Path) -> str:
+    lines = [
+        f"{report.ticket.ref}  {report.ticket.title}",
+        f"workflow: {report.workflow}",
+        f"branch:   {report.branch}",
+        f"worktree: {display_path(report.worktree, cwd)}",
+    ]
+    if report.finished:
+        lines.append(f"result:   {report.finished} ({report.reason})")
+    else:
+        lines.append(f"paused:   {report.reason or 'waiting'}")
+        lines += [f"  waiting on: {step}" for step in report.waiting]
+    lines.append(f"steps:    {len(report.artifacts)}")
+    if report.cost_usd:
+        lines.append(f"cost:     ${report.cost_usd:.2f}")
+    return "\n".join(lines) + "\n"
+
+
+def _where(f: Finding) -> str:
+    if f.line is None:
+        return f.path
+    line = f"{f.line[0]}-{f.line[1]}" if isinstance(f.line, list) else f.line
+    return f"{f.path}:{line}"
+
+
+def findings(items: list[tuple[str, Finding]]) -> str:
+    if not items:
+        return "No findings.\n"
+    out = []
+    for step, f in items:
+        out.append(f"{f.id:<4} {f.severity:<8} {f.status:<9} {_where(f)}  [{step}]")
+        out += [f"     {line}" for line in f.body.splitlines()]
+    return "\n".join(out) + "\n"
+
+
+def show(found: list[Artifact]) -> str:
+    if not found:
+        return "No artifacts yet.\n"
+    out = []
+    order = sorted(found, key=lambda a: (a.meta.created, a.meta.key))
+    for art in order:
+        m = art.meta
+        extra = f"  ${m.cost_usd:.2f}" if m.cost_usd else ""
+        out.append(
+            f"## {m.step}  round {m.round}, attempt {m.attempt}: {m.outcome}{extra}"
+        )
+        if m.agent:
+            out.append(f"agent: {m.agent}" + (f" ({m.model})" if m.model else ""))
+        body = art.body.strip()
+        if body:
+            out += ["", body]
+        if m.findings:
+            out += ["", findings([(m.step, f) for f in m.findings]).rstrip()]
+        out.append("")
+    return "\n".join(out)
+
+
+def status(rows: list[RunRow]) -> str:
+    if not rows:
+        return "No runs.\n"
+    out = []
+    for row in rows:
+        claim = f"  running ({row.claimed_by})" if row.claimed_by else ""
+        cost = f"  ${row.cost_usd:.2f}" if row.cost_usd else ""
+        out.append(f"{row.ticket:<10} {row.status:<12} {row.title}{cost}{claim}")
+        if row.last_step:
+            out.append(
+                f"{'':<10} last: {row.last_step} {row.last_outcome}, {row.steps} steps"
+            )
+    return "\n".join(out) + "\n"
