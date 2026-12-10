@@ -1,0 +1,8 @@
+defaults:
+  agent: claud
+steps:
+  - name: a
+    prompt: x
+  - name: b
+    prompt: y
+    mode: headles

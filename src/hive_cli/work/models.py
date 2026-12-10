@@ -1,0 +1,175 @@
+"""Workflow schema: pydantic models are the one source of truth.
+
+A workflow is a tree. The root is a `steps:` block. Each child is a block
+(`steps:` or `parallel:`) or a step, and the key decides which: `prompt` /
+`prompt_file` (agent step), `shell`, `action`, `steps`, `parallel`. There is
+no `type:` field. Every model forbids unknown keys.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Union
+
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
+
+from .actions import ACTIONS
+from .common import AgentName, Duration, ExitCode, Mode, OnExhausted, StepName
+
+# Keys that decide a step's kind, in the order errors list them.
+KIND_KEYS: tuple[str, ...] = (
+    "prompt",
+    "prompt_file",
+    "shell",
+    "action",
+    "steps",
+    "parallel",
+)
+# `prompt` and `prompt_file` are one kind (agent).
+_KIND_OF = {
+    "prompt": "agent",
+    "prompt_file": "agent",
+    "shell": "shell",
+    "action": "action",
+    "steps": "steps",
+    "parallel": "parallel",
+}
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CommonSettings(_Strict):
+    """Fields agent and shell steps share."""
+
+    timeout: Duration | None = None
+    env: dict[str, str] = Field(
+        default_factory=dict, description="Values are Jinja templates (not quoted)"
+    )
+    context: list[str] = Field(
+        default_factory=list,
+        description="Repo path globs the step should read; Jinja templates",
+    )
+
+
+class AgentSettings(CommonSettings):
+    """Fields only agent steps (and `defaults:`) set."""
+
+    agent: AgentName | None = None
+    model: str | None = None
+    mode: Mode | None = None
+
+
+class Defaults(AgentSettings):
+    """`defaults:` at the root: applied to every step that leaves a field unset."""
+
+
+class Fix(_Strict):
+    """The fixer a loop runs once per failed round, with the feedback batch."""
+
+    resume: str | None = Field(
+        default=None,
+        description="Resume this earlier agent step's session instead of a new one",
+    )
+    agent: AgentName | None = None
+    model: str | None = None
+    prompt: str | None = None
+    prompt_file: str | None = None
+
+    @model_validator(mode="after")
+    def _one_prompt(self) -> Fix:
+        if (self.prompt is None) == (self.prompt_file is None):
+            raise ValueError("fix needs exactly one of 'prompt' or 'prompt_file'")
+        if self.resume and (self.agent or self.model):
+            raise ValueError("fix.resume reuses that step's agent and model")
+        return self
+
+
+class Loop(_Strict):
+    max: int = Field(ge=1, le=20, description="Rounds, including the first")
+    stop_if_no_progress: bool = False
+    on_exhausted: OnExhausted = "needs-human"
+    fix: Fix | None = None
+
+
+class AgentStep(AgentSettings):
+    name: StepName
+    prompt: str | None = Field(default=None, description="Jinja template")
+    prompt_file: str | None = Field(
+        default=None, description="Path in the workflow folder; Jinja template"
+    )
+
+
+class ShellStep(CommonSettings):
+    name: StepName
+    shell: str = Field(description="Jinja template; outputs are shell-quoted")
+    exit_codes: list[ExitCode] = Field(default_factory=lambda: [0], min_length=1)
+    pipefail: bool = True
+    retry_flaky: int = Field(default=0, ge=0, le=5)
+
+
+ActionStep = Annotated[
+    Union[tuple(ACTIONS)],  # noqa: UP007 - a runtime tuple needs Union[...]
+    Field(discriminator="action"),
+]
+
+
+class StepsBlock(_Strict):
+    name: StepName
+    steps: list[Step] = Field(min_length=1)
+    loop: Loop | None = None
+
+
+class ParallelBlock(_Strict):
+    name: StepName
+    parallel: list[Step] = Field(min_length=1)
+    loop: Loop | None = None
+
+
+def found_kind_keys(value: Any) -> list[str]:
+    """The kind-deciding keys present in a raw step mapping."""
+    if not isinstance(value, dict):
+        return []
+    return [k for k in KIND_KEYS if k in value]
+
+
+def step_kind(value: Any) -> str | None:
+    """Discriminator: the step's kind tag, or None when it has 0 or 2+ kinds."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump()
+    kinds = {_KIND_OF[k] for k in found_kind_keys(value)}
+    if len(kinds) != 1 or len(found_kind_keys(value)) != 1:
+        return None
+    return kinds.pop()
+
+
+Step = Annotated[
+    Annotated[AgentStep, Tag("agent")]
+    | Annotated[ShellStep, Tag("shell")]
+    | Annotated[ActionStep, Tag("action")]
+    | Annotated[StepsBlock, Tag("steps")]
+    | Annotated[ParallelBlock, Tag("parallel")],
+    Discriminator(
+        step_kind,
+        custom_error_type="step_kind",
+        custom_error_message="a step needs exactly one of: " + ", ".join(KIND_KEYS),
+    ),
+]
+
+STEP_TAGS = frozenset({"agent", "shell", "action", "steps", "parallel"})
+
+
+class Workflow(_Strict):
+    """The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    defaults: Defaults = Field(default_factory=Defaults)
+    steps: list[Step] = Field(min_length=1)
+    loop: Loop | None = None
+
+
+StepsBlock.model_rebuild()
+ParallelBlock.model_rebuild()
+Workflow.model_rebuild()

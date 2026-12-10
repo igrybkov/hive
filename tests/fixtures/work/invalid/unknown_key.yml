@@ -1,0 +1,4 @@
+steps:
+  - name: lint
+    shell: make lint
+    retry_flakey: 1

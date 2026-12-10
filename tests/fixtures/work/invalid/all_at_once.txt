@@ -1,0 +1,30 @@
+all_at_once.yml:2:10: defaults.agent
+  unknown agent "claud"
+  allowed: claude, copilot, codex
+  did you mean "claude"?
+all_at_once.yml:4:5: steps[0]
+  step has no kind key
+  allowed: prompt, prompt_file, shell, action, steps, parallel
+  did you mean "prompt"?
+all_at_once.yml:7:13: steps[1].prompt
+  "ticket" has no attribute "titel"
+  allowed: id, ref, title, body, url, labels, slug, source
+  did you mean "title"?
+all_at_once.yml:8:11: steps[2].name
+  duplicate step name "implement" (first at line 6)
+all_at_once.yml:10:18: steps[2].exit_codes[0]
+  Input should be less than or equal to 255 (found 300)
+all_at_once.yml:12:13: steps[3].action
+  unknown action "open_pull_request"
+  allowed: open_pr, mark_pr_ready
+  did you mean "open_pr"?
+all_at_once.yml:16:21: steps[4].loop.fix.resume
+  fix.resume "implemnt" is not an agent step that runs before this loop
+  allowed: implement
+  did you mean "implement"?
+all_at_once.yml:18:29: steps[4].steps[0].shell
+  unknown template variable "tiket"
+  allowed: artifacts, feedback, findings, loop, pr, repo, step, ticket, workflow
+  did you mean "ticket"?
+all_at_once.yml:18:61: steps[4].steps[0].timeout
+  cannot parse duration '5x'; use 30m, 1h or 90s

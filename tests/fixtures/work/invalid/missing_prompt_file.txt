@@ -1,0 +1,2 @@
+missing_prompt_file.yml:3:18: steps[0].prompt_file
+  prompt_file "prompts/nope.md" not found

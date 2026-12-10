@@ -63,7 +63,7 @@ package map, call-flow diagrams, and process/state-ownership model live in
 |---|---|---|---|
 | 0 | core | `core/` | stdlib only |
 | 1 | config / state / hooks | `config/`, `state/`, `hooks/` | core |
-| 2 | domain | `git/`, `agents/`, `layout/`, `mux/` | 0–1 (`mux → layout` model only) |
+| 2 | domain | `git/`, `agents/`, `layout/`, `mux/`, `work/` | 0–1 (`mux → layout` model only) |
 | 3 | services | `services/` | 0–2; never ui/commands/rich/prompt_toolkit/textual, never print/input/sys.exit |
 | 4 | ui | `ui/` | 0–3; never commands |
 | 5 | cli | `commands/`, `app.py` | 0–4; never other `commands/*` modules |
@@ -77,7 +77,7 @@ etc.) **are** the architecture; change them only together with
 ### Architecture rules
 
 1. **Layers only point down.** core ← config/state/hooks ← git/agents/layout/
-   mux ← services ← ui ← commands. `mux` may import `layout` (model); nothing
+   mux/work ← services ← ui ← commands. `mux` may import `layout` (model); nothing
    else crosses sideways. `tests/test_architecture.py` fails the build
    otherwise.
 2. **Logic lives in `services/`; commands and UIs are adapters.** A command

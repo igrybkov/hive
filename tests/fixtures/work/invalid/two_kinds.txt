@@ -1,0 +1,3 @@
+two_kinds.yml:2:5: steps[0]
+  step has more than one kind key: prompt, shell
+  allowed: prompt, prompt_file, shell, action, steps, parallel

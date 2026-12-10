@@ -1,0 +1,2 @@
+{"type":"thread.started","thread_id":"0199-t2"}
+{"type":"turn.failed","error":{"message":"usage_limit_reached: resets at 2026-12-10T18:00:00Z"}}

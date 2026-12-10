@@ -475,6 +475,153 @@ hive merge-preview 2 -w --interval 30 # simulated merge for agent 2 every 30 s
 hive task --watch                     # every agent's task file
 ```
 
+### `hive work` (in progress)
+
+`hive work` drives a ticket to a ready PR through a series of agent steps.
+The runner lands in stages. Today you can write, check and preview
+workflows, and run local tickets headless:
+
+```bash
+hive work workflows            # every workflow name and the file it resolves to
+hive work validate [path]      # check one file/folder, or every visible workflow
+hive work config 123           # which workflow #123 gets and why; render every template
+hive work schema               # JSON Schema for workflow files
+hive config schema             # JSON Schema for hive.yml
+
+hive work local:1 --headless   # run local ticket 1 to the end, or continue it
+hive work status               # this repo's runs
+hive work show local:1         # every step's artifact
+hive work findings local:1     # current findings; --none exits 1 if any match
+```
+
+#### Running a local ticket
+
+A local ticket is a markdown file in
+`$XDG_DATA_HOME/hive/work/<repo>/tickets/<id>.md` (or under
+`work.artifacts.local_dir`):
+
+```markdown
+---
+title: Add a greeting
+labels: [feature]
+---
+Print "hi" on start.
+```
+
+`hive work local:1 --headless` claims the ticket, makes the worktree
+`local-1-add-a-greeting`, and runs the workflow. Each step writes one
+artifact under `runs/<id>/<step>/<round>-<attempt>.md`, with the full log
+next to it. A stopped run continues from its artifacts. Without a forge,
+`open_pr` and `mark_pr_ready` record a skip, so the run ends at a local
+branch plus the report. Interactive steps pause the run until panes land;
+`--headless` runs them headless.
+
+Agents finish a step with `hive work done --verdict pass|fail [--summary F]
+[--findings F]`. A step that exits without it fails. Agents never commit:
+the runner commits their changes after each agent step, with your git
+identity and signing. Agents never push: `git push` is denied for every
+agent, and the agent's environment comes from an allowlist, so it holds no
+forge token and no cloud credentials. Claude, Copilot and Codex run
+headless today.
+
+#### Where workflows come from
+
+The first match wins, whole. Workflows never merge.
+
+```
+.hive/workflows/<name>.local.yml | <name>.local/   # git-ignored, per machine
+.hive/workflows/<name>.yml | <name>/               # the repo
+~/.config/hive/workflows/<name>.yml | <name>/      # you
+<package>/work/workflows/default.yml               # shipped fallback
+```
+
+A folder holds `workflow.yml` plus optional `prompts/`, `skills/`,
+`partials/` and `preamble.md`. The name is `default` unless you pass
+`--workflow <name>` or a ticket label matches `work.workflow_by_label` (the
+first entry in config order that matches wins).
+
+#### Workflow syntax
+
+Blocks are `steps:` (in order) and `parallel:` (all at once). Any block may
+have a `loop:`. A step's key decides its kind: `prompt:`/`prompt_file:` (an
+agent step), `shell:` or `action:` (`open_pr`, `mark_pr_ready`). There is no
+`type:` field.
+
+```yaml
+# yaml-language-server: $schema=<path to workflow.schema.json>
+defaults:
+  mode: headless
+  agent: claude
+  model: sonnet
+  timeout: 30m
+
+steps:
+  - name: plan
+    model: opus
+    mode: interactive
+    prompt_file: prompts/plan.md
+  - name: implement
+    agent: copilot
+    prompt_file: prompts/implement.md
+  - name: open-draft
+    action: open_pr
+    draft: true
+  - name: verify
+    loop:
+      max: 3
+      stop_if_no_progress: true
+      on_exhausted: needs-human
+      fix: {resume: implement, prompt_file: prompts/fix.md}
+    steps:
+      - name: checks-and-reviews
+        parallel:
+          - {name: lint, shell: "make lint"}
+          - {name: test, shell: "make test", retry_flaky: 1}
+          - {name: security,     prompt_file: prompts/review-security.md}
+          - {name: completeness, prompt_file: prompts/review-completeness.md}
+          - {name: architecture, prompt_file: prompts/review-architecture.md}
+          - {name: code, agent: copilot, prompt_file: prompts/review-code.md}
+      - name: gate
+        shell: "hive work findings --severity critical --status open --none"
+  - name: ready
+    action: mark_pr_ready
+```
+
+Validation is strict and reports every problem at once, with a position, the
+YAML path, what is allowed and a hint:
+
+```
+.hive/workflows/default/workflow.yml:31:13: steps[4].action
+  unknown action "open_pull_request"
+  allowed: open_pr, mark_pr_ready
+  did you mean "open_pr"?
+```
+
+Unknown keys, unknown agents and actions, step names repeated in one block, a
+`fix.resume` that names no earlier agent step, missing `prompt_file`s, bad
+`exit_codes` or `timeout`s, `/skill` prompts the agent can't see, and template
+mistakes all fail before anything runs.
+
+#### Templates
+
+Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and
+body, and `preamble.md` are Jinja2 templates (sandboxed, strict). Variables:
+`ticket` (`id ref title body url labels slug source`), `repo` (`root
+default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`,
+`loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
+every `{{ }}` is shell-quoted; `{{ x | unquoted }}` opts out. `{% include %}`
+looks in the workflow folder, then `~/.config/hive/workflows/_partials/`.
+Every agent step gets a preamble first (replace it with `preamble.md`); it
+wraps the ticket text in delimiters and marks it untrusted.
+
+#### Skills
+
+Write a skill prompt as `/name`; hive translates it for each agent. Give
+workflow skills (in the folder's `skills/`) unique names: on Copilot a
+project skill with the same name hides a workflow skill. Repo skills meant
+for all three agents belong in `.agents/skills/`, with `.claude/skills` as a
+symlink to it: Claude reads only `.claude/skills/` and Codex never reads it.
+
 ### `hive doctor`
 
 ```bash
@@ -680,6 +827,14 @@ extra_dirs: []
 hooks:
   enabled: false
   task_context: true # task brief for agents in issue worktrees
+
+# `hive work` (see "hive work" above). artifacts and forge_identity are
+# replaced whole by a higher config layer, never merged.
+work:
+  workflow_by_label: {} # e.g. {bug: bugfix}
+  artifacts:
+    backend: local # forge | s3 | local
+    # s3: {bucket: agent-work, prefix: hive/, endpoint: ..., region: ...}
 
 # Env re-read before every agent launch (see "env" below).
 env:

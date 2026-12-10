@@ -1,0 +1,2 @@
+yaml_syntax.yml:4:1
+  YAML syntax: expected ',' or ']', but got '<stream end>' (while parsing a flow sequence)

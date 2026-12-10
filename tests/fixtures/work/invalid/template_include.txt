@@ -1,0 +1,2 @@
+template_include.yml:3:13: steps[0].prompt
+  include "partials/rules.md" not found in the workflow folder or $XDG_CONFIG_HOME/hive/workflows/_partials

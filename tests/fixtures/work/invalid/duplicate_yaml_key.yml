@@ -1,0 +1,4 @@
+steps:
+  - name: a
+    prompt: x
+    prompt: y

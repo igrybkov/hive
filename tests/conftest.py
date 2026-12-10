@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,45 @@ def short_tmp():
     shutil.rmtree(path, ignore_errors=True)
 
 
+AGENT_BINARIES = frozenset(
+    {"claude", "codex", "copilot", "gemini", "agent", "cursor-agent"}
+)
+
+
+def _agent_argv0(args) -> str | None:
+    argv = args[0] if args else None
+    if isinstance(argv, (list, tuple)) and argv:
+        name = Path(str(argv[0])).name
+        return name if name in AGENT_BINARIES else None
+    return None
+
+
+@pytest.fixture(autouse=True)
+def no_real_agent_launches(monkeypatch):
+    """Fail any test that would start a real agent binary.
+
+    Tests that mean to exercise a launch patch `os.execvpe` or
+    `services.pane.run_agent` themselves; those patches sit on top of this.
+    """
+    real_popen = subprocess.Popen
+    real_exec = os.execvpe
+
+    class GuardedPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            name = _agent_argv0(args) or _agent_argv0((kwargs.get("args"),))
+            if name:
+                raise AssertionError(f"test tried to launch a real agent: {name}")
+            super().__init__(*args, **kwargs)
+
+    def guarded_exec(file, args, env):
+        if Path(str(file)).name in AGENT_BINARIES:
+            raise AssertionError(f"test tried to exec a real agent: {file}")
+        return real_exec(file, args, env)
+
+    monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
+    monkeypatch.setattr(os, "execvpe", guarded_exec)
+
+
 @pytest.fixture(autouse=True)
 def clean_environment(tmp_path, short_tmp, monkeypatch):
     """Clean environment for all tests.
@@ -90,6 +130,7 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
     xdg_dir.mkdir()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_tmp))
     # Keep argv assertions stable: the task brief (Claude's SessionStart
@@ -99,6 +140,13 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
     monkeypatch.setattr("hive_cli.mux.zellij.backend._session_target", None)
     monkeypatch.setattr("hive_cli.mux.zellij.backend._session_probed", False)
     for var in (
+        "HIVE_WORK_RUN",
+        "HIVE_WORK_TICKET",
+        "HIVE_WORK_STEP",
+        "HIVE_WORK_ROUND",
+        "HIVE_WORK_ATTEMPT",
+        "HIVE_WORK_OUTBOX",
+        "HIVE_WORK_DIR",
         "HIVE_PANE_LABEL",
         "HIVE_PANE_SOCK",
         "HIVE_TRACE",

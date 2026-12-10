@@ -1,0 +1,2 @@
+duplicate_name.yml:4:11: steps[1].name
+  duplicate step name "a" (first at line 2)

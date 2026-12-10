@@ -51,6 +51,7 @@ hive_cli/
            errors.py     HiveError, ProcError
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
+           jsonschema.py hive.schema.json   generated hive.yml schema (`hive config schema`; a test keeps it in step)
            work.py       the `work:` section (WorkConfig: artifacts, forge_identity, workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
@@ -58,10 +59,17 @@ hive_cli/
            server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets
   git/     repo.py worktree.py status.py github.py analysis.py   (facts + effects on git/gh; no prompts, no prints)
   agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
-           (planned) runners for `hive work` steps: one module per agent (claude/copilot/codex) behind the AgentRunner protocol,
-           plus the headless step process with streamed output (an agent launch, so it joins SUBPROCESS_OK)
-  work/    (planned) workflow models + lookup + strict validation with positions, Jinja sandbox/templates,
-           step/outcome/artifact/finding models, JSON Schema export
+           runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist)
+           run_claude.py run_copilot.py run_codex.py (argv builders + loose stream parsers) runners.py (RUNNERS registry)
+           headless.py (one headless step: Popen, per-line events, timeout; an agent launch, so it is in SUBPROCESS_OK)
+  work/    models.py (Workflow, step kinds as a key-discriminated union) actions.py (ACTIONS registry: one model per action)
+           common.py (enums, Duration) lookup.py (first-match-wins search, label choice) yamlpos.py (YAML + positions)
+           validate.py + issues.py (all issues in one pass: file:line:col, path, allowed, did-you-mean)
+           templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
+           skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
+           workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
+           artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
+           ports.py (TicketSource / ArtifactStore protocols, Ticket, Claim)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
            zellij/       backend.py (CLI calls), kdl.py (render TabSpec/SessionSpec), keybinds.py (render keybind block)
@@ -78,7 +86,12 @@ hive_cli/
             watch.py     watch_session() → AsyncIterator[SessionEvent]
             tasks.py handoffs.py editors.py
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
-            work/        (planned) ticket sources, artifact stores, forges, claims, the runner and the pure advance()
+            workflows.py list/validate/preview for `hive work workflows|validate|config`
+            work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file)
+            work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; runner commits; startup checks
+            work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
+                         package would trip the module-import checker)
+            work_ops.py  `hive work done|findings|show|status` (done writes the worktree outbox, never the store)
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*
@@ -86,10 +99,10 @@ hive_cli/
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
            pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
-           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels)
+           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
-            pane.py tab.py ticket.py work.py (planned)
+            pane.py tab.py ticket.py work.py
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's
@@ -392,6 +405,11 @@ as-is rather than a new use of `subprocess`:
   detached, unwaited `Popen`; there is no result to capture.
 - `git/analysis.py` — the `git … | delta` pipe is streamed straight to the
   terminal for interactive diff paging, not captured.
+
+`agents/headless.py` joined later (hive work phase 2): a headless agent step
+streams JSON events that are read line by line while the agent works, so
+`proc.run`'s capture-then-return shape does not fit. It is an agent launch,
+which rule 6 already exempts.
 
 `commands/session.py` (F6's `hive session`, the backend-neutral counterpart
 to `hive zellij`) and `mux/tmux/backend.py` were pre-listed in

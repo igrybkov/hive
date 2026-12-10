@@ -1,0 +1,4 @@
+unknown_action_param.yml:4:5: steps[0].draftt
+  unknown key "draftt"
+  allowed: name, timeout, action, draft, title, body
+  did you mean "draft"?

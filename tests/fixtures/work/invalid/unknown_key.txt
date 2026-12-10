@@ -1,0 +1,4 @@
+unknown_key.yml:4:5: steps[0].retry_flakey
+  unknown key "retry_flakey"
+  allowed: timeout, env, context, name, shell, exit_codes, pipefail, retry_flaky
+  did you mean "retry_flaky"?

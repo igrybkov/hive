@@ -1,0 +1,8 @@
+unknown_enum.yml:2:10: defaults.agent
+  unknown agent "claud"
+  allowed: claude, copilot, codex
+  did you mean "claude"?
+unknown_enum.yml:8:11: steps[1].mode
+  unknown mode "headles"
+  allowed: headless, interactive
+  did you mean "headless"?

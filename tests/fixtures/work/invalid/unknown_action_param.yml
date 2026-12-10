@@ -1,0 +1,4 @@
+steps:
+  - name: pr
+    action: open_pr
+    draftt: true

@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=../workflow.schema.json
+# The shipped fallback workflow. Copy it to .hive/workflows/default.yml (or
+# ~/.config/hive/workflows/default.yml) to change it; the first match wins.
+description: Plan with the user, implement, review until clean, mark ready.
+
+defaults:
+  mode: headless
+  agent: claude
+  timeout: 30m
+
+steps:
+  - name: plan
+    mode: interactive
+    prompt: |
+      Write an implementation plan for {{ ticket.ref }} with the user.
+      Read the code first. Ask about anything the ticket leaves open.
+      Put the plan in a file and pass it to `hive work done --summary <file>`.
+
+  - name: implement
+    prompt: |
+      Implement {{ ticket.ref }}: {{ ticket.title }}.
+      {%- if 'plan' in artifacts %}
+      Follow the plan in {{ artifacts.plan.path }}.
+      {%- endif %}
+      Add or update tests. Run them before you finish.
+
+  - name: open-draft
+    action: open_pr
+    draft: true
+    title: "{{ ticket.title }}"
+
+  - name: verify
+    loop:
+      max: 3
+      stop_if_no_progress: true
+      on_exhausted: needs-human
+      fix:
+        resume: implement
+        prompt: |
+          Round {{ loop.round }} of {{ loop.max }} found problems. Fix every
+          item in the feedback above, then run the tests again.
+    steps:
+      - name: review
+        prompt: |
+          Review the change on this branch against {{ repo.default_branch }}
+          for {{ ticket.ref }}. Look for bugs, missing tests and parts of the
+          ticket that are not done. Report each problem as a finding with a
+          severity (critical, major, minor, nit) through
+          `hive work done --verdict pass|fail --findings <file>`.
+      - name: gate
+        shell: hive work findings --severity critical --status open --none
+
+  - name: ready
+    action: mark_pr_ready

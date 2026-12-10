@@ -1,0 +1,3 @@
+unknown_skill.yml:4:13: steps[0].prompt
+  skill "/plan-tickt" is not visible to codex
+  did you mean "plan-ticket"?

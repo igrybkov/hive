@@ -21,6 +21,13 @@ def xdg_config_home() -> Path:
     return Path.home() / ".config"
 
 
+def xdg_data_home() -> Path:
+    env = os.environ.get("XDG_DATA_HOME")
+    if env:
+        return Path(env)
+    return Path.home() / ".local" / "share"
+
+
 def xdg_state_home() -> Path:
     env = os.environ.get("XDG_STATE_HOME")
     if env:

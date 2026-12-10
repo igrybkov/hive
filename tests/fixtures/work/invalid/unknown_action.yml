@@ -1,0 +1,5 @@
+steps:
+  - name: implement
+    prompt: do it
+  - name: ready
+    action: open_pull_request

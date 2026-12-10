@@ -30,7 +30,7 @@ def read_brief(worktree: Path) -> TaskBrief | None:
     """Parse the worktree's task file; None when absent or unreadable."""
     try:
         text = (worktree / TASK_FILE).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return None
     title = _TITLE.search(text)
     if not title:
@@ -47,7 +47,7 @@ def read_handoff(worktree: Path) -> str | None:
     empty `.claude/HANDOFF.md` means no handoff)."""
     try:
         text = (worktree / HANDOFF_FILE).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return None
     return text or None
 

@@ -1,0 +1,2 @@
+missing_name.yml:2:5: steps[0].name
+  missing required key "name"

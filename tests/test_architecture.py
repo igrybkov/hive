@@ -26,6 +26,7 @@ LAYER: dict[str, int] = {
     "agents": 2,
     "layout": 2,
     "mux": 2,
+    "work": 2,
     "services": 3,
     "ui": 4,
     "commands": 5,
@@ -49,6 +50,7 @@ SUBPROCESS_OK = {
     "mux/tmux/backend.py",
     "commands/zellij.py",
     "commands/session.py",
+    "agents/headless.py",  # hive work step: streamed agent output, read per line
 }
 EXIT_PRINT_OK = {"ui", "commands", "app", "hooks"}
 MAX_LINES = 600
