@@ -1,0 +1,8 @@
+steps:
+  - name: outer
+    loop: {max: 2}
+    steps:
+      - name: inner
+        loop: {max: 2}
+        steps:
+          - {name: t, shell: make}

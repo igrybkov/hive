@@ -1,0 +1,124 @@
+"""Step outcomes, findings and artifacts (markdown with YAML frontmatter).
+
+Agents never write frontmatter: `hive work done` and the runner build it.
+Artifacts are immutable per (step, round, attempt). `schema: 1` keeps old
+runs readable when the format grows.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .common import AgentName, Severity
+
+Outcome = Literal["pass", "fail", "error", "needs_input"]
+FindingStatus = Literal["open", "fixed", "dismissed"]
+StepKind = Literal["agent", "shell", "action", "fix"]
+BLOCKING = frozenset({"critical", "major"})
+
+
+class FindingInput(BaseModel):
+    """One finding as an agent passes it to `hive work done --findings`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    path: str = Field(min_length=1)
+    line: int | Annotated[list[int], Field(min_length=2, max_length=2)] | None = None
+    severity: Severity
+    category: str = ""
+    body: str = Field(min_length=1)
+    needs_decision: bool = False
+
+    @field_validator("line")
+    @classmethod
+    def _positive(cls, value):
+        lines = value if isinstance(value, list) else [value]
+        if any(v is not None and v < 1 for v in lines):
+            raise ValueError("line numbers start at 1")
+        if isinstance(value, list) and value[0] > value[1]:
+            raise ValueError("a line range must be [start, end] with start <= end")
+        return value
+
+
+class Finding(FindingInput):
+    """A finding as stored: it always has an id and a status."""
+
+    id: str
+    status: FindingStatus = "open"
+
+    @property
+    def blocking(self) -> bool:
+        return (
+            self.status == "open"
+            and self.severity in BLOCKING
+            and not self.needs_decision
+        )
+
+
+class ArtifactMeta(BaseModel):
+    """Artifact frontmatter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_: Literal[1] = Field(default=1, alias="schema")
+    ticket: str
+    workflow: str
+    step: str  # slash path: verify/checks-and-reviews/security, verify/fix
+    kind: StepKind
+    round: int = Field(ge=1)
+    attempt: int = Field(ge=1)
+    outcome: Outcome
+    agent: AgentName | None = None
+    model: str | None = None
+    session_id: str | None = None
+    exit_code: int | None = None
+    cost_usd: float | None = None
+    premium_requests: float | None = None
+    tokens: dict[str, int] = Field(default_factory=dict)
+    question: str | None = None  # needs_input: what the agent asked
+    options: list[str] = Field(default_factory=list)
+    created: str = Field(
+        default_factory=lambda: (
+            datetime.now(timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+    )
+    findings: list[Finding] = Field(default_factory=list)
+
+    @property
+    def key(self) -> tuple[str, int, int]:
+        return (self.step, self.round, self.attempt)
+
+
+class Artifact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    meta: ArtifactMeta
+    body: str = ""
+
+
+def dump(artifact: Artifact) -> str:
+    front = artifact.meta.model_dump(by_alias=True, exclude_none=True)
+    for empty in ("tokens", "options", "findings"):
+        if not front.get(empty):
+            front.pop(empty, None)
+    head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
+    return f"---\n{head}---\n{artifact.body}"
+
+
+def parse(text: str) -> Artifact:
+    """Read an artifact. Raises ValueError on a missing or bad frontmatter."""
+    if not text.startswith("---\n"):
+        raise ValueError("artifact has no frontmatter")
+    head, sep, body = text[4:].partition("\n---\n")
+    if not sep:
+        raise ValueError("artifact frontmatter is not closed")
+    meta = ArtifactMeta.model_validate(yaml.safe_load(head) or {})
+    return Artifact(meta=meta, body=body)

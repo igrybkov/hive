@@ -55,6 +55,7 @@ class _Ctx:
     issues: list[Issue] = field(default_factory=list)
     # agent steps seen so far in document order: (slash path, name)
     agent_steps: list[tuple[str, str]] = field(default_factory=list)
+    loop_depth: int = 0
 
     def add(self, path: Path_, message: str, **kw: Any) -> None:
         pos = kw.pop("pos", None) or self.located.value_pos(path)
@@ -215,8 +216,16 @@ def _walk_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
             _check_template(ctx, (*path, key), item.get(key), shell=False)
     elif kind in ("steps", "parallel"):
         before = len(ctx.agent_steps)
+        has_loop = isinstance(item.get("loop"), dict)
+        if has_loop and ctx.loop_depth:
+            ctx.add(
+                (*path, "loop"),
+                "loops cannot nest: artifacts are keyed by a single round number",
+            )
+        ctx.loop_depth += has_loop
         for child_path, items in _children(path, item):
             _walk_block(ctx, child_path, items, f"{slash}/")
+        ctx.loop_depth -= has_loop
         _check_loop(ctx, path, item.get("loop"), before)
 
 
@@ -225,6 +234,7 @@ def _cross_checks(ctx: _Ctx) -> None:
     if isinstance(raw.get("defaults"), dict):
         _check_settings(ctx, ("defaults",), raw["defaults"])
     if isinstance(raw.get("steps"), list):
+        ctx.loop_depth = int(isinstance(raw.get("loop"), dict))
         _walk_block(ctx, ("steps",), raw["steps"], "")
         _check_loop(ctx, (), raw.get("loop"), 0)
     preamble = ctx.source.folder / PREAMBLE_FILE
