@@ -87,7 +87,7 @@ def preview(ref: str, main_repo: Path, workflow: str | None = None) -> Preview:
     view = tickets.show(tickets.parse_ref(ref), main_repo)
     ticket = ticket_vars(view)
     choice = lookup.choose(
-        workflow, ticket.labels, get_settings().work.workflow_by_label
+        workflow, ticket.labels, get_settings().work.checked().workflow_by_label
     )
     sources = list(lookup.candidates(choice.name, main_repo))
     result = Preview(ticket, choice, sources)

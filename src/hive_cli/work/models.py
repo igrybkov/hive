@@ -162,10 +162,7 @@ STEP_TAGS = frozenset({"agent", "shell", "action", "steps", "parallel"})
 class Workflow(_Strict):
     """The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`)."""
 
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={"title": "hive work workflow"},
-    )
+    model_config = ConfigDict(extra="forbid")
 
     description: str | None = None
     defaults: Defaults = Field(default_factory=Defaults)

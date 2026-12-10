@@ -140,3 +140,16 @@ class TestConfig:
         result = cli_runner.invoke(app, ["work", "config", "12", "-w", "nope"])
         assert result.exit_code == 1
         assert 'no workflow named "nope"' in result.output
+
+
+def test_bad_work_config_fails_hive_work_only(
+    cli_runner: CycloptsTestRunner, temp_git_repo, fake_gh
+):
+    (temp_git_repo / ".hive.yml").write_text("work:\n  workflow_by_lable: {}\n")
+    reset_settings()
+    fake_gh.script(["gh", "issue", "view"], stdout=json.dumps(ISSUE))
+    result = cli_runner.invoke(app, ["work", "config", "12"])
+    assert result.exit_code == 1
+    assert "invalid work: section" in result.output
+    assert "work.workflow_by_lable" in result.output
+    assert cli_runner.invoke(app, ["work", "workflows"]).exit_code == 0
