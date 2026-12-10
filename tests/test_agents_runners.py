@@ -1,0 +1,215 @@
+"""hive work agent runners: argv, env allowlist, stream parsing, process.
+
+Never launches a real agent: argv is checked as data, parsers run on
+recorded stream fixtures, and the process test uses a stand-in script.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from hive_cli.agents import headless
+from hive_cli.agents.run_codex import RULES, parse_version
+from hive_cli.agents.runner import StepRequest, StepResult, clean_env
+from hive_cli.agents.runners import RUNNERS
+
+STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
+
+
+def req(**kw):
+    base = dict(worktree=Path("/wt"), prompt="do it", model="m1", session_id="s-1")
+    return StepRequest(**{**base, **kw})
+
+
+def parse(name: str, fixture: str) -> StepResult:
+    runner = RUNNERS[name]
+    result = StepResult(exit_code=0)
+    for line in (STREAMS / fixture).read_text().splitlines():
+        for event in runner.parse_line(line):
+            result.absorb(event)
+    return result
+
+
+class TestEnv:
+    PARENT = {
+        "PATH": "/bin",
+        "HOME": "/h",
+        "LANG": "C",
+        "LC_ALL": "C",
+        "CLAUDECODE": "1",
+        "CLAUDE_CODE_SESSION_ID": "x",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "secret",
+        "CLAUDE_PID": "1",
+        "CLAUDE_EFFORT": "medium",
+        "GH_TOKEN": "t",
+        "GITHUB_TOKEN": "t",
+        "AWS_SECRET_ACCESS_KEY": "k",
+        "ANTHROPIC_API_KEY": "k",
+        "RANDOM_VAR": "x",
+        "CLAUDE_CONFIG_DIR": "/p",
+        "CODEX_HOME": "/c",
+        "HIVE_WORK_STEP": "implement",
+    }
+
+    def test_allowlist_only(self):
+        env = clean_env(self.PARENT, RUNNERS["claude"].env_allow, {"X": "1"})
+        assert sorted(env) == sorted(
+            [
+                "PATH",
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "CLAUDE_CONFIG_DIR",
+                "HIVE_WORK_STEP",
+                "X",
+            ]
+        )
+
+    def test_codex_gets_its_home_but_no_claude_leaks(self):
+        env = clean_env(self.PARENT, RUNNERS["codex"].env_allow)
+        assert "CODEX_HOME" in env
+        assert not [k for k in env if k.startswith("CLAUDE")]
+
+
+class TestClaude:
+    def test_headless_argv(self):
+        argv = RUNNERS["claude"].headless_argv(req(plugin_dirs=(Path("/wf"),)))
+        assert argv == [
+            "claude", "-p", "do it", "--output-format", "stream-json", "--verbose",
+            "--session-id", "s-1", "--model", "m1", "--plugin-dir", "/wf",
+            "--allowedTools", "Bash(hive work *)",
+            "--disallowedTools", "Bash(git push *),Bash(git push)",
+        ]  # fmt: skip
+
+    def test_resume_and_interactive(self):
+        r = RUNNERS["claude"]
+        assert r.resume_argv(req(), "s-9", "yes", headless=False)[:3] == [
+            "claude", "--resume", "s-9",
+        ]  # fmt: skip
+        assert r.interactive_argv(req())[-1] == "do it"
+
+    def test_parse_pass(self):
+        result = parse("claude", "claude_pass.jsonl")
+        assert (result.session_id, result.failed, result.cost_usd) == (
+            "7f3c-1",
+            False,
+            0.42,
+        )
+        assert result.final_text == "Done."
+
+    def test_parse_usage_limit(self):
+        result = parse("claude", "claude_limit.jsonl")
+        assert result.failed and result.error_kind == "usage_limit"
+
+
+class TestCopilot:
+    def test_headless_argv(self):
+        argv = RUNNERS["copilot"].headless_argv(req())
+        assert argv[:7] == [
+            "copilot", "-p", "do it", "--output-format", "json", "--session-id", "s-1",
+        ]  # fmt: skip
+        assert "--no-ask-user" in argv
+        assert argv[argv.index("--allow-tool") + 1] == "shell(hive work:*)"
+        assert argv[argv.index("--deny-tool") + 1] == "shell(git push:*)"
+        assert "--no-auto-update" not in argv
+
+    def test_parse_final_answer_and_premium(self):
+        result = parse("copilot", "copilot_pass.jsonl")
+        assert result.final_text == "Review failed: 2 findings."
+        assert (result.session_id, result.premium_requests) == ("c0p-1", 1.0)
+        assert not result.failed  # a "failed" review is not a CLI failure
+
+    def test_parse_session_error(self):
+        result = parse("copilot", "copilot_error.jsonl")
+        assert result.failed and result.error_kind == "cli"
+
+
+class TestCodex:
+    def test_headless_argv(self):
+        argv = RUNNERS["codex"].headless_argv(
+            req(
+                session_id=None, output_file=Path("/wt/.work/last.txt"), subagents=False
+            )
+        )
+        assert argv[:5] == [
+            "codex",
+            "exec",
+            "--json",
+            "--ignore-user-config",
+            "--strict-config",
+        ]
+        assert argv[-3:] == ["--sandbox", "workspace-write", "do it"]
+        assert 'projects={"/wt"={trust_level="trusted"}}' in argv
+        assert "agents.enabled=false" in argv
+        assert argv[argv.index("-o") + 1] == "/wt/.work/last.txt"
+        assert "--trust" not in argv
+
+    def test_resume_headless_repeats_sandbox_and_policy(self):
+        argv = RUNNERS["codex"].resume_argv(req(), "t-1", "answer", headless=True)
+        assert argv[:3] == ["codex", "exec", "resume"]
+        assert argv[-2:] == ["t-1", "answer"]
+        assert 'sandbox_mode="workspace-write"' in argv
+        assert 'approval_policy="never"' in argv
+        assert "--sandbox" not in argv
+
+    def test_parse_reads_item_status_and_tokens(self):
+        result = parse("codex", "codex_pass.jsonl")
+        assert result.session_id == "0199-thread"
+        assert result.final_text == "All done."
+        assert result.tokens == {
+            "input_tokens": 1200, "cached_input_tokens": 300, "output_tokens": 80,
+        }  # fmt: skip
+        assert not result.failed  # item.type=error alone is not fatal
+
+    def test_parse_usage_limit(self):
+        result = parse("codex", "codex_limit.jsonl")
+        assert result.failed and result.error_kind == "usage_limit"
+
+    def test_rules_forbid_push_and_allow_hive_work(self):
+        assert 'prefix_rule(["git", "push"], decision="forbidden")' in RULES
+        assert 'prefix_rule(["hive", "work"], decision="allow")' in RULES
+
+    @pytest.mark.parametrize(
+        ("text", "version"),
+        [("codex-cli 0.175.0", (0, 175, 0)), ("garbage", None)],
+    )
+    def test_parse_version(self, text, version):
+        assert parse_version(text) == version
+
+
+class TestHeadlessProcess:
+    def _script(self, tmp_path, body: str) -> list[str]:
+        script = tmp_path / "fake_agent.py"
+        script.write_text(body)
+        return [sys.executable, str(script)]
+
+    def test_streams_events_and_exit_code(self, tmp_path):
+        lines = (STREAMS / "claude_pass.jsonl").read_text()
+        argv = self._script(
+            tmp_path,
+            f"import sys\nsys.stdout.write({lines!r})\nsys.exit(3)\n",
+        )
+        seen = []
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={"PATH": "/usr/bin"},
+            timeout=10, on_event=seen.append,
+        )  # fmt: skip
+        assert result.exit_code == 3
+        assert result.session_id == "7f3c-1"
+        assert [e.kind for e in seen][:2] == ["session", "message"]
+
+    def test_timeout_kills(self, tmp_path):
+        argv = self._script(tmp_path, "import time\ntime.sleep(30)\n")
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=0.5
+        )
+        assert (result.exit_code, result.error_kind) == (124, "timeout")
+
+    def test_missing_binary(self, tmp_path):
+        result = headless.run(
+            RUNNERS["codex"], [str(tmp_path / "nope")], cwd=tmp_path, env={}, timeout=5
+        )
+        assert result.exit_code == 127 and result.failed

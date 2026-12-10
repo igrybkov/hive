@@ -1,0 +1,140 @@
+"""The AgentRunner seam: how one `hive work` step starts an agent.
+
+Each agent (claude, copilot, codex) is one module with argv builders and a
+stream parser; `headless.py` runs the process. Adding an agent means one
+module plus one entry in `RUNNERS` (see `runners.py`).
+
+Rules for every agent (plan, "Rules for all three"):
+- the environment is built from an allowlist, never by stripping a parent
+  session's variables;
+- `hive work done|ask|findings` are always allowed, `git push` is always
+  denied, and agents get no forge or storage credentials.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal, Protocol
+
+# Variables an agent process may inherit. Patterns use fnmatch.
+BASE_ENV_ALLOW: tuple[str, ...] = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "COLORTERM",
+    "LANG",
+    "LC_*",
+    "TZ",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR",
+    "HIVE_WORK_*",
+)
+# Never passed, even when a pattern above (or an agent's list) matches.
+ENV_DENY: tuple[str, ...] = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_*",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AWS_*",
+    "HIVE_GITHUB_APP_KEY",
+)
+
+
+def _matches(name: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
+def clean_env(
+    parent: Mapping[str, str],
+    allow: tuple[str, ...] = (),
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Allowlisted copy of `parent`, plus `extra` (step env, HIVE_WORK_*)."""
+    patterns = BASE_ENV_ALLOW + allow
+    env = {
+        k: v
+        for k, v in parent.items()
+        if _matches(k, patterns) and not _matches(k, ENV_DENY)
+    }
+    env.update(extra or {})
+    return env
+
+
+@dataclass(frozen=True)
+class StepRequest:
+    worktree: Path
+    prompt: str
+    model: str | None = None
+    session_id: str | None = None  # preset when the agent supports it
+    env: Mapping[str, str] = field(default_factory=dict)
+    plugin_dirs: tuple[Path, ...] = ()
+    allow_tools: tuple[str, ...] = ()  # agent-specific tool patterns
+    output_file: Path | None = None  # codex -o <last message file>
+    subagents: bool = True
+
+
+@dataclass(frozen=True)
+class AgentEvent:
+    """One readable line for the pane view, plus what the runner needs."""
+
+    kind: Literal["session", "message", "tool", "result", "error", "other"]
+    text: str = ""
+    session_id: str | None = None
+    failed: bool = False
+    error_kind: str | None = None  # usage_limit | rate_limit | cli
+    cost_usd: float | None = None
+    premium_requests: float | None = None
+    tokens: Mapping[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class StepResult:
+    exit_code: int
+    session_id: str | None = None
+    failed: bool = False  # the stream reported a failure
+    error_kind: str | None = None
+    final_text: str = ""
+    cost_usd: float | None = None
+    premium_requests: float | None = None
+    tokens: dict[str, int] = field(default_factory=dict)
+
+    def absorb(self, event: AgentEvent) -> None:
+        self.session_id = event.session_id or self.session_id
+        self.failed = self.failed or event.failed
+        self.error_kind = event.error_kind or self.error_kind
+        if event.kind in ("message", "result") and event.text:
+            self.final_text = event.text
+        if event.cost_usd is not None:
+            self.cost_usd = event.cost_usd
+        if event.premium_requests is not None:
+            self.premium_requests = event.premium_requests
+        for key, value in event.tokens.items():
+            self.tokens[key] = self.tokens.get(key, 0) + value
+
+
+class AgentRunner(Protocol):
+    name: str
+    presets_session_id: bool
+    env_allow: tuple[str, ...]
+
+    def headless_argv(self, req: StepRequest) -> list[str]: ...
+
+    def interactive_argv(self, req: StepRequest) -> list[str]: ...
+
+    def resume_argv(
+        self, req: StepRequest, session_id: str, message: str | None, *, headless: bool
+    ) -> list[str]: ...
+
+    def parse_line(self, line: str) -> list[AgentEvent]: ...
