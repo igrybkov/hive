@@ -1,0 +1,3 @@
+steps:
+  - name: a
+    prompt: "{% include \"partials/rules.md\" %}"

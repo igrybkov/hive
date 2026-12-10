@@ -1,0 +1,741 @@
+{
+  "$defs": {
+    "AgentStep": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "enum": [
+                "claude",
+                "copilot",
+                "codex"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "context": {
+          "description": "Repo path globs the step should read; Jinja templates",
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values are Jinja templates (not quoted)",
+          "title": "Env",
+          "type": "object"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "headless",
+                "interactive"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Jinja template",
+          "title": "Prompt"
+        },
+        "prompt_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Path in the workflow folder; Jinja template",
+          "title": "Prompt File"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AgentStep",
+      "type": "object"
+    },
+    "Defaults": {
+      "additionalProperties": false,
+      "description": "`defaults:` at the root: applied to every step that leaves a field unset.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "enum": [
+                "claude",
+                "copilot",
+                "codex"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "context": {
+          "description": "Repo path globs the step should read; Jinja templates",
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values are Jinja templates (not quoted)",
+          "title": "Env",
+          "type": "object"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "headless",
+                "interactive"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "title": "Defaults",
+      "type": "object"
+    },
+    "Fix": {
+      "additionalProperties": false,
+      "description": "The fixer a loop runs once per failed round, with the feedback batch.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "enum": [
+                "claude",
+                "copilot",
+                "codex"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "prompt_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt File"
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Resume this earlier agent step's session instead of a new one",
+          "title": "Resume"
+        }
+      },
+      "title": "Fix",
+      "type": "object"
+    },
+    "Loop": {
+      "additionalProperties": false,
+      "properties": {
+        "fix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fix"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max": {
+          "description": "Rounds, including the first",
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Max",
+          "type": "integer"
+        },
+        "on_exhausted": {
+          "default": "needs-human",
+          "enum": [
+            "needs-human",
+            "fail"
+          ],
+          "title": "On Exhausted",
+          "type": "string"
+        },
+        "stop_if_no_progress": {
+          "default": false,
+          "title": "Stop If No Progress",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "title": "Loop",
+      "type": "object"
+    },
+    "MarkPrReady": {
+      "additionalProperties": false,
+      "description": "Take the pull request out of draft: the merge gate opens.",
+      "properties": {
+        "action": {
+          "const": "mark_pr_ready",
+          "title": "Action",
+          "type": "string"
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "required": [
+        "name",
+        "action"
+      ],
+      "title": "MarkPrReady",
+      "type": "object"
+    },
+    "OpenPr": {
+      "additionalProperties": false,
+      "description": "Push the branch and open a pull request (draft by default).",
+      "properties": {
+        "action": {
+          "const": "open_pr",
+          "title": "Action",
+          "type": "string"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Jinja template",
+          "title": "Body"
+        },
+        "draft": {
+          "default": true,
+          "title": "Draft",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Jinja template",
+          "title": "Title"
+        }
+      },
+      "required": [
+        "name",
+        "action"
+      ],
+      "title": "OpenPr",
+      "type": "object"
+    },
+    "ParallelBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Loop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "parallel": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentStep"
+              },
+              {
+                "$ref": "#/$defs/ShellStep"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "mark_pr_ready": "#/$defs/MarkPrReady",
+                    "open_pr": "#/$defs/OpenPr"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OpenPr"
+                  },
+                  {
+                    "$ref": "#/$defs/MarkPrReady"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/$defs/StepsBlock"
+              },
+              {
+                "$ref": "#/$defs/ParallelBlock"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Parallel",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "parallel"
+      ],
+      "title": "ParallelBlock",
+      "type": "object"
+    },
+    "ShellStep": {
+      "additionalProperties": false,
+      "properties": {
+        "context": {
+          "description": "Repo path globs the step should read; Jinja templates",
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values are Jinja templates (not quoted)",
+          "title": "Env",
+          "type": "object"
+        },
+        "exit_codes": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Exit Codes",
+          "type": "array"
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "pipefail": {
+          "default": true,
+          "title": "Pipefail",
+          "type": "boolean"
+        },
+        "retry_flaky": {
+          "default": 0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Retry Flaky",
+          "type": "integer"
+        },
+        "shell": {
+          "description": "Jinja template; outputs are shell-quoted",
+          "title": "Shell",
+          "type": "string"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "required": [
+        "name",
+        "shell"
+      ],
+      "title": "ShellStep",
+      "type": "object"
+    },
+    "StepsBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Loop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "description": "Unique within its parent block",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentStep"
+              },
+              {
+                "$ref": "#/$defs/ShellStep"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "mark_pr_ready": "#/$defs/MarkPrReady",
+                    "open_pr": "#/$defs/OpenPr"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OpenPr"
+                  },
+                  {
+                    "$ref": "#/$defs/MarkPrReady"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/$defs/StepsBlock"
+              },
+              {
+                "$ref": "#/$defs/ParallelBlock"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "steps"
+      ],
+      "title": "StepsBlock",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`).",
+  "properties": {
+    "defaults": {
+      "$ref": "#/$defs/Defaults"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "loop": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Loop"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "steps": {
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/AgentStep"
+          },
+          {
+            "$ref": "#/$defs/ShellStep"
+          },
+          {
+            "discriminator": {
+              "mapping": {
+                "mark_pr_ready": "#/$defs/MarkPrReady",
+                "open_pr": "#/$defs/OpenPr"
+              },
+              "propertyName": "action"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/OpenPr"
+              },
+              {
+                "$ref": "#/$defs/MarkPrReady"
+              }
+            ]
+          },
+          {
+            "$ref": "#/$defs/StepsBlock"
+          },
+          {
+            "$ref": "#/$defs/ParallelBlock"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "steps"
+  ],
+  "title": "hive work workflow",
+  "type": "object"
+}

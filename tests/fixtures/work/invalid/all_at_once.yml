@@ -1,0 +1,18 @@
+defaults:
+  agent: claud
+steps:
+  - name: plan
+    promt: hi
+  - name: implement
+    prompt: "Do {{ ticket.titel }}"
+  - name: implement
+    shell: make
+    exit_codes: [300]
+  - name: open
+    action: open_pull_request
+  - name: verify
+    loop:
+      max: 3
+      fix: {resume: implemnt, prompt: fix it}
+    steps:
+      - {name: lint, shell: "make {{ tiket.id }}", timeout: 5x}

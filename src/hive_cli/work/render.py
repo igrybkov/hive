@@ -1,0 +1,208 @@
+"""Build the template context and render a whole workflow without running it.
+
+`hive work config` uses `render_all` to show every prompt, shell line, env
+value, context path and PR text a run would produce, against a real ticket
+and placeholder artifacts.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import templates
+from .actions import TEMPLATED_FIELDS, ActionStepBase
+from .lookup import WorkflowSource
+from .models import AgentStep, Defaults, Loop, ParallelBlock, ShellStep, StepsBlock
+from .models import Workflow as WorkflowModel
+from .preamble import DEFAULT_PREAMBLE
+from .validate import PREAMBLE_FILE
+
+
+@dataclass(frozen=True)
+class TicketVars:
+    id: str
+    ref: str
+    title: str
+    body: str
+    url: str = ""
+    labels: tuple[str, ...] = ()
+    source: str = ""
+
+    @property
+    def slug(self) -> str:
+        return slugify(self.title)
+
+
+def slugify(text: str, limit: int = 48) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:limit].rstrip("-") or "ticket"
+
+
+@dataclass(frozen=True)
+class RepoVars:
+    root: str
+    default_branch: str
+    worktree: str
+
+
+def base_context(
+    ticket: TicketVars, repo: RepoVars, source: WorkflowSource
+) -> dict[str, Any]:
+    """Variables that are the same for every step of a run."""
+    return {
+        "ticket": {
+            "id": ticket.id,
+            "ref": ticket.ref,
+            "title": ticket.title,
+            "body": ticket.body,
+            "url": ticket.url,
+            "labels": list(ticket.labels),
+            "slug": ticket.slug,
+            "source": ticket.source,
+        },
+        "repo": {
+            "root": repo.root,
+            "default_branch": repo.default_branch,
+            "worktree": repo.worktree,
+        },
+        "pr": {"url": "", "number": "", "head_sha": ""},
+        "workflow": {"name": source.name, "path": str(source.path)},
+        "step": {"name": "", "agent": "", "model": "", "mode": ""},
+        "loop": {"round": "", "max": ""},
+        "artifacts": {},
+        "findings": [],
+        "feedback": [],
+    }
+
+
+@dataclass(frozen=True)
+class Rendered:
+    step: str  # slash path, e.g. verify/checks-and-reviews/lint
+    field: str
+    text: str | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class _Visit:
+    path: str
+    step: Any
+    loop: Loop | None
+
+
+def _walk(steps: list, prefix: str, loop: Loop | None) -> Iterator[_Visit]:
+    for step in steps:
+        path = f"{prefix}{step.name}"
+        if isinstance(step, (StepsBlock, ParallelBlock)):
+            children = step.steps if isinstance(step, StepsBlock) else step.parallel
+            inner = step.loop or loop
+            yield from _walk(children, f"{path}/", inner)
+            if step.loop:
+                yield _Visit(f"{path}/fix", step.loop.fix, step.loop)
+        else:
+            yield _Visit(path, step, loop)
+
+
+def _placeholder_artifacts(visits: list[_Visit], upto: int) -> dict[str, Any]:
+    out = {}
+    for visit in visits[:upto]:
+        if isinstance(visit.step, (AgentStep, ShellStep)):
+            name = visit.step.name
+            out[name] = {
+                "meta": {"step": visit.path, "outcome": "pass"},
+                "body": f"<artifact of {visit.path}>",
+                "path": f".work/{visit.path}.md",
+            }
+    return out
+
+
+def _step_vars(step: Any, defaults: Defaults) -> dict[str, str]:
+    if isinstance(step, AgentStep):
+        return {
+            "name": step.name,
+            "agent": step.agent or defaults.agent or "claude",
+            "model": step.model or defaults.model or "",
+            "mode": step.mode or defaults.mode or "headless",
+        }
+    name = getattr(step, "name", "fix")
+    return {"name": name, "agent": "", "model": "", "mode": ""}
+
+
+def _settings_fields(step: Any) -> Iterator[tuple[str, str, bool]]:
+    for key, value in step.env.items():
+        yield f"env.{key}", value, False
+    for index, value in enumerate(step.context):
+        yield f"context[{index}]", value, False
+
+
+def _prompt_field(step: Any, folder: Path) -> Iterator[tuple[str, str, bool]]:
+    if step.prompt is not None:
+        yield "prompt", step.prompt, False
+    elif step.prompt_file is not None:
+        text = (folder / step.prompt_file).read_text(encoding="utf-8")
+        yield f"prompt_file ({step.prompt_file})", text, False
+
+
+def _fields(step: Any, folder: Path) -> Iterator[tuple[str, str, bool]]:
+    """(field label, template text, shell?) for every templated field."""
+    if isinstance(step, ShellStep):
+        yield from _settings_fields(step)
+        yield "shell", step.shell, True
+    elif isinstance(step, ActionStepBase):
+        for key in TEMPLATED_FIELDS.get(step.action, ()):
+            if getattr(step, key) is not None:
+                yield key, getattr(step, key), False
+    elif isinstance(step, AgentStep):
+        yield from _settings_fields(step)
+        yield from _prompt_field(step, folder)
+    elif step is not None:  # a loop's fix
+        yield from _prompt_field(step, folder)
+
+
+def render_all(
+    model: WorkflowModel, source: WorkflowSource, base: dict[str, Any]
+) -> list[Rendered]:
+    """Every templated field of every step, rendered in run order."""
+    search = templates.search_paths(source.folder)
+    preamble_file = source.folder / PREAMBLE_FILE
+    preamble = (
+        preamble_file.read_text(encoding="utf-8")
+        if source.is_folder and preamble_file.is_file()
+        else DEFAULT_PREAMBLE
+    )
+    visits = list(_walk(model.steps, "", model.loop))
+    out: list[Rendered] = []
+    for index, visit in enumerate(visits):
+        ctx = dict(base)
+        ctx["step"] = _step_vars(visit.step, model.defaults)
+        ctx["artifacts"] = _placeholder_artifacts(visits, index)
+        if visit.loop:
+            ctx["loop"] = {"round": 1, "max": visit.loop.max}
+        is_fix = visit.path.endswith("/fix") and not isinstance(
+            visit.step, (AgentStep, ShellStep, ActionStepBase)
+        )
+        if is_fix:
+            ctx["loop"] = {"round": 2, "max": visit.loop.max}
+            ctx["feedback"] = [
+                {
+                    "step": "<failed step>",
+                    "kind": "shell",
+                    "summary": "<last lines of its output>",
+                    "log_path": ".work/<failed step>.log",
+                    "findings": [],
+                }
+            ]
+        fields = list(_fields(visit.step, source.folder))
+        if isinstance(visit.step, AgentStep) or is_fix:
+            fields.insert(0, ("preamble", preamble, False))
+        for label, text, shell in fields:
+            try:
+                rendered = templates.render(text, ctx, shell=shell, search=search)
+                out.append(Rendered(visit.path, label, rendered))
+            except templates.RenderError as exc:
+                out.append(Rendered(visit.path, label, None, str(exc)))
+    return out

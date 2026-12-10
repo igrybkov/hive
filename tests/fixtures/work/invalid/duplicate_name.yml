@@ -1,0 +1,5 @@
+steps:
+  - name: a
+    prompt: x
+  - name: a
+    shell: make

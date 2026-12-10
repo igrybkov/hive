@@ -1,0 +1,36 @@
+defaults:
+  mode: headless
+  agent: claude
+  model: sonnet
+  timeout: 30m
+
+steps:
+  - name: plan
+    model: opus
+    mode: interactive
+    prompt_file: prompts/plan.md
+  - name: implement
+    agent: copilot
+    prompt_file: prompts/implement.md
+  - name: open-draft
+    action: open_pr
+    draft: true
+  - name: verify
+    loop:
+      max: 3
+      stop_if_no_progress: true
+      on_exhausted: needs-human
+      fix: {resume: implement, prompt_file: prompts/fix.md}
+    steps:
+      - name: checks-and-reviews
+        parallel:
+          - {name: lint, shell: "make lint"}
+          - {name: test, shell: "make test", retry_flaky: 1}
+          - {name: security,     prompt_file: prompts/review-security.md}
+          - {name: completeness, prompt_file: prompts/review-completeness.md}
+          - {name: architecture, prompt_file: prompts/review-architecture.md}
+          - {name: code, agent: copilot, prompt_file: prompts/review-code.md}
+      - name: gate
+        shell: "hive work findings --severity critical --status open --none"
+  - name: ready
+    action: mark_pr_ready

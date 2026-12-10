@@ -1,0 +1,4 @@
+bad_resume.yml:7:21: steps[1].loop.fix.resume
+  fix.resume "implemnt" is not an agent step that runs before this loop
+  allowed: implement
+  did you mean "implement"?

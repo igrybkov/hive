@@ -26,6 +26,7 @@ LAYER: dict[str, int] = {
     "agents": 2,
     "layout": 2,
     "mux": 2,
+    "work": 2,
     "services": 3,
     "ui": 4,
     "commands": 5,

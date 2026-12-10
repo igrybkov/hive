@@ -1,0 +1,4 @@
+unknown_action.yml:5:13: steps[1].action
+  unknown action "open_pull_request"
+  allowed: open_pr, mark_pr_ready
+  did you mean "open_pr"?

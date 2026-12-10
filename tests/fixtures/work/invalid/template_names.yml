@@ -1,0 +1,5 @@
+steps:
+  - name: a
+    prompt: "Do {{ ticket.titel }} for {{ tiket.id }}"
+  - name: b
+    shell: "echo {{ repo.branch }}"

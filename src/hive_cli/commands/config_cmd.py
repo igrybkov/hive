@@ -343,3 +343,15 @@ def bootstrap(
         print(content, end="")
     else:
         create_bootstrap_config(str(file), force=force, current=current)
+
+
+@config_app.command(name="schema")
+def schema() -> None:
+    """Print the JSON Schema for hive.yml.
+
+    Point an editor at it with a first line like
+    `# yaml-language-server: $schema=<path to the saved schema>`.
+    """
+    from ..config import jsonschema
+
+    sys.stdout.write(jsonschema.dumps(jsonschema.hive_schema()))

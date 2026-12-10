@@ -1,0 +1,5 @@
+steps:
+  - name: a
+    shell: make
+    exit_codes: [0, 300]
+    timeout: 5x

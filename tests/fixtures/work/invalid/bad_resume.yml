@@ -1,0 +1,11 @@
+steps:
+  - name: implement
+    prompt: x
+  - name: verify
+    loop:
+      max: 2
+      fix: {resume: implemnt, prompt: fix}
+    steps:
+      - {name: test, shell: make test}
+  - name: later
+    prompt: y

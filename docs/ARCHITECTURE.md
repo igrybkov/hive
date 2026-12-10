@@ -51,6 +51,7 @@ hive_cli/
            errors.py     HiveError, ProcError
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
+           jsonschema.py hive.schema.json   generated hive.yml schema (`hive config schema`; a test keeps it in step)
            work.py       the `work:` section (WorkConfig: artifacts, forge_identity, workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
@@ -60,8 +61,13 @@ hive_cli/
   agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
            (planned) runners for `hive work` steps: one module per agent (claude/copilot/codex) behind the AgentRunner protocol,
            plus the headless step process with streamed output (an agent launch, so it joins SUBPROCESS_OK)
-  work/    (planned) workflow models + lookup + strict validation with positions, Jinja sandbox/templates,
-           step/outcome/artifact/finding models, JSON Schema export
+  work/    models.py (Workflow, step kinds as a key-discriminated union) actions.py (ACTIONS registry: one model per action)
+           common.py (enums, Duration) lookup.py (first-match-wins search, label choice) yamlpos.py (YAML + positions)
+           validate.py + issues.py (all issues in one pass: file:line:col, path, allowed, did-you-mean)
+           templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
+           skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
+           workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
+           (planned) step outcome, artifact and finding models
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
            zellij/       backend.py (CLI calls), kdl.py (render TabSpec/SessionSpec), keybinds.py (render keybind block)
@@ -78,6 +84,7 @@ hive_cli/
             watch.py     watch_session() → AsyncIterator[SessionEvent]
             tasks.py handoffs.py editors.py
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
+            workflows.py list/validate/preview for `hive work workflows|validate|config`
             work/        (planned) ticket sources, artifact stores, forges, claims, the runner and the pure advance()
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
@@ -86,10 +93,10 @@ hive_cli/
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
            pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
-           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels)
+           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
-            pane.py tab.py ticket.py work.py (planned)
+            pane.py tab.py ticket.py work.py
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

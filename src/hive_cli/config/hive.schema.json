@@ -1,0 +1,837 @@
+{
+  "$defs": {
+    "AgentConfig": {
+      "description": "Configuration for a specific AI coding agent.\n\nAttributes:\n    resume_args: Arguments to add for resume functionality.\n    skip_permissions_args: Arguments to add for skip-permissions mode.\n    extra_args: Arguments always appended to the agent command.\n    extra_dirs_flag: CLI flag the agent uses for additional directories\n        (e.g., \"--add-dir\" for Claude, \"--directory\" for Cursor).\n    profile: Config-dir profile support configuration.\n    hooks: How hive wires this agent's hook mechanism to `hive-hook`.\n    prompt_args: How to start a session with a first prompt; \"{prompt}\"\n        is replaced by the text. [] = the agent gets the task brief some\n        other way (Claude: a SessionStart hook) or not at all.",
+      "properties": {
+        "extra_args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Extra Args",
+          "type": "array"
+        },
+        "extra_dirs_flag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Dirs Flag"
+        },
+        "hooks": {
+          "$ref": "#/$defs/AgentHooksConfig"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentProfileConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompt_args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Prompt Args",
+          "type": "array"
+        },
+        "resume_args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Resume Args",
+          "type": "array"
+        },
+        "skip_permissions_args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Permissions Args",
+          "type": "array"
+        }
+      },
+      "title": "AgentConfig",
+      "type": "object"
+    },
+    "AgentHooksConfig": {
+      "description": "How (if at all) an agent's own hook mechanism can be wired to `hive-hook`.\n\nAttributes:\n    mode: \"cli\" injects hook config via a CLI flag on every launch\n        (Claude's `--settings`, Codex's `-c notify=...`). \"profile\" merges\n        hook config into the agent's hive-managed profile directory\n        (Gemini's `.gemini/settings.json`) -- never the user's real config.\n        \"unsupported\" means hive does not wire hooks for this agent.\n    note: Short caveat shown alongside the mode (e.g. what \"cli\" replaces,\n        or why the agent is unsupported).",
+      "properties": {
+        "mode": {
+          "default": "unsupported",
+          "enum": [
+            "cli",
+            "profile",
+            "unsupported"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "AgentHooksConfig",
+      "type": "object"
+    },
+    "AgentProfileConfig": {
+      "description": "Configuration for per-agent config-dir profiles.\n\nWhen a named profile is selected (e.g. \"work\"), the agent's config home is\nredirected to ``$XDG_CONFIG_HOME/hive/profiles/<agent>/<profile>/`` by\nsetting ``config_dir_env``.  ``extra_env`` holds additional vars that must\nbe set for that profile to fully isolate credentials (e.g.\n``GEMINI_FORCE_FILE_STORAGE`` for gemini).  ``seed_files`` names files that\nare written into the profile directory on first creation but never\noverwritten afterward (e.g. codex ``config.toml`` to force file-based auth).\n\nAttributes:\n    config_dir_env: Env var that points the agent at a custom config home.\n    extra_env: Extra env vars set only when a named profile is active.\n    seed_files: Mapping of filename \u2192 contents, written once on profile\n        creation (skipped if the file already exists).",
+      "properties": {
+        "config_dir_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Config Dir Env"
+        },
+        "extra_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Extra Env",
+          "type": "object"
+        },
+        "seed_files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Seed Files",
+          "type": "object"
+        }
+      },
+      "title": "AgentProfileConfig",
+      "type": "object"
+    },
+    "AgentsConfig": {
+      "description": "Configuration for AI coding agents.\n\nAttributes:\n    order: Priority order for agent detection.\n    configs: Per-agent configuration.",
+      "properties": {
+        "configs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AgentConfig"
+          },
+          "title": "Configs",
+          "type": "object"
+        },
+        "order": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Order",
+          "type": "array"
+        }
+      },
+      "title": "AgentsConfig",
+      "type": "object"
+    },
+    "ArtifactsConfig": {
+      "additionalProperties": false,
+      "description": "One artifact store per repo; backends are never mixed.",
+      "properties": {
+        "backend": {
+          "default": "local",
+          "enum": [
+            "forge",
+            "s3",
+            "local"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "local_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Folder for the local store; default ~/.local/share/hive/work/<repo>/<ticket>/.",
+          "title": "Local Dir"
+        },
+        "s3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/S3StoreConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "ArtifactsConfig",
+      "type": "object"
+    },
+    "AutoSelectConfig": {
+      "description": "Configuration for auto-selecting a branch in worktree picker.\n\nWhen enabled, the worktree picker will automatically select the specified\nbranch after a timeout. Any keypress cancels the timer, allowing users\nto still access agent selection (Ctrl+A) and other UI features.\n\nAttributes:\n    enabled: Whether auto-select is enabled.\n    branch: Branch to auto-select. Use \"-\" for repo's default branch.\n    timeout: Seconds before auto-selection (0 for instant).",
+      "properties": {
+        "branch": {
+          "default": "-",
+          "title": "Branch",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "timeout": {
+          "default": 3.0,
+          "title": "Timeout",
+          "type": "number"
+        }
+      },
+      "title": "AutoSelectConfig",
+      "type": "object"
+    },
+    "EnvConfig": {
+      "description": "Env vars re-read before every agent launch.\n\nA multiplexer session keeps the env it started with, so a token that\nexpires or a value changed in the shell config stays stale in every pane.\nThese sources refresh it per launch (each restart, each new pane).\n\nAttributes:\n    refresh_from_shell: Run a fresh login shell (with a near-empty env,\n        so inherited stale values can't shadow the config) and apply the\n        vars it exports. Costs one shell start (~0.3 s) per launch.\n    shell_command: argv that prints NUL-separated KEY=VALUE pairs.\n        Empty means ``[$SHELL, \"-l\", \"-c\", \"env -0\"]``.\n    project: Per-directory env: \"auto\" (direnv when installed, else\n        ``.env``), \"direnv\", \"dotenv\", or \"off\".\n    timeout: Seconds allowed for each source command.",
+      "properties": {
+        "project": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "direnv",
+            "dotenv",
+            "off"
+          ],
+          "title": "Project",
+          "type": "string"
+        },
+        "refresh_from_shell": {
+          "default": false,
+          "title": "Refresh From Shell",
+          "type": "boolean"
+        },
+        "shell_command": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Shell Command",
+          "type": "array"
+        },
+        "timeout": {
+          "default": 5.0,
+          "title": "Timeout",
+          "type": "number"
+        }
+      },
+      "title": "EnvConfig",
+      "type": "object"
+    },
+    "ForgeIdentityConfig": {
+      "additionalProperties": false,
+      "description": "Who the runner acts as on the forge.",
+      "properties": {
+        "app_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "App Id"
+        },
+        "mode": {
+          "default": "token",
+          "enum": [
+            "github_app",
+            "token"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "private_key_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Private Key Env"
+        }
+      },
+      "title": "ForgeIdentityConfig",
+      "type": "object"
+    },
+    "GitHubConfig": {
+      "description": "Configuration for GitHub integration.\n\nAttributes:\n    fetch_issues: Whether to fetch GitHub issues.\n    issue_limit: Maximum number of issues to fetch.",
+      "properties": {
+        "fetch_issues": {
+          "default": true,
+          "title": "Fetch Issues",
+          "type": "boolean"
+        },
+        "issue_limit": {
+          "default": 20,
+          "title": "Issue Limit",
+          "type": "integer"
+        }
+      },
+      "title": "GitHubConfig",
+      "type": "object"
+    },
+    "HooksConfig": {
+      "description": "Configuration for agent lifecycle hooks.\n\nAttributes:\n    enabled: When true, hive injects hook wiring per launch (or into a\n        named profile) so agent lifecycle events reach the pane socket.\n    task_context: When true, an agent started in an issue worktree gets\n        the task brief: Claude through a SessionStart hook, other agents\n        as their first prompt (see `AgentConfig.prompt_args`).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "task_context": {
+          "default": true,
+          "title": "Task Context",
+          "type": "boolean"
+        }
+      },
+      "title": "HooksConfig",
+      "type": "object"
+    },
+    "KeybindsConfig": {
+      "description": "Hotkeys shipped inside the rendered \"agent\" session file.\n\nA key set to None disables that one binding; `enabled: false` disables\nall of them. Zellij key syntax: \"Alt a\", \"Alt Shift s\".\n\nAttributes:\n    enabled: Master switch for all keybinds below.\n    new_agent_pane: Split-or-tab a new agent pane (`hive pane new`).\n        Defaults to `Alt n`, replacing Zellij's own default \"new pane\"\n        binding for the life of the session -- the one deliberate\n        exception to this layout never overriding a default Zellij key.\n    new_agent_tab: Open a new agents tab (`hive tab agents`).\n    floating_shell: Floating shell in the current worktree (`hive wt exec --here`).\n    control_plane: Toggle the floating control-plane board (`hive status --toggle`).\n    worktree_shell: Floating shell in a picked worktree (`hive wt exec -w -`).",
+      "properties": {
+        "control_plane": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Alt m",
+          "title": "Control Plane"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "floating_shell": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Alt Shift s",
+          "title": "Floating Shell"
+        },
+        "new_agent_pane": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Alt n",
+          "title": "New Agent Pane"
+        },
+        "new_agent_tab": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Alt Shift n",
+          "title": "New Agent Tab"
+        },
+        "worktree_shell": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "Alt Shift w",
+          "title": "Worktree Shell"
+        }
+      },
+      "title": "KeybindsConfig",
+      "type": "object"
+    },
+    "MuxConfig": {
+      "description": "Which terminal multiplexer backend `hive session` (and `get_mux()`) uses.\n\nAttributes:\n    backend: \"auto\" picks Zellij inside a Zellij session (`ZELLIJ` set),\n        tmux inside a tmux session (`TMUX` set), else neither; \"zellij\"\n        or \"tmux\" force that backend regardless of environment.",
+      "properties": {
+        "backend": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "zellij",
+            "tmux"
+          ],
+          "title": "Backend",
+          "type": "string"
+        }
+      },
+      "title": "MuxConfig",
+      "type": "object"
+    },
+    "PaneConfig": {
+      "description": "A single pane in a user-defined `tabs:` entry.\n\nAttributes:\n    name: Pane name shown in the Zellij tab bar.\n    command: Argv to run in the pane. A string is split with\n        `shlex.split`; empty (\"\" or []) makes a plain shell pane.\n    cwd: Working directory for the pane.\n    size: Zellij pane size (\"30%\" or \"20\" cells).\n    suspended: Start the pane suspended (Enter to launch).",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "default": "",
+          "title": "Command"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "suspended": {
+          "default": false,
+          "title": "Suspended",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PaneConfig",
+      "type": "object"
+    },
+    "PostCreateCommand": {
+      "description": "A command to run after creating a worktree.\n\nAttributes:\n    command: Shell command to run.\n    if_exists: Only run if this file exists in the worktree.",
+      "properties": {
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "if_exists": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "If Exists"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "PostCreateCommand",
+      "type": "object"
+    },
+    "ResumeConfig": {
+      "description": "Configuration for resume behavior.\n\nAttributes:\n    enabled: Whether --resume flag is enabled by default.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "ResumeConfig",
+      "type": "object"
+    },
+    "S3StoreConfig": {
+      "additionalProperties": false,
+      "description": "Where the `s3` artifact store writes.",
+      "properties": {
+        "bucket": {
+          "title": "Bucket",
+          "type": "string"
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint"
+        },
+        "prefix": {
+          "default": "hive/",
+          "title": "Prefix",
+          "type": "string"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Region"
+        }
+      },
+      "required": [
+        "bucket"
+      ],
+      "title": "S3StoreConfig",
+      "type": "object"
+    },
+    "TabConfig": {
+      "description": "A user-defined tool tab, overriding or adding to `layout.tabs.BUNDLED`.\n\nAttributes:\n    panes: Panes making up the tab.",
+      "properties": {
+        "panes": {
+          "items": {
+            "$ref": "#/$defs/PaneConfig"
+          },
+          "title": "Panes",
+          "type": "array"
+        }
+      },
+      "title": "TabConfig",
+      "type": "object"
+    },
+    "WorkConfig": {
+      "additionalProperties": false,
+      "description": "Settings for `hive work`.",
+      "properties": {
+        "artifacts": {
+          "$ref": "#/$defs/ArtifactsConfig"
+        },
+        "forge_identity": {
+          "$ref": "#/$defs/ForgeIdentityConfig"
+        },
+        "workflow_by_label": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Workflow By Label",
+          "type": "object"
+        }
+      },
+      "title": "WorkConfig",
+      "type": "object"
+    },
+    "WorktreesConfig": {
+      "description": "Configuration for git worktrees.\n\nThe parent_dir supports ~ expansion and placeholders:\n  {repo}   - expands to a name derived from the repo's path relative to\n             home (e.g., Projects--dotfiles for ~/Projects/dotfiles).\n  {branch} - expands to the sanitized branch name.\n\nWhen both {repo} and {branch} are in parent_dir the entire string is\nused as the full worktree path template.\nWhen only {repo} is present the branch is appended as a subdirectory.\nWhen neither is present the flat format {repo}--{branch} is appended.\n\nAttributes:\n    enabled: Whether worktrees feature is enabled.\n    auto_select: Auto-select configuration for worktree picker.\n    parent_dir: Directory for worktrees. Supports ~, {repo}, {branch}.\n    post_create: Commands to run after creating a worktree.\n    copy_files: Files to copy from main repo to worktree.\n    symlink_files: Files to symlink from main repo to worktree.\n    resume: Default --resume flag for worktree sessions.\n    skip_permissions: Default --skip-permissions flag for worktree sessions.\n    fetch_interval: Seconds between `git fetch origin` runs started by the\n        worktree picker (throttled on .git/FETCH_HEAD's age).",
+      "properties": {
+        "auto_select": {
+          "$ref": "#/$defs/AutoSelectConfig"
+        },
+        "copy_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Copy Files",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fetch_interval": {
+          "default": 300.0,
+          "title": "Fetch Interval",
+          "type": "number"
+        },
+        "parent_dir": {
+          "default": "~/.worktrees/{repo}/{branch}",
+          "title": "Parent Dir",
+          "type": "string"
+        },
+        "post_create": {
+          "items": {
+            "$ref": "#/$defs/PostCreateCommand"
+          },
+          "title": "Post Create",
+          "type": "array"
+        },
+        "resume": {
+          "default": false,
+          "title": "Resume",
+          "type": "boolean"
+        },
+        "skip_permissions": {
+          "default": false,
+          "title": "Skip Permissions",
+          "type": "boolean"
+        },
+        "symlink_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Symlink Files",
+          "type": "array"
+        }
+      },
+      "title": "WorktreesConfig",
+      "type": "object"
+    },
+    "ZellijConfig": {
+      "description": "Configuration for Zellij terminal multiplexer.\n\nAttributes:\n    layout: Layout to use, resolved by `layout.resolve.resolve_layout()`.\n        Accepts three forms: the name of a layout bundled with this package\n        (currently just \"agent\", the multi-agent layout \u2014 resolves to its\n        packaged path), the name of a layout in Zellij's own layout dir\n        (~/.config/zellij/layouts/, passed through as-is), or an explicit\n        path / anything ending in \".kdl\" (expanded via `~`). Defaults to\n        \"agent\". Set to None to use Zellij's built-in default layout.\n    session_name: Session name template.\n    pane_labels: Names for agent panes c1..c16, in the order of the\n        bundled layout (`c1: Anton` -> \"Anton\"). A `hive run` started on\n        demand (outside the layout) takes the first free pane number and\n        its label from this list.\n    pane_label_pool: Fallback names for on-demand pane numbers beyond\n        `pane_labels` (c17, c18, ...). One is picked at random, excluding\n        any name already in use by a live or pending pane, so opening\n        many more agents than `pane_labels` has entries still gets real\n        names instead of a bare \"c17\"; only every name in both lists\n        being simultaneously in use falls back to that.\n    control_plane: Where the `hive status --watch` board lives: \"right\"\n        or \"bottom\" nest a `--compact` pane into the agents tab; \"none\"\n        omits it; \"tab\" gives it its own dedicated first tab (full,\n        uncompacted) with the agents tab starting at tab 2.\n    keybinds: Hotkeys shipped inside the rendered session file.\n    floating_shell_command: Command the floating-shell and\n        worktree-shell hotkeys run; None uses `$SHELL`.",
+      "properties": {
+        "control_plane": {
+          "default": "tab",
+          "title": "Control Plane",
+          "type": "string"
+        },
+        "floating_shell_command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Floating Shell Command"
+        },
+        "keybinds": {
+          "$ref": "#/$defs/KeybindsConfig"
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "agent",
+          "title": "Layout"
+        },
+        "pane_label_pool": {
+          "default": [
+            "Andriy",
+            "Vasyl",
+            "Yuriy",
+            "Pavlo",
+            "Mykhailo",
+            "Oleh",
+            "Taras",
+            "Nazar",
+            "Yevhen",
+            "Ostap",
+            "Sviatoslav",
+            "Stepan",
+            "Roman",
+            "Yaroslav",
+            "Viktor",
+            "Maksym",
+            "Denys",
+            "Artem",
+            "Kyrylo",
+            "Oleksiy",
+            "Oleksandr",
+            "Serhiy",
+            "Volodymyr",
+            "Anatoliy",
+            "Ivan",
+            "Vitaliy",
+            "Ruslan",
+            "Zenon",
+            "Lev",
+            "Olena",
+            "Olha",
+            "Oksana",
+            "Solomiya",
+            "Yaroslava",
+            "Daryna",
+            "Ethan",
+            "Mason",
+            "Logan",
+            "Lucas",
+            "Jack",
+            "Owen",
+            "Wyatt",
+            "Caleb",
+            "Ryan",
+            "Tyler",
+            "Cody",
+            "Blake",
+            "Dylan",
+            "Austin",
+            "Cole",
+            "Chase",
+            "Trevor",
+            "Brett",
+            "Shane",
+            "Derek",
+            "Kyle",
+            "Brandon",
+            "Justin",
+            "Corey",
+            "Grant",
+            "Miles",
+            "Seth",
+            "Grace",
+            "Chloe",
+            "Hazel",
+            "Ivy",
+            "Lily",
+            "Ruby",
+            "Nora",
+            "Sadie"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Pane Label Pool",
+          "type": "array"
+        },
+        "pane_labels": {
+          "default": [
+            "Anton",
+            "Bohdan",
+            "Chris",
+            "Dmytro",
+            "Emily",
+            "Frank",
+            "Grygoriy",
+            "Henry",
+            "Ihor",
+            "Jake",
+            "Kateryna",
+            "Liam",
+            "Mykola",
+            "Noah",
+            "Orest",
+            "Petro"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Pane Labels",
+          "type": "array"
+        },
+        "session_name": {
+          "default": "{repo}",
+          "title": "Session Name",
+          "type": "string"
+        }
+      },
+      "title": "ZellijConfig",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Top-level Hive settings.\n\nSub-configs are HiveBaseSettings subclasses with their own env_prefix,\nso they natively handle env var overrides. HiveSettings itself only\nreads from YAML (via MergedYamlSource) and passes values to sub-configs\nas init kwargs.\n\nPrecedence per sub-config field: env var > YAML > default.",
+  "properties": {
+    "agents": {
+      "$ref": "#/$defs/AgentsConfig"
+    },
+    "env": {
+      "$ref": "#/$defs/EnvConfig"
+    },
+    "extra_dirs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Extra Dirs",
+      "type": "array"
+    },
+    "github": {
+      "$ref": "#/$defs/GitHubConfig"
+    },
+    "hooks": {
+      "$ref": "#/$defs/HooksConfig"
+    },
+    "mux": {
+      "$ref": "#/$defs/MuxConfig"
+    },
+    "resume": {
+      "$ref": "#/$defs/ResumeConfig"
+    },
+    "tabs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TabConfig"
+      },
+      "title": "Tabs",
+      "type": "object"
+    },
+    "work": {
+      "$ref": "#/$defs/WorkConfig"
+    },
+    "worktrees": {
+      "$ref": "#/$defs/WorktreesConfig"
+    },
+    "zellij": {
+      "$ref": "#/$defs/ZellijConfig"
+    }
+  },
+  "title": "hive.yml",
+  "type": "object"
+}

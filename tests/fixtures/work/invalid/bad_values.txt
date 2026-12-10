@@ -1,0 +1,4 @@
+bad_values.yml:4:21: steps[0].exit_codes[1]
+  Input should be less than or equal to 255 (found 300)
+bad_values.yml:5:14: steps[0].timeout
+  cannot parse duration '5x'; use 30m, 1h or 90s
