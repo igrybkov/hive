@@ -2,6 +2,64 @@
 
 <!-- version list -->
 
+## v0.3.0 (2026-12-10)
+
+### Bug Fixes
+
+- **config**: A bad work: section only fails hive work commands
+  ([`7e6a133`](https://github.com/igrybkov/hive/commit/7e6a133089e036c992717f63bf450e09f0f68b14))
+
+- **handoff**: Stop seeding an empty handoff file per worktree
+  ([`0b3731b`](https://github.com/igrybkov/hive/commit/0b3731bb61d120a7b31dfbec62f24e37fd8e979b))
+
+- **run**: Add Claude's task hook only in worktrees with a task brief
+  ([`81ff61a`](https://github.com/igrybkov/hive/commit/81ff61a4c9e32a3801d08a9b785b8c3c777da16e))
+
+- **ui**: Never hard-wrap error messages
+  ([`21d8e10`](https://github.com/igrybkov/hive/commit/21d8e10844c273fe4558f0e88de36905c9d43882))
+
+- **work**: Keep the claim alive during long steps, and never drop a failed commit
+  ([`9a14cbe`](https://github.com/igrybkov/hive/commit/9a14cbe7e90d352476ce373360991ee87d7a41e0))
+
+### Documentation
+
+- Restore agent names in AGENTS.md
+  ([`3c65ecb`](https://github.com/igrybkov/hive/commit/3c65ecb3fce9e9011f802e8be6ec8b9e094e0cee))
+
+### Features
+
+- Give agents the task brief in issue worktrees; add hive ticket show
+  ([`3d56447`](https://github.com/igrybkov/hive/commit/3d564479d4e94e17bf0a26fb9b80cf00eceaf212))
+
+- **agents**: Claude, Copilot and Codex step runners for hive work
+  ([`e9f3f5e`](https://github.com/igrybkov/hive/commit/e9f3f5ecee75384da24800a68e9aa11afdfb6e15))
+
+- **config**: Add work section with replace-whole merge paths
+  ([`59339a4`](https://github.com/igrybkov/hive/commit/59339a4eb2890fac6bfa7a231fd5f064f46789fa))
+
+- **work**: Artifact and finding models, and the pure advance() engine
+  ([`3020121`](https://github.com/igrybkov/hive/commit/3020121ee4a999918509ec720df404bf5b18230d))
+
+- **work**: Headless runs of local tickets, and hive work done/findings/show/status
+  ([`5574823`](https://github.com/igrybkov/hive/commit/55748236b1d1baf92888bdb085b7c1b30498c613))
+
+- **work**: Local ticket source, artifact store and claims
+  ([`f165cce`](https://github.com/igrybkov/hive/commit/f165cce8a8c13cd4845620657b529669fa2bc744))
+
+- **work**: Workflow schema, strict validation, templates and dry-run preview
+  ([`12e8477`](https://github.com/igrybkov/hive/commit/12e84774eca8e8f6af9d38f413e0bf96ba9139bc))
+
+### Refactoring
+
+- **work**: One JSON Schema export helper; hive work checks the work: config
+  ([`89fab0f`](https://github.com/igrybkov/hive/commit/89fab0f6aa44d5f0fef6c99b98d9e3c6a9027c3c))
+
+### Testing
+
+- Fail any test that would launch a real agent binary
+  ([`d224fb5`](https://github.com/igrybkov/hive/commit/d224fb53eafd488841274bc7b5a813fed88af450))
+
+
 ## v0.2.1 (2026-11-27)
 
 ### Bug Fixes
