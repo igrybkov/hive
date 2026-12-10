@@ -128,11 +128,28 @@ class TestRunCommand:
             # execvp replaces process, so we check it was called correctly
             mock_execvpe.assert_called_once_with("claude", ["claude"], ANY)
 
+    def test_task_context_is_a_no_op_without_a_task_file(
+        self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
+    ):
+        # The default (task_context on) must launch a plain repo exactly as
+        # before the feature existed.
+        monkeypatch.delenv("HIVE_HOOKS_TASK_CONTEXT")
+        reload_config()
+        with (
+            patch("shutil.which", return_value="/usr/bin/hive-hook"),
+            patch("os.execvpe") as mock_execvpe,
+        ):
+            cli_runner.invoke(app, ["run", "-a", "claude"])
+        mock_execvpe.assert_called_once_with("claude", ["claude"], ANY)
+
     def test_task_context_adds_claude_session_start_hook(
         self, cli_runner: CycloptsTestRunner, temp_git_repo, monkeypatch
     ):
         monkeypatch.setenv("HIVE_HOOKS_TASK_CONTEXT", "true")
         reload_config()
+        claude_dir = temp_git_repo / ".claude"
+        claude_dir.mkdir(exist_ok=True)
+        (claude_dir / "task.local.md").write_text("# Task: Fix it\n")
         with (
             patch("shutil.which", return_value="/usr/bin/hive-hook"),
             patch("os.execvpe") as mock_execvpe,

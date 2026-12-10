@@ -134,7 +134,23 @@ class TestHookArgs:
 
 
 class TestTaskHook:
-    """The SessionStart task hook rides in Claude's --settings."""
+    """The SessionStart task hook rides in Claude's --settings, only in a
+    worktree that has a task brief."""
+
+    @pytest.fixture(autouse=True)
+    def _in_task_worktree(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(_task_worktree(tmp_path))
+
+    def test_plain_repo_gets_no_task_hook(self, tmp_path):
+        settings = _settings(enabled=False, task_context=True)
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        assert (
+            hook_args(
+                "claude", hive_hook="/x/hive-hook", settings=settings, worktree=plain
+            )
+            == []
+        )
 
     def test_task_only_when_status_hooks_off(self):
         settings = _settings(enabled=False, task_context=True)

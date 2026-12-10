@@ -132,6 +132,7 @@ Claude gets it from a SessionStart hook (`hive-hook task`, sent in the same
 other agents get it as their first prompt, using
 `agents.configs.<name>.prompt_args` (for example `["-i", "{prompt}"]` for
 Copilot). The prompt goes in only when you pass no arguments of your own.
+Without a task file, nothing changes: every agent starts exactly as before.
 Turn it off with `hooks.task_context: false`.
 
 `hive ticket show <ref>` prints the issue's live text, labels and comments.

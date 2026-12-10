@@ -64,14 +64,20 @@ def hive_hook_path() -> str:
 
 
 def hook_args(
-    agent_name: str, *, hive_hook: str, settings: config.HiveSettings
+    agent_name: str,
+    *,
+    hive_hook: str,
+    settings: config.HiveSettings,
+    worktree: Path | None = None,
 ) -> list[str]:
     """CLI args wiring `agent_name`'s own hook mechanism to `hive_hook`.
 
     claude -> ["--settings", <compact JSON of templates.claude_settings(...)>]
       with the status hooks when settings.hooks.enabled and the agent's
       hooks.mode is "cli", plus the SessionStart task hook when
-      settings.hooks.task_context (and hive-hook was found).
+      settings.hooks.task_context, hive-hook was found, and `worktree`
+      (default: cwd) has a task brief -- so a plain repo launches
+      exactly as before.
     codex  -> ["-c", codex_notify(hive_hook)] when hooks are enabled in "cli" mode.
     Gemini's "profile" mode and "unsupported" agents never get CLI args here
     -- see agents/profiles.py:ensure_gemini_hooks for the profile-mode path.
@@ -79,7 +85,11 @@ def hook_args(
     agent_cfg = settings.agents.configs.get(agent_name, config.AgentConfig())
     status = settings.hooks.enabled and agent_cfg.hooks.mode == "cli"
     if agent_name == "claude":
-        with_task = settings.hooks.task_context and bool(hive_hook)
+        with_task = (
+            settings.hooks.task_context
+            and bool(hive_hook)
+            and task.task_context(worktree or Path.cwd()) is not None
+        )
         if not (status or with_task):
             return []
         payload = json.dumps(
