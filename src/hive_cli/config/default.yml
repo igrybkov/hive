@@ -42,6 +42,9 @@ agents:
       hooks:
         mode: unsupported
         note: "hooks live in the repo's .github/hooks"
+      # First prompt for the task brief. Copilot runs repo hooks only with
+      # --trust-folder, which also trusts every other hook in the repo.
+      prompt_args: ["-i", "{prompt}"]
 
     codex:
       resume_args: ["resume", "--last"]
@@ -66,6 +69,10 @@ agents:
         # any user-configured notify -- hive does not merge it.
         mode: cli
         note: "replaces a user-configured notify"
+      # First prompt for the task brief. A SessionStart hook would need
+      # .codex/hooks.json, per-run project trust and
+      # --dangerously-bypass-hook-trust.
+      prompt_args: ["{prompt}"]
 
     gemini:
       resume_args: ["--resume", "latest"]
@@ -86,6 +93,7 @@ agents:
         # Merged into the hive-managed profile's .gemini/settings.json (verified
         # 2026-09-09 against geminicli.com/docs/hooks); never the user's real config.
         mode: profile
+      prompt_args: ["-i", "{prompt}"]
 
     # Cursor agent CLI - no extra dirs support
     agent:
@@ -102,6 +110,7 @@ agents:
       hooks:
         mode: unsupported
         note: "CURSOR_CONFIG_DIR does not relocate hooks.json"
+      prompt_args: ["{prompt}"]
 
     # Cursor agent alternative name - no extra dirs support
     cursor-agent:
@@ -113,6 +122,7 @@ agents:
         config_dir_env: CURSOR_CONFIG_DIR
       hooks:
         mode: unsupported
+      prompt_args: ["{prompt}"]
 
 resume:
   enabled: false
@@ -122,6 +132,10 @@ resume:
 # so tab names and the control plane reflect what the agent is doing.
 hooks:
   enabled: false
+  # An agent started in an issue worktree (one with .claude/task.local.md) gets
+  # "Task: #N <title>" plus a non-empty HANDOFF.md: Claude via a SessionStart
+  # hook, others as their first prompt (agents.configs.<name>.prompt_args).
+  task_context: true
 
 # Env re-read before every agent launch, so a restarted agent picks up values
 # that changed after the session started (expired tokens, shell config edits).

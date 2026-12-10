@@ -382,8 +382,16 @@ def run(
         except HiveError as exc:
             error(str(exc))
             sys.exit(exc.exit_code)
+    elif config.hooks.task_context:
+        # Optional here: without hive-hook, Claude just starts with no task hook.
+        try:
+            hive_hook = hive_hook_path()
+        except HiveError:
+            hive_hook = ""
     initial_hook_args = hook_args(detected.name, hive_hook=hive_hook, settings=config)
-    has_hook_args = bool(initial_hook_args)
+    # Only status hooks force the dynamic runner. Claude's task hook is safe to
+    # bake in: an agent switch (Ctrl+A) needs the picker, which is dynamic anyway.
+    has_hook_args = bool(initial_hook_args) and config.hooks.enabled
 
     use_dynamic_runner = _compute_use_dynamic_runner(
         rt,
@@ -444,5 +452,7 @@ def run(
         auto_select_branch=auto_select_branch,
         auto_select_timeout=auto_select_timeout,
         ctx=ctx,
+        # No user args: a fresh session may take the task brief as first prompt.
+        brief_agent=detected.name if config.hooks.task_context and not args else None,
     )
     sys.exit(exit_code)
