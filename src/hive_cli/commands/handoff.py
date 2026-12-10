@@ -232,8 +232,8 @@ def clear_handoff(branch: str) -> None:
     handoff_file = handoffs.get_handoff_file(branch, main_repo)
 
     if handoff_file.exists() and handoffs.has_handoff_content(handoff_file):
-        # Clear content but keep file (for symlink)
-        handoff_file.write_text("")
+        # Remove the file; the worktree symlink dangles until the next handoff.
+        handoff_file.unlink()
         success(f"Handoff cleared for '{branch}'")
     else:
         warn(f"No handoff to clear for '{branch}'")

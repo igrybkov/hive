@@ -118,7 +118,9 @@ class TestHandoffsModule:
         worktree.mkdir()
         handoff_file = setup_handoff_symlink(worktree, "feat", temp_git_repo)
         assert handoff_file == get_handoff_file("feat", temp_git_repo)
-        assert handoff_file.exists()
+        # No empty handoff is seeded; the symlink dangles until one is written.
+        assert not handoff_file.exists()
+        assert handoff_file.parent.is_dir()
 
         symlink = worktree / ".claude" / "HANDOFF.md"
         assert symlink.is_symlink()
@@ -178,6 +180,7 @@ class TestHandoffsModule:
         ensure_handoffs_dir(temp_git_repo)
         orphan_file = get_handoff_file("long-gone", temp_git_repo)
         orphan_file.write_text("stale")
+        get_handoff_file("kept-branch", temp_git_repo).write_text("live notes")
         get_handoff_file("master", temp_git_repo).write_text("keep me too")
 
         removed = clean_orphaned_handoffs(temp_git_repo)

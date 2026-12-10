@@ -81,8 +81,14 @@ class TestHandoffDefault:
         assert result.exit_code == 0
         assert "No handoffs found" in result.output
 
-        # make_worktree seeds an *empty* handoff file via setup_handoff_symlink.
+        # make_worktree no longer seeds an empty handoff file.
         make_worktree("feat")
+        result = cli_runner.invoke(app, ["handoff"])
+        assert result.exit_code == 0
+        assert "No handoffs found" in result.output
+
+        # An empty file written by hand still reads as "all empty".
+        (temp_git_repo / ".claude" / "handoffs" / "feat.md").write_text("")
         result = cli_runner.invoke(app, ["handoff"])
         assert result.exit_code == 0
         assert "No active handoffs (all empty)" in result.output
@@ -288,8 +294,7 @@ class TestHandoffClear:
         assert "Handoff cleared for 'main'" in result.output
 
         handoff_file = temp_git_repo / ".claude" / "handoffs" / "main.md"
-        assert handoff_file.exists()
-        assert handoff_file.read_text() == ""
+        assert not handoff_file.exists()
 
     def test_clear_explicit_branch(self, cli_runner: CycloptsTestRunner, temp_git_repo):
         result = cli_runner.invoke(
@@ -338,6 +343,7 @@ class TestHandoffList:
         flag,
     ):
         make_worktree("bare")
+        (temp_git_repo / ".claude" / "handoffs" / "bare.md").write_text("")
         result = cli_runner.invoke(app, ["handoff", "list", flag])
         assert result.exit_code == 0
         assert "bare" in result.output
@@ -364,6 +370,8 @@ class TestHandoffClean:
         make_worktree,
     ):
         make_worktree("kept")
+        result = cli_runner.invoke(app, ["handoff", "create", "kept", "--no-commit"])
+        assert result.exit_code == 0
         result = cli_runner.invoke(
             app, ["handoff", "create", "ghost-branch", "--no-commit"]
         )
