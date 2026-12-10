@@ -1,0 +1,216 @@
+"""Local-folder adapters for `hive work`: tickets, artifacts and claims.
+
+One machine only. Layout under `<data>/hive/work/<repo>/`:
+
+    tickets/<id>.md                         ticket: frontmatter + body
+    runs/<id>/<step path>/<round>-<attempt>.md   artifact (written once)
+    runs/<id>/<step path>/<round>-<attempt>.log  full step log
+    runs/<id>/claim.json                    who runs this ticket now
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import time
+from pathlib import Path
+
+import yaml
+
+from ..core import paths
+from ..core.errors import HiveError
+from ..work import artifacts as art
+from ..work.ports import Claim, StoreCapabilities, Ticket, TicketStatus
+
+
+def work_root(main_repo: Path, override: str | None = None) -> Path:
+    if override:
+        return Path(override).expanduser()
+    return paths.xdg_data_home() / "hive" / "work" / main_repo.name
+
+
+def _write_new(path: Path, text: str) -> None:
+    """Create `path` with `text`; FileExistsError when it already exists."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+# ---------------------------------------------------------------------------
+# Tickets
+# ---------------------------------------------------------------------------
+
+
+class LocalTickets:
+    """Markdown tickets in a folder: `<id>.md` with title/labels/status."""
+
+    name = "local"
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+
+    def _path(self, ticket_id: str) -> Path:
+        return self.folder / f"{ticket_id}.md"
+
+    def _read(self, path: Path) -> Ticket:
+        text = path.read_text(encoding="utf-8")
+        front, body = {}, text
+        if text.startswith("---\n") and "\n---\n" in text[4:]:
+            head, _, body = text[4:].partition("\n---\n")
+            front = yaml.safe_load(head) or {}
+        return Ticket(
+            ref=f"local:{path.stem}",
+            id=path.stem,
+            title=str(front.get("title") or path.stem),
+            body=body.strip(),
+            status=front.get("status", "ready"),
+            labels=tuple(front.get("labels") or ()),
+            url=str(path),
+            source=self.name,
+        )
+
+    def get(self, ticket_id: str) -> Ticket:
+        path = self._path(ticket_id)
+        if not path.is_file():
+            raise HiveError(f"no local ticket {ticket_id!r} in {self.folder}")
+        return self._read(path)
+
+    def set_status(self, ticket_id: str, status: TicketStatus) -> None:
+        ticket = self.get(ticket_id)
+        front = {"title": ticket.title, "status": status}
+        if ticket.labels:
+            front["labels"] = list(ticket.labels)
+        head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
+        path = self._path(ticket_id)
+        tmp = path.with_suffix(".md.tmp")
+        tmp.write_text(f"---\n{head}---\n{ticket.body}\n", encoding="utf-8")
+        tmp.replace(path)
+
+    def list(self, status: TicketStatus | None = None) -> list[Ticket]:
+        if not self.folder.is_dir():
+            return []
+        tickets = [self._read(p) for p in sorted(self.folder.glob("*.md"))]
+        return [t for t in tickets if status is None or t.status == status]
+
+    def create(self, title: str, body: str, labels: tuple[str, ...] = ()) -> Ticket:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        taken = [int(p.stem) for p in self.folder.glob("*.md") if p.stem.isdigit()]
+        ticket_id = str(max(taken, default=0) + 1)
+        front = {"title": title, "status": "ready"}
+        if labels:
+            front["labels"] = list(labels)
+        head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
+        _write_new(self._path(ticket_id), f"---\n{head}---\n{body}\n")
+        return self.get(ticket_id)
+
+
+# ---------------------------------------------------------------------------
+# Artifacts
+# ---------------------------------------------------------------------------
+
+
+class LocalStore:
+    """Artifacts as files, each written once (O_EXCL)."""
+
+    capabilities = StoreCapabilities(conditional_writes=True)
+
+    def __init__(self, run_dir: Path):
+        self.run_dir = run_dir
+
+    def _base(self, step: str, round_: int, attempt: int) -> Path:
+        return self.run_dir / step / f"{round_}-{attempt}"
+
+    def put(self, artifact: art.Artifact, log: str | None = None) -> str:
+        m = artifact.meta
+        base = self._base(m.step, m.round, m.attempt)
+        _write_new(base.with_suffix(".md"), art.dump(artifact))
+        if log is not None:
+            _write_new(base.with_suffix(".log"), log)
+        return str(base.with_suffix(".md"))
+
+    def all(self) -> list[art.Artifact]:
+        if not self.run_dir.is_dir():
+            return []
+        found = []
+        for path in sorted(self.run_dir.rglob("*-*.md")):
+            try:
+                found.append(art.parse(path.read_text(encoding="utf-8")))
+            except ValueError:
+                continue  # not an artifact (or a damaged one): skip, never crash
+        return found
+
+    def log(self, step: str, round_: int, attempt: int) -> str | None:
+        path = self._base(step, round_, attempt).with_suffix(".log")
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    def path_of(self, step: str, round_: int, attempt: int) -> Path:
+        return self._base(step, round_, attempt).with_suffix(".md")
+
+
+# ---------------------------------------------------------------------------
+# Claims
+# ---------------------------------------------------------------------------
+
+
+def owner_id(run_id: str) -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{run_id}"
+
+
+class LocalClaims:
+    """A lock file created with O_EXCL; an expired claim may be taken over."""
+
+    def __init__(self, run_dir: Path, clock=time.time):
+        self.path = run_dir / "claim.json"
+        self.clock = clock
+
+    def read(self) -> Claim | None:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return Claim(**data)
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _text(self, claim: Claim) -> str:
+        return json.dumps(claim.__dict__)
+
+    def acquire(self, owner: str, step: str, ttl: float) -> Claim:
+        claim = Claim(owner=owner, step=step, expires=self.clock() + ttl)
+        try:
+            _write_new(self.path, self._text(claim))
+            return claim
+        except FileExistsError:
+            pass
+        current = self.read()
+        if current and current.owner != owner and current.expires > self.clock():
+            raise HiveError(
+                f"ticket is claimed by {current.owner} (step {current.step})",
+                hint="wait for it, or stop that run first",
+            )
+        tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(self._text(claim), encoding="utf-8")
+        tmp.replace(self.path)
+        if (self.read() or claim).owner != owner:
+            raise HiveError("lost the race for this ticket's claim")
+        return claim
+
+    def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim:
+        updated = Claim(
+            owner=claim.owner,
+            step=changes.get("step") or claim.step,
+            expires=self.clock() + ttl,
+            session_id=changes.get("session_id", claim.session_id),
+        )
+        current = self.read()
+        if current and current.owner != claim.owner:
+            raise HiveError(f"claim was taken over by {current.owner}")
+        tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(self._text(updated), encoding="utf-8")
+        tmp.replace(self.path)
+        return updated
+
+    def release(self, claim: Claim) -> None:
+        current = self.read()
+        if current and current.owner == claim.owner:
+            self.path.unlink(missing_ok=True)

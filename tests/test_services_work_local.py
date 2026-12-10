@@ -1,0 +1,109 @@
+"""Local tickets, artifact store and claims."""
+
+from __future__ import annotations
+
+import pytest
+
+from hive_cli.core.errors import HiveError
+from hive_cli.services.work_local import LocalClaims, LocalStore, LocalTickets
+from hive_cli.work.artifacts import Artifact, ArtifactMeta, Finding
+
+
+class TestTickets:
+    def test_create_get_status_list(self, tmp_path):
+        src = LocalTickets(tmp_path / "tickets")
+        first = src.create("Add login", "Users need it.", labels=("feature",))
+        second = src.create("Fix bug", "Crash.")
+        assert (first.id, first.ref, second.id) == ("1", "local:1", "2")
+        assert src.get("1").labels == ("feature",)
+        src.set_status("1", "in-progress")
+        again = src.get("1")
+        assert (again.status, again.body, again.labels) == (
+            "in-progress",
+            "Users need it.",
+            ("feature",),
+        )
+        assert [t.id for t in src.list("ready")] == ["2"]
+
+    def test_plain_markdown_without_frontmatter(self, tmp_path):
+        (tmp_path / "idea.md").write_text("Just text.\n")
+        ticket = LocalTickets(tmp_path).get("idea")
+        assert (ticket.title, ticket.body, ticket.status) == (
+            "idea",
+            "Just text.",
+            "ready",
+        )
+
+    def test_missing(self, tmp_path):
+        with pytest.raises(HiveError, match="no local ticket"):
+            LocalTickets(tmp_path).get("9")
+
+
+def _artifact(step="implement", r=1, a=1, outcome="pass"):
+    return Artifact(
+        meta=ArtifactMeta(
+            ticket="local:1",
+            workflow="default",
+            step=step,
+            kind="agent",
+            round=r,
+            attempt=a,
+            outcome=outcome,
+            findings=[Finding(id="F1", path="a.py", severity="major", body="x")],
+        ),
+        body="## Summary\nDid it.\n",
+    )
+
+
+class TestStore:
+    def test_put_all_and_log(self, tmp_path):
+        store = LocalStore(tmp_path / "run")
+        where = store.put(_artifact("verify/test", 2, 1), log="full log\n")
+        assert where.endswith("verify/test/2-1.md")
+        (back,) = store.all()
+        assert back.meta.key == ("verify/test", 2, 1)
+        assert back.meta.findings[0].id == "F1"
+        assert back.body == "## Summary\nDid it.\n"
+        assert store.log("verify/test", 2, 1) == "full log\n"
+
+    def test_immutable(self, tmp_path):
+        store = LocalStore(tmp_path)
+        store.put(_artifact())
+        with pytest.raises(FileExistsError):
+            store.put(_artifact(outcome="fail"))
+
+    def test_skips_unreadable_files(self, tmp_path):
+        store = LocalStore(tmp_path)
+        store.put(_artifact())
+        (tmp_path / "junk").mkdir()
+        (tmp_path / "junk" / "1-1.md").write_text("no frontmatter")
+        assert len(store.all()) == 1
+
+
+class TestClaims:
+    def test_acquire_conflict_expiry_takeover(self, tmp_path):
+        now = [1000.0]
+        claims = LocalClaims(tmp_path, clock=lambda: now[0])
+        mine = claims.acquire("a:1:r", "plan", ttl=60)
+        with pytest.raises(HiveError, match="claimed by a:1:r"):
+            claims.acquire("b:2:r", "plan", ttl=60)
+        now[0] += 61
+        theirs = claims.acquire("b:2:r", "plan", ttl=60)
+        assert claims.read().owner == "b:2:r"
+        with pytest.raises(HiveError, match="taken over"):
+            claims.renew(mine, ttl=60)
+        claims.release(mine)  # not ours any more: a no-op
+        assert claims.read() == theirs
+
+    def test_renew_records_session_and_release(self, tmp_path):
+        claims = LocalClaims(tmp_path)
+        claim = claims.acquire("a:1:r", "plan", ttl=60)
+        claim = claims.renew(claim, ttl=60, step="implement", session_id="s-1")
+        assert (claims.read().step, claims.read().session_id) == ("implement", "s-1")
+        claims.release(claim)
+        assert claims.read() is None
+
+    def test_same_owner_can_reacquire(self, tmp_path):
+        claims = LocalClaims(tmp_path)
+        claims.acquire("a:1:r", "plan", ttl=60)
+        assert claims.acquire("a:1:r", "plan", ttl=60).owner == "a:1:r"
