@@ -147,8 +147,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
 
 
 def resume_id(env: StepEnv, run: RunStep) -> str | None:
-    """The session this run continues: its own earlier round's (`resume:
-    self`, picked by the engine), or the fixer's `fix.resume` step's."""
+    """The session to continue: `resume: self`'s (engine-picked) or fix.resume's."""
     if run.resume_session:
         return run.resume_session
     return env.sessions.get(run.resume) if run.resume else None
@@ -166,14 +165,9 @@ def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     resumed = "true" if resume_id(env, run) else ""
     round_ = None if run.loop_max is None else run.round
     effort = effort_of(step, env.defaults, round_)
-    return {
-        "name": name,
-        "agent": agent,
-        "model": model,
-        "effort": effort,
-        "mode": mode,
-        "resumed": resumed,
-    }
+    return dict(
+        name=name, agent=agent, model=model, effort=effort, mode=mode, resumed=resumed
+    )
 
 
 def _timeout(env: StepEnv, step: Any) -> int:
@@ -477,11 +471,8 @@ def _agent_argv(
     env: StepEnv, run: RunStep, runner: AgentRunner, req: StepRequest
 ) -> tuple[list[str], str | None]:
     """The launch argv, and the session it resumes (None: a new session).
-
-    An answer resumes the step's own session with the answer as the message
-    (a step that never reported its session starts over, answer included).
-    Otherwise `resume_id` picks the session: `resume: self` or a fixer's
-    `fix.resume`."""
+    An answer resumes the step's own session (no session: start over, answer
+    included); otherwise `resume_id` picks it."""
     if run.answer is not None:
         message = ANSWER.format(answer=run.answer)
         own = env.sessions.get(run.path)

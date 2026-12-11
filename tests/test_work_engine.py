@@ -549,7 +549,7 @@ def test_stopped_attempts_do_not_count_as_errors():
 # --- open questions: what `hive work answer` and `attach` may pick
 
 B_STEPS = "      - {name: plan, prompt: p}\n      - {name: implement, prompt: i}\n"
-LOOPED = (
+ASKING_LOOP = (
     "steps:\n  - name: v\n    loop: {max: 3}\n    steps:\n"
     "      - {name: check, prompt: c}\n"
 )
@@ -571,7 +571,7 @@ def test_a_question_a_restart_dropped_is_not_open():
 
 
 def test_an_old_epochs_higher_round_does_not_hide_a_new_question():
-    flow = wf(LOOPED)
+    flow = wf(ASKING_LOOP)
     old = meta("v/check", 3, 1, "fail", "shell")
     new = meta("v/check", 1, 2, "needs_input").model_copy(update={"epoch": 2})
     (asked,) = open_questions(flow, [old, restart(2, "v"), new])
@@ -579,7 +579,7 @@ def test_an_old_epochs_higher_round_does_not_hide_a_new_question():
 
 
 def test_the_open_question_is_in_the_current_round():
-    flow = wf(LOOPED.replace("loop: {max: 3}", "loop: {max: 3, fix: {prompt: f}}"))
+    flow = wf(ASKING_LOOP.replace("loop: {max: 3}", "loop: {max: 3, fix: {prompt: f}}"))
     arts = [
         meta("v/check", 1, 1, "fail"),
         meta("v/check", 1, 2, "fail"),
