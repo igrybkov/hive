@@ -35,6 +35,26 @@ WorkflowOpt = Annotated[
 HeadlessOpt = Annotated[
     bool, Parameter(negative="", help="Run interactive steps headless too.")
 ]
+# next/loop run unattended, so headless is their default.
+InteractiveOpt = Annotated[
+    bool,
+    Parameter(
+        negative="",
+        help="Pause at interactive steps (needs-input) instead of running "
+        "them headless.",
+    ),
+]
+HEADLESS_NOTE = (
+    "Running headless: interactive steps run without a pane. "
+    "Pass --interactive to pause at them instead."
+)
+
+
+def _backlog_options(interactive: bool):
+    opts = _options(headless=not interactive)
+    if not interactive:
+        opts.progress(HEADLESS_NOTE)
+    return opts
 
 
 def _repo_root() -> Path | None:
@@ -518,7 +538,10 @@ _Query = Annotated[
 
 @work_app.command(name="next")
 def next_ticket(
-    *, source: _Source = None, query: _Query = None, headless: HeadlessOpt = False
+    *,
+    source: _Source = None,
+    query: _Query = None,
+    interactive: InteractiveOpt = False,
 ) -> None:
     """Claim the next ready ticket and run it.
 
@@ -529,7 +552,7 @@ def next_ticket(
 
     root = _need_repo("hive work next")
     try:
-        with _stoppable(_options(headless=headless)) as opts:
+        with _stoppable(_backlog_options(interactive)) as opts:
             report = work_backlog.run_next(root, opts, source=source, query=query)
     except HiveError as exc:
         _fail(exc)
@@ -547,7 +570,7 @@ def loop(
     ],
     source: _Source = None,
     query: _Query = None,
-    headless: HeadlessOpt = False,
+    interactive: InteractiveOpt = False,
 ) -> None:
     """Keep N tickets in flight; start the next ready one when one ends.
 
@@ -560,7 +583,7 @@ def loop(
     root = _need_repo("hive work loop")
     progress = _options().progress
     try:
-        with _stoppable(_options(headless=headless)) as opts:
+        with _stoppable(_backlog_options(interactive)) as opts:
             report = work_backlog.run_loop(
                 root,
                 max_runs,

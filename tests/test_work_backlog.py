@@ -874,3 +874,26 @@ def test_unclaim_leaves_someone_elses_claim_alone(backlog):
     work_backlog.unclaim(src, claimed)
     assert src.get("1").status == "in-progress"
     assert src.claims("1").read().owner == "otherhost:1:x"
+
+
+@pytest.mark.parametrize(
+    "argv", [["work", "next"], ["work", "loop", "--max", "2"]], ids=["next", "loop"]
+)
+def test_next_and_loop_run_headless_unless_interactive(repo, monkeypatch, argv):
+    seen = []
+
+    def fake(root, *args, **kw):
+        opts = next(a for a in (*args, *kw.values()) if hasattr(a, "headless"))
+        seen.append(opts.headless)
+        return None if argv[1] == "next" else work_backlog.LoopReport()
+
+    monkeypatch.setattr(work_backlog, "run_next", fake)
+    monkeypatch.setattr(work_backlog, "run_loop", fake)
+    runner = CycloptsTestRunner()
+    plain = runner.invoke(app, argv)
+    assert plain.exit_code == 0, plain.output
+    assert "Running headless" in plain.output and "--interactive" in plain.output
+    asked = runner.invoke(app, [*argv, "--interactive"])
+    assert asked.exit_code == 0, asked.output
+    assert "Running headless" not in asked.output
+    assert seen == [True, False]

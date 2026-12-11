@@ -648,9 +648,10 @@ The claim is read back, so two runners never take the same ticket: the one that 
 next ready ticket.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ --source    Ticket source (default: local).                                                      │
-│ --query     Only matching tickets. Local: words, and label:NAME.                                 │
-│ --headless  Run interactive steps headless too. [default: False]                                 │
+│ --source       Ticket source (default: local).                                                   │
+│ --query        Only matching tickets. Local: words, and label:NAME.                              │
+│ --interactive  Pause at interactive steps (needs-input) instead of running them headless.        │
+│                [default: False]                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work loop --help ===
 Usage: hive work loop --max INT [OPTIONS]
@@ -662,10 +663,11 @@ left. Ctrl+C (or hive work stop on any of its tickets) stops every run: the tick
 ready.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  --max       How many runs to keep in flight. [required]                                       │
-│    --source    Ticket source (default: local).                                                   │
-│    --query     Only matching tickets. Local: words, and label:NAME.                              │
-│    --headless  Run interactive steps headless too. [default: False]                              │
+│ *  --max          How many runs to keep in flight. [required]                                    │
+│    --source       Ticket source (default: local).                                                │
+│    --query        Only matching tickets. Local: words, and label:NAME.                           │
+│    --interactive  Pause at interactive steps (needs-input) instead of running them headless.     │
+│                   [default: False]                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

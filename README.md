@@ -604,6 +604,11 @@ claims and puts the tickets back to ready. `hive work stop` on any ticket the
 loop runs stops the whole loop the same way. Backlog mode takes local
 tickets for now.
 
+Both commands run unattended, so they are headless by default: interactive
+steps run without a pane, and the first line says so. Pass `--interactive`
+to pause at those steps instead. The ticket then waits at `needs-input`,
+the same as with `hive work <ticket>`.
+
 `hive work status` ends with one line per workflow: runs and how they
 ended, average rounds, steps, cost, premium requests and tokens. Use it to
 compare workflows.
