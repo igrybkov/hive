@@ -11,7 +11,7 @@ from collections.abc import Callable
 import yaml
 
 from hive_cli.work.artifacts import ArtifactMeta, Finding
-from hive_cli.work.engine import Next, advance
+from hive_cli.work.engine import RESTART_STEP, Next, advance, current, frontier
 from hive_cli.work.models import Workflow
 
 Script = Callable[[str, int, int], str]  # (path, round, attempt) -> outcome
@@ -279,3 +279,119 @@ def test_parallel_waits_for_all_even_after_a_failure():
         [meta("p/a", 1, 1, "fail", "shell"), meta("p/b", 1, 1, "pass", "shell")],
     )
     assert nxt.finished == "failed"
+
+
+# --- restarts: a changed workflow or repo reruns the block where the run stood
+
+
+def restart(epoch: int, step: str) -> ArtifactMeta:
+    return ArtifactMeta(
+        ticket="local:1",
+        workflow="t",
+        step=RESTART_STEP,
+        kind="restart",
+        round=1,
+        attempt=epoch,
+        epoch=epoch,
+        restart_from=step,
+        outcome="pass",
+    )
+
+
+def drive_from(workflow: Workflow, artifacts, script: Script, epoch: int):
+    """drive(), continuing from `artifacts` and writing into `epoch`."""
+    artifacts = list(artifacts)
+    log: list[tuple[str, int, int]] = []
+    for _ in range(50):
+        nxt = advance(workflow, artifacts)
+        if nxt.finished or not nxt.runs:
+            return nxt, log
+        for run in nxt.runs:
+            outcome = script(run.path, run.round, run.attempt)
+            log.append((run.path, run.round, run.attempt))
+            item = meta(run.path, run.round, run.attempt, outcome, run.kind)
+            artifacts.append(item.model_copy(update={"epoch": epoch}))
+    raise AssertionError("run did not settle")
+
+
+def exhausted_run():
+    """VERIFY with tests that never pass: needs-human after 3 rounds."""
+    script = lambda p, r, a: "fail" if p == "verify/checks/test" else "pass"  # noqa: E731
+    nxt, _, artifacts = drive(wf(VERIFY), script)
+    assert nxt.finished == "needs-human"
+    return artifacts
+
+
+def test_restart_reruns_the_block_with_fresh_rounds_and_keeps_earlier_steps():
+    artifacts = [*exhausted_run(), restart(2, "verify")]
+    nxt, log = drive_from(wf(VERIFY), artifacts, always("pass"), epoch=2)
+    assert nxt.finished == "done"
+    # implement is kept; verify starts at round 1 again, and attempts continue
+    # after the old ones so no artifact key is reused.
+    assert log[:3] == [
+        ("verify/checks/test", 1, 2),
+        ("verify/checks/review", 1, 2),
+        ("verify/gate", 1, 1),
+    ]
+    assert ("implement", 1, 2) not in log
+
+
+def test_a_restarted_loop_gets_max_rounds_again():
+    artifacts = [*exhausted_run(), restart(2, "verify")]
+    script = lambda p, r, a: "fail" if p == "verify/checks/test" else "pass"  # noqa: E731
+    nxt, log = drive_from(wf(VERIFY), artifacts, script, epoch=2)
+    assert nxt.finished == "needs-human"
+    assert {r for p, r, _ in log if p == "verify/checks/test"} == {1, 2, 3}
+
+
+def test_restart_from_the_first_step_reruns_everything():
+    _, _, artifacts = drive(wf(VERIFY), always("pass"))
+    nxt, log = drive_from(
+        wf(VERIFY), [*artifacts, restart(2, "implement")], always("pass"), epoch=2
+    )
+    assert nxt.finished == "done"
+    assert log[0] == ("implement", 1, 2)
+    assert ("ready", 1, 2) in log
+
+
+def test_restart_resets_the_error_count():
+    flow = wf("steps:\n  - {name: a, shell: x}\n")
+    _, _, artifacts = drive(flow, always("error"))
+    assert advance(flow, artifacts).finished == "needs-human"
+    nxt = advance(flow, [*artifacts, restart(2, "a")])
+    assert [(r.path, r.attempt) for r in nxt.runs] == [("a", 5)]
+
+
+def test_later_restarts_keep_what_an_earlier_one_kept():
+    _, _, artifacts = drive(wf(VERIFY), always("pass"))
+    marks = [restart(2, "ready"), restart(3, "ready")]
+    nxt = advance(wf(VERIFY), [*artifacts, *marks])
+    assert [r.path for r in nxt.runs] == ["ready"]
+
+
+def test_unknown_restart_step_reruns_everything():
+    _, _, artifacts = drive(wf(VERIFY), always("pass"))
+    nxt = advance(wf(VERIFY), [*artifacts, restart(2, "gone")])
+    assert [r.path for r in nxt.runs] == ["implement"]
+
+
+def test_a_workflow_loop_restarts_whole():
+    flow = wf(
+        "loop: {max: 2}\nsteps:\n  - {name: a, shell: x}\n  - {name: b, shell: y}\n"
+    )
+    _, _, artifacts = drive(flow, always("pass"))
+    nxt = advance(flow, [*artifacts, restart(2, "b")])
+    assert [r.path for r in nxt.runs] == ["a"]
+
+
+def test_frontier_is_the_top_level_step_where_the_run_stands():
+    assert frontier(wf(VERIFY), []) == "implement"
+    assert frontier(wf(VERIFY), exhausted_run()) == "verify"
+    _, _, done = drive(wf(VERIFY), always("pass"))
+    assert frontier(wf(VERIFY), done) is None
+
+
+def test_current_drops_stale_artifacts_and_restart_records():
+    old = exhausted_run()
+    kept = current(wf(VERIFY), [*old, restart(2, "verify")])
+    assert [m.step for m in kept] == ["implement"]

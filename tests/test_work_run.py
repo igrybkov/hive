@@ -17,6 +17,7 @@ from conftest import CycloptsTestRunner
 from hive_cli.agents.runner import AgentEvent, StepResult
 from hive_cli.agents.runners import RUNNERS
 from hive_cli.app import app
+from hive_cli.core.errors import HiveError
 from hive_cli.services import work_local, work_run, work_steps
 from hive_cli.services.work_steps import NUDGE, startup_checks
 
@@ -207,10 +208,12 @@ def test_codex_bad_flag_goes_to_a_human_at_once(repo):
 
 def test_rerun_continues_from_artifacts(repo):
     first = FakeAgent(skip_done={"implement"})
-    _run(repo, first)
-    # Same step, same round and attempt are taken: the failed run is final.
+    assert _run(repo, first).finished == "failed"
+    # Running a stopped ticket again retries where it stopped, as attempt 2.
     report = _run(repo, FakeAgent())
-    assert report.finished == "failed"
+    assert report.finished == "done"
+    implement = [m for m in report.artifacts if m.step == "implement"]
+    assert [(m.attempt, m.outcome) for m in implement] == [(1, "fail"), (2, "pass")]
 
 
 def test_claim_blocks_a_second_runner(repo):
@@ -586,3 +589,92 @@ def test_api_key_billing_warns(repo):
     lines: list[str] = []
     _run(repo, PayingAgent("api key (ANTHROPIC_API_KEY)"), progress=lines.append)
     assert "  warning: a was billed to an api key (ANTHROPIC_API_KEY)" in lines
+
+
+# --- restarts: a changed workflow or repo reruns the block where the run stood
+
+
+def _stuck(repo):
+    """A run whose test never passes: needs-human after 3 rounds."""
+    flow = repo / ".hive" / "workflows" / "t.yml"
+    flow.write_text(WORKFLOW.replace("test -f fixed.txt", "test -f later.txt"))
+    report = _run(repo, FakeAgent())
+    assert report.finished == "needs-human"
+    return flow, report.worktree
+
+
+def _steps(agent: FakeAgent) -> list[str]:
+    return [c["step"] for c in agent.calls]
+
+
+def test_continuing_a_stopped_run_retries_its_block(repo):
+    _stuck(repo)
+    lines: list[str] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "needs-human"  # later.txt still never appears
+    assert "implement" not in _steps(agent)
+    assert _steps(agent).count("verify/fix") == 2  # three fresh rounds
+    assert any(line.startswith("↻ restart at verify: retrying") for line in lines)
+
+
+def test_changed_check_restarts_its_block_and_keeps_implement(repo):
+    flow, _ = _stuck(repo)
+    flow.write_text(WORKFLOW)  # the test now looks for the file the fixer wrote
+    lines: list[str] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "done"
+    assert "implement" not in _steps(agent)
+    restart = next(line for line in lines if line.startswith("↻ restart at verify"))
+    assert "verify/test changed" in restart
+    marks = [m for m in report.artifacts if m.kind == "restart"]
+    assert [(m.epoch, m.restart_from) for m in marks] == [(2, "verify")]
+    rerun = [m for m in report.artifacts if m.step == "verify/test" and m.epoch == 2]
+    assert [(m.round, m.attempt, m.outcome) for m in rerun] == [(1, 2, "pass")]
+
+
+def test_repo_change_restarts_the_block(repo):
+    _, worktree = _stuck(repo)
+    (worktree / "later.txt").write_text("made by hand\n")
+    report = _run(repo, FakeAgent())
+    assert report.finished == "done"
+    mark = next(m for m in report.artifacts if m.kind == "restart")
+    assert mark.restart_from == "verify"
+
+
+def test_changed_step_that_already_passed_only_warns(repo):
+    flow, _ = _stuck(repo)
+    flow.write_text(flow.read_text().replace('"Do {{ ticket.title }}"', '"Do it well"'))
+    lines: list[str] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "needs-human"
+    assert "implement" not in _steps(agent)
+    assert (
+        "warning: implement changed since it passed; rerun it with --from implement"
+        in lines
+    )
+
+
+def test_from_reruns_that_step_and_everything_after(repo):
+    _stuck(repo)
+    agent = FakeAgent()
+    report = _run(repo, agent, restart_from="implement")
+    assert _steps(agent)[0] == "implement"
+    assert report.finished == "needs-human"  # later.txt is still missing
+
+
+def test_from_an_unknown_step_fails_and_leaves_the_ticket_ready(repo):
+    _stuck(repo)
+    with pytest.raises(HiveError, match='no step "nope"'):
+        _run(repo, FakeAgent(), restart_from="nope")
+    tickets = work_local.LocalTickets(work_local.work_root(repo) / "tickets")
+    assert tickets.get("1").status == "ready"
+
+
+def test_artifacts_record_fingerprint_and_tree(repo):
+    report = _run(repo, FakeAgent())
+    steps = [m for m in report.artifacts if m.kind != "restart"]
+    assert all(m.fingerprint and m.tree for m in steps)
+    assert {m.epoch for m in steps} == {1}

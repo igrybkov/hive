@@ -495,6 +495,7 @@ Drive tickets through agent workflows.
 │ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder).        │
 │ --workflow -w    Workflow name.                                                                  │
 │ --headless       Run interactive steps headless too. [default: False]                            │
+│ --from           Rerun from this top-level step.                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work workflows --help ===
 Usage: hive work workflows

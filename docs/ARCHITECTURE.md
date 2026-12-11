@@ -69,6 +69,7 @@ hive_cli/
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
+           fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
            ports.py (TicketSource / ArtifactStore protocols, Ticket, Claim)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
@@ -90,6 +91,7 @@ hive_cli/
             work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; startup checks
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
+            work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
             work_ops.py  `hive work done|findings|show|status` (done writes the worktree outbox, never the store)

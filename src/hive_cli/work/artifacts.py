@@ -17,7 +17,7 @@ from .common import AgentName, Severity
 
 Outcome = Literal["pass", "fail", "error", "needs_input"]
 FindingStatus = Literal["open", "fixed", "dismissed"]
-StepKind = Literal["agent", "shell", "action", "fix"]
+StepKind = Literal["agent", "shell", "action", "fix", "restart"]
 BLOCKING = frozenset({"critical", "major"})
 # Errors that fail the same way every time: retrying only burns time.
 FATAL_ERRORS = frozenset({"startup", "bad_flag"})
@@ -97,6 +97,14 @@ class ArtifactMeta(BaseModel):
         )
     )
     findings: list[Finding] = Field(default_factory=list)
+    # Restarts. A run restarts a block in a new epoch when its workflow or
+    # repo changed; older epochs' results of that block no longer count.
+    # fingerprint: the step's definition when it ran; tree: the repo state
+    # after the step's commit; restart_from: a restart record's block.
+    epoch: int = Field(default=1, ge=1)
+    fingerprint: str | None = None
+    tree: str | None = None
+    restart_from: str | None = None
 
     @property
     def key(self) -> tuple[str, int, int]:
@@ -115,6 +123,8 @@ def dump(artifact: Artifact) -> str:
     for empty in ("tokens", "options", "findings"):
         if not front.get(empty):
             front.pop(empty, None)
+    if front.get("epoch") == 1:
+        front.pop("epoch")
     head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
     return f"---\n{head}---\n{artifact.body}"
 

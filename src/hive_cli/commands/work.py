@@ -107,11 +107,17 @@ def start(
     headless: Annotated[
         bool, Parameter(negative="", help="Run interactive steps headless too.")
     ] = False,
+    from_step: Annotated[
+        str | None,
+        Parameter(name="--from", help="Rerun from this top-level step."),
+    ] = None,
 ) -> None:
     """Start or continue a run for a ticket.
 
     Each step writes an artifact, so a stopped run continues where it left
-    off. Without a forge the run ends at a local branch plus this report.
+    off. If the workflow or the repo changed since then, the block where the
+    run stopped starts over. Without a forge the run ends at a local branch
+    plus this report.
 
     Parameters
     ----------
@@ -129,6 +135,7 @@ def start(
     opts = work_run.Options(
         workflow=workflow,
         headless=headless,
+        restart_from=from_step,
         progress=lambda line: sys.stderr.write(line + "\n"),
     )
     try:
