@@ -1,0 +1,11 @@
+steps:
+  - {name: implement, prompt: x, resume: self}
+  - name: checks
+    steps:
+      - {name: review, prompt: y, resume: self}
+  - name: verify
+    loop: {max: 2}
+    steps:
+      - name: inner
+        parallel:
+          - {name: ok, prompt: z, resume: self}

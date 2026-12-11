@@ -89,7 +89,8 @@ hive_cli/
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file)
-            work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; startup checks
+            work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest
+            work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/

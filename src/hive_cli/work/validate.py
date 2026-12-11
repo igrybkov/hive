@@ -2,7 +2,8 @@
 
 Schema errors come from pydantic (`issues.from_validation_error`). The
 cross-field checks here walk the raw YAML, so they still run when the schema
-fails elsewhere: unique step names, `fix.resume`, `prompt_file` paths,
+fails elsewhere: unique step names, `fix.resume`, `resume: self` (only in
+a loop body), `prompt_file` paths,
 `/skill` prompts and every template.
 """
 
@@ -168,6 +169,18 @@ def _check_resume(ctx: _Ctx, path: Path_, resume: Any, before: int) -> None:
         )
 
 
+def _check_resume_self(ctx: _Ctx, path: Path_, item: dict) -> None:
+    """`resume: self` continues the previous round's session: only a loop
+    body has rounds."""
+    if item.get("resume") == "self" and not ctx.loop_depth:
+        ctx.add(
+            (*path, "resume"),
+            "resume: self only works on a step inside a loop body "
+            "(outside a loop there is no earlier round to resume)",
+            hint="move the step into a block with loop:, or remove resume",
+        )
+
+
 def _check_loop(ctx: _Ctx, path: Path_, loop: Any, agent_steps_before: int) -> None:
     if not isinstance(loop, dict) or not isinstance(loop.get("fix"), dict):
         return
@@ -210,6 +223,7 @@ def _walk_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
     if kind == "agent":
         _check_prompt(ctx, path, item, agent if isinstance(agent, str) else "")
         _check_settings(ctx, path, item)
+        _check_resume_self(ctx, path, item)
         ctx.agent_steps.append((slash, slash.rsplit("/", 1)[-1]))
     elif kind == "shell":
         _check_template(ctx, (*path, "shell"), item.get("shell"), shell=True)

@@ -1,0 +1,6 @@
+resume_self_outside_loop.yml:2:42: steps[0].resume
+  resume: self only works on a step inside a loop body (outside a loop there is no earlier round to resume)
+  move the step into a block with loop:, or remove resume
+resume_self_outside_loop.yml:5:43: steps[1].steps[0].resume
+  resume: self only works on a step inside a loop body (outside a loop there is no earlier round to resume)
+  move the step into a block with loop:, or remove resume

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -19,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..agents import headless, run_codex, run_copilot
+from ..agents import headless, run_codex
 from ..agents.runner import (
     AgentEvent,
     AgentRunner,
@@ -29,7 +28,6 @@ from ..agents.runner import (
     clean_env,
 )
 from ..core import proc
-from ..core.errors import HiveError
 from ..work import skills, templates
 from ..work.artifacts import Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
@@ -144,6 +142,14 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
     return f"{preamble}\n{prompt}"
 
 
+def resume_id(env: StepEnv, run: RunStep) -> str | None:
+    """The session this run continues: its own earlier round's (`resume:
+    self`, picked by the engine), or the fixer's `fix.resume` step's."""
+    if run.resume_session:
+        return run.resume_session
+    return env.sessions.get(run.resume) if run.resume else None
+
+
 def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     step = run.step
     agent = agent_of(step, env.defaults)
@@ -153,7 +159,14 @@ def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
         model = env.step_models.get(run.resume, model)
     mode = getattr(step, "mode", None) or env.defaults.mode or "headless"
     name = run.path.rsplit("/", 1)[-1]
-    return {"name": name, "agent": agent, "model": model, "mode": mode}
+    resumed = "true" if resume_id(env, run) else ""
+    return {
+        "name": name,
+        "agent": agent,
+        "model": model,
+        "mode": mode,
+        "resumed": resumed,
+    }
 
 
 def _timeout(env: StepEnv, step: Any) -> int:
@@ -459,15 +472,15 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     req = _request(env, run, runner, prompt, ctx, vars_["model"])
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
-    resume_id = env.sessions.get(run.resume) if run.resume else None
+    resumed = resume_id(env, run)
     argv = (
-        runner.resume_argv(req, resume_id, prompt, headless=True)
-        if resume_id
+        runner.resume_argv(req, resumed, prompt, headless=True)
+        if resumed
         else runner.headless_argv(req)
     )
     logs = [stderr_path(env.worktree, run.path, run.round, run.attempt, "run")]
     result = _launch(env, run, runner, req, argv, check, logs[0])
-    session_id = result.session_id or resume_id or req.session_id
+    session_id = result.session_id or resumed or req.session_id
     outbox = Path(req.env["HIVE_WORK_OUTBOX"])
     note = read_outbox(outbox)
     if _needs_nudge(note, result, session_id):
@@ -551,46 +564,3 @@ def execute(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     except templates.RenderError as exc:
         body = f"## Summary\n\nA template failed to render: {exc}\n"
         return Artifact(meta=_meta(env, run, "fail"), body=body), None
-
-
-def startup_checks(
-    agents: set[str], parent_env: Mapping[str, str], which=shutil.which
-) -> list[str]:
-    """Fail fast before any step runs. Returns warnings; raises HiveError."""
-    warnings = []
-    for agent in sorted(agents):
-        if not which(agent):
-            raise HiveError(
-                f"{agent} is not on PATH, and this workflow uses it",
-                hint=f"install {agent}, or pick a workflow without it",
-            )
-    if "claude" in agents and parent_env.get("ANTHROPIC_API_KEY"):
-        warnings.append(
-            "ANTHROPIC_API_KEY is set. hive does not pass it to Claude, so the "
-            "run uses your subscription."
-        )
-    if "copilot" in agents:
-        problem = run_copilot.token_problem(parent_env)
-        if problem:
-            raise HiveError(
-                problem,
-                hint="unset it to use `copilot login`, or make a fine-grained "
-                'PAT with only the "Copilot Requests" permission',
-            )
-    if "codex" in agents:
-        warnings += _codex_version()
-    return warnings
-
-
-def _codex_version() -> list[str]:
-    result = proc.run(["codex", "--version"], timeout=15)
-    version = run_codex.parse_version(result.stdout)
-    shown = ".".join(map(str, version)) if version else "unknown"
-    if version and version < run_codex.SUPPORTED_MIN:
-        raise HiveError(
-            f"codex {shown} is too old for hive work",
-            hint="need 0.169.0 or newer: exec must skip untrusted .codex/ config",
-        )
-    if version != run_codex.TESTED:
-        return [f"codex {shown} is not the tested version (0.175.0); continuing"]
-    return []

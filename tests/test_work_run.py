@@ -19,7 +19,8 @@ from hive_cli.agents.runners import RUNNERS
 from hive_cli.app import app
 from hive_cli.core.errors import HiveError
 from hive_cli.services import work_local, work_run, work_steps
-from hive_cli.services.work_steps import NUDGE, startup_checks
+from hive_cli.services.work_checks import startup_checks
+from hive_cli.services.work_steps import NUDGE
 
 WORKFLOW = """
 description: test flow
@@ -729,3 +730,61 @@ def test_a_run_interrupted_after_a_failure_retries_its_block(repo):
     restart = "↻ restart at verify: retrying, it was interrupted after a failure"
     assert any(line.startswith(restart) for line in lines)
     assert _steps(agent)[0] == "verify/review"  # round 1 again, not the fixer
+
+
+REVIEW_LOOP = """
+steps:
+  - name: verify
+    loop: {max: 2, fix: {prompt: fix it}}
+    steps:
+      - name: review
+        agent: claude
+        resume: self
+        prompt: "{% if step.resumed %}check fixes{% else %}review all{% endif %}"
+"""
+
+
+def _per_round_sessions(agent: FakeAgent):
+    """FakeAgent, but each round's session id names its round."""
+
+    def launch(runner, argv, **kw):
+        result = agent(runner, argv, **kw)
+        result.session_id = f"{result.session_id}-r{kw['env']['HIVE_WORK_ROUND']}"
+        return result
+
+    return launch
+
+
+def _reviews(agent: FakeAgent) -> list[list[str]]:
+    return [c["argv"] for c in agent.calls if c["step"] == "verify/review"]
+
+
+def _prompt(argv: list[str]) -> str:
+    return argv[argv.index("-p") + 1]
+
+
+def test_a_looped_reviewer_with_resume_self_continues_its_session(repo):
+    (repo / ".hive" / "workflows" / "t.yml").write_text(REVIEW_LOOP)
+    agent = FakeAgent(verdicts={"verify/review": "fail"})
+    report = _run(repo, _per_round_sessions(agent))
+    assert report.finished == "needs-human"  # the reviewer never passes
+    first, second = _reviews(agent)
+    assert "--resume" not in first
+    assert "review all" in _prompt(first)
+    assert second[:3] == ["claude", "--resume", "sess-verify/review-r1"]
+    assert "check fixes" in _prompt(second)
+    reviews = [m for m in report.artifacts if m.step == "verify/review"]
+    assert [m.session_id for m in reviews] == [
+        "sess-verify/review-r1",
+        "sess-verify/review-r2",
+    ]
+
+
+def test_a_looped_reviewer_without_resume_starts_fresh_each_round(repo):
+    flow = REVIEW_LOOP.replace("        resume: self\n", "")
+    (repo / ".hive" / "workflows" / "t.yml").write_text(flow)
+    agent = FakeAgent(verdicts={"verify/review": "fail"})
+    _run(repo, _per_round_sessions(agent))
+    first, second = _reviews(agent)
+    assert "--resume" not in first and "--resume" not in second
+    assert "review all" in _prompt(second)

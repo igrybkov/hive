@@ -613,6 +613,23 @@ Claude reviewers run sonnet. The Copilot steps get no model, so Copilot
 uses its own default; give them `model:` to choose one. A fixer that
 resumes a step uses that step's agent and model.
 
+By default an agent step in a loop starts a fresh session every round. A
+reviewer then forgets what it flagged and how the fixer answered, and digs
+deeper each round. Give it `resume: self` to continue its own session from
+the previous round instead. It keeps its own agent and model, and gets its
+usual prompt as the next message. `{{ step.resumed }}` is `"true"` then, so
+the prompt can say "you reviewed this before: check whether your findings
+were fixed, then review only what changed". Round 1, and the first round
+after a restart, start fresh. `resume: self` works only on an agent step
+inside a loop body.
+
+```yaml
+      - name: code
+        agent: codex
+        resume: self
+        prompt_file: prompts/review-code.md
+```
+
 Validation is strict and reports every problem at once, with a position, the
 YAML path, what is allowed and a hint:
 
@@ -624,7 +641,8 @@ YAML path, what is allowed and a hint:
 ```
 
 Unknown keys, unknown agents and actions, step names repeated in one block, a
-`fix.resume` that names no earlier agent step, missing `prompt_file`s, bad
+`fix.resume` that names no earlier agent step, `resume: self` outside a
+loop, missing `prompt_file`s, bad
 `exit_codes` or `timeout`s, `/skill` prompts the agent can't see, and template
 mistakes all fail before anything runs.
 
@@ -633,8 +651,8 @@ mistakes all fail before anything runs.
 Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and
 body, and `preamble.md` are Jinja2 templates (sandboxed, strict). Variables:
 `ticket` (`id ref title body url labels slug source`), `repo` (`root
-default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`,
-`loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
+default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`
+(`name agent model mode resumed`), `loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
 every `{{ }}` is shell-quoted; `{{ x | unquoted }}` opts out. `{% include %}`
 looks in the workflow folder, then `~/.config/hive/workflows/_partials/`.
 Every agent step gets a preamble first (replace it with `preamble.md`); it

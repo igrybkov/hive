@@ -34,7 +34,7 @@ VARIABLES: dict[str, tuple[str, ...] | None] = {
     "repo": ("root", "default_branch", "worktree"),
     "pr": ("url", "number", "head_sha"),
     "workflow": ("name", "path"),
-    "step": ("name", "agent", "model", "mode"),
+    "step": ("name", "agent", "model", "mode", "resumed"),
     "loop": ("round", "max"),
     "artifacts": None,
     "findings": None,
