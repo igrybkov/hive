@@ -24,13 +24,14 @@ from .. import git
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentEvent, AgentRunner
 from ..config import get_settings
+from ..core import proc
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.common import parse_duration
-from ..work.models import AgentStep, Workflow
+from ..work.models import AgentStep, Workflow, agent_of, model_of
 from ..work.ports import Ticket, TicketStatus
 from . import work_commits, work_local, work_restart, work_steps, worktrees
 
@@ -151,20 +152,29 @@ def _load_workflow(ticket: Ticket, main_repo: Path, opts: Options):
     return source, loaded.model
 
 
-def _step_agents(model: Workflow) -> dict[str, str]:
-    out: dict[str, str] = {}
-    default = model.defaults.agent or "claude"
+def _agent_steps(model: Workflow) -> dict[str, AgentStep]:
+    out: dict[str, AgentStep] = {}
 
     def walk(steps, prefix):
         for step in steps:
             path = f"{prefix}{step.name}"
             if isinstance(step, AgentStep):
-                out[path] = step.agent or default
+                out[path] = step
             for key in ("steps", "parallel"):
                 walk(getattr(step, key, None) or [], f"{path}/")
 
     walk(model.steps, "")
     return out
+
+
+def _step_agents(model: Workflow) -> dict[str, str]:
+    steps = _agent_steps(model).items()
+    return {path: agent_of(step, model.defaults) for path, step in steps}
+
+
+def _step_models(model: Workflow) -> dict[str, str]:
+    steps = _agent_steps(model).items()
+    return {path: model_of(step, model.defaults) for path, step in steps}
 
 
 def _refresh(env: work_steps.StepEnv, model, found: list[Artifact], store) -> None:
@@ -251,6 +261,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         if source.is_folder
         else None,
         step_agents=_step_agents(model),
+        step_models=_step_models(model),
         clock=opts.clock,
     )
     try:
@@ -418,7 +429,13 @@ def _run_batch(
     for run in runs:
         opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
     with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
-        results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
+        try:
+            results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
+        except BaseException:
+            # Shell steps lead their own sessions, so Ctrl+C never reached
+            # them: end them now, or the pool would wait for them.
+            proc.kill_detached()
+            raise
     work_commits.commit_batch(env.worktree, [a for a, _ in results])
     tree = work_restart.tree_stamp(env.worktree)
     results = [(_stamped(a, marks, tree), log) for a, log in results]

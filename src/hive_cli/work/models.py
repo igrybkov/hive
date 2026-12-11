@@ -170,6 +170,23 @@ class Workflow(_Strict):
     loop: Loop | None = None
 
 
+def agent_of(step: Any, defaults: Defaults) -> str:
+    """The agent a step (or fixer) runs: its own, else the default."""
+    return getattr(step, "agent", None) or defaults.agent or "claude"
+
+
+def model_of(step: Any, defaults: Defaults) -> str:
+    """The model a step (or fixer) runs: its own; else `defaults.model`, but
+    only for the default agent, because a model name means nothing to
+    another agent's CLI. "" leaves the choice to the agent."""
+    own = getattr(step, "model", None)
+    if own:
+        return own
+    if agent_of(step, defaults) == (defaults.agent or "claude"):
+        return defaults.model or ""
+    return ""
+
+
 StepsBlock.model_rebuild()
 ParallelBlock.model_rebuild()
 Workflow.model_rebuild()

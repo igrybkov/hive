@@ -15,6 +15,7 @@ from hive_cli.agents import headless, run_copilot
 from hive_cli.agents.run_codex import RULES, parse_version, reset_time
 from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
+from hive_cli.services import work_steps
 
 STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
 
@@ -238,6 +239,15 @@ class TestCodex:
             "input_tokens": 1200, "cached_input_tokens": 300, "output_tokens": 80,
         }  # fmt: skip
         assert not result.failed  # item.type=error alone is not fatal
+
+    def test_turn_failed_keeps_the_message(self):
+        result = parse("codex", "codex_bad_model.jsonl")
+        assert result.failed and result.error_kind == "cli"
+        assert result.error_text == (
+            "The 'opus' model is not supported when using Codex with a ChatGPT account."
+        )
+        outcome = work_steps.agent_outcome(None, result, RUNNERS["codex"])
+        assert outcome.summary.startswith("Agent stopped (cli): The 'opus' model")
 
     def test_parse_usage_limit(self):
         result = parse("codex", "codex_limit.jsonl")
