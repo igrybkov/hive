@@ -1,0 +1,262 @@
+"""GitHub adapters for `hive work`, against a fake GitHub (no network)."""
+
+from __future__ import annotations
+
+import pytest
+from gh_fake import install
+
+from hive_cli.core.errors import HiveError
+from hive_cli.services import work_github as wg
+from hive_cli.work import comments
+from hive_cli.work.artifacts import Artifact, ArtifactMeta
+from hive_cli.work.ports import PullRequest
+
+REPO = "acme/widgets"
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    return install(monkeypatch)
+
+
+def _meta(step="implement", round_=1, attempt=1, outcome="pass") -> ArtifactMeta:
+    return ArtifactMeta(
+        ticket=f"gh:{REPO}#7",
+        workflow="t",
+        step=step,
+        kind="agent",
+        round=round_,
+        attempt=attempt,
+        outcome=outcome,
+    )
+
+
+class TestTickets:
+    def test_get_maps_an_issue(self, gh):
+        ticket = wg.GitHubTickets(wg.Gh(), REPO).get("7")
+        assert ticket.ref == "gh:acme/widgets#7"
+        assert (ticket.title, ticket.body, ticket.status) == (
+            "Add greeting",
+            "Say hi.",
+            "ready",
+        )
+        assert ticket.url == "https://github.com/acme/widgets/issues/7"
+        assert ticket.source == "github" and ticket.labels == ("bug",)
+
+    def test_missing_issue_is_a_hive_error(self, gh):
+        with pytest.raises(HiveError, match="HTTP 404"):
+            wg.GitHubTickets(wg.Gh(), REPO).get("99")
+
+    def test_status_swaps_only_hive_labels_and_creates_the_label(self, gh):
+        tickets = wg.GitHubTickets(wg.Gh(), REPO)
+        tickets.set_status("7", "in-progress")
+        assert gh.labels(7) == ["bug", "hive:in-progress"]
+        assert "hive:in-progress" in gh.repo_labels  # created after a 422
+        tickets.set_status("7", "done")
+        assert gh.labels(7) == ["bug", "hive:done"]
+        assert tickets.get("7").status == "done"
+        assert gh.count("PUT", ".") == 0  # never replace all labels
+
+    def test_status_takes_the_workflow_and_stores_only_the_label(self, gh):
+        tickets = wg.GitHubTickets(wg.Gh(), REPO)
+        tickets.set_status("7", "in-progress", workflow="t")
+        assert gh.labels(7) == ["bug", "hive:in-progress"]
+        assert tickets.get("7").workflow is None  # the artifacts name it
+
+    def test_status_already_set_makes_no_write(self, gh):
+        tickets = wg.GitHubTickets(wg.Gh(), REPO)
+        tickets.set_status("7", "failed")
+        before = len(gh.calls)
+        tickets.set_status("7", "failed")
+        assert gh.calls[before:] == [("GET", "repos/acme/widgets/issues/7")]
+
+    def test_list_filters_by_status_and_skips_pull_requests(self, gh):
+        gh.issues[8] = {**gh.issues[7], "number": 8, "pull_request": {}}
+        tickets = wg.GitHubTickets(wg.Gh(), REPO)
+        assert [t.id for t in tickets.list()] == ["7"]
+        assert tickets.list("done") == []
+
+
+OTHER_USER = {"login": "mallory", "id": 666, "type": "User"}
+
+
+def _store(prs=()):
+    return wg.ForgeStore(wg.Gh(), REPO, 7, lambda: list(prs))
+
+
+class TestForgeStore:
+    def test_artifacts_go_to_the_ticket_then_the_pr_and_read_from_both(self, gh):
+        prs: list[PullRequest] = []
+        store = wg.ForgeStore(wg.Gh(), REPO, 7, lambda: prs)
+        where = store.put(Artifact(meta=_meta(), body="## Summary\n\nok\n"), "log1")
+        assert "issues/7#issuecomment-" in where
+        prs.append(PullRequest(12, "u", True, REPO))
+        store.put(Artifact(meta=_meta("review"), body="## Summary\n\nfine\n"))
+        assert len(gh.bodies(7)) == 1 and len(gh.bodies(12)) == 1
+        again = wg.ForgeStore(wg.Gh(), REPO, 7, lambda: prs)
+        assert sorted(a.meta.step for a in again.all()) == ["implement", "review"]
+        assert again.log("implement", 1, 1) == "log1"
+
+    def test_closed_and_older_prs_still_count(self, gh):
+        old = PullRequest(12, "u", False, REPO, open=False)
+        _store([old]).put(Artifact(meta=_meta("review")))
+        new = PullRequest(13, "u", True, REPO)
+        assert [a.meta.step for a in _store([new, old]).all()] == ["review"]
+
+    def test_put_refuses_a_key_that_exists(self, gh):
+        _store().put(Artifact(meta=_meta()))
+        with pytest.raises(FileExistsError):
+            _store().put(Artifact(meta=_meta()))
+
+    def test_huge_body_is_split_into_parts(self, gh):
+        _store().put(Artifact(meta=_meta(), body="z" * 140_000))
+        bodies = gh.bodies(7)
+        assert len(bodies) == 3 and all(len(b) <= 65_536 for b in bodies)
+        (got,) = _store().all()
+        assert got.body == "z" * 140_000
+
+    def test_a_lagging_list_still_shows_our_own_writes(self, gh):
+        store = _store()
+        store.put(Artifact(meta=_meta()), "log")
+        gh.hide_comments = True
+        assert [a.meta.step for a in store.all()] == ["implement"]
+        with pytest.raises(FileExistsError):
+            store.put(Artifact(meta=_meta()))
+
+    def test_a_write_github_cannot_give_back_is_an_error(self, gh):
+        gh.mangle = lambda body: body.replace("<!-- hive:", "<!-- other:")
+        with pytest.raises(HiveError, match="cannot read them back"):
+            _store().put(Artifact(meta=_meta()))
+
+    def test_a_write_whose_content_changed_is_an_error(self, gh):
+        gh.mangle = lambda body: body.replace("all good", "all bad")
+        with pytest.raises(HiveError, match="cannot read them back as written"):
+            _store().put(Artifact(meta=_meta(), body="## Summary\n\nall good\n"))
+
+    def test_our_write_wins_over_what_the_list_says(self, gh):
+        store = _store()
+        store.put(Artifact(meta=_meta(), body="mine"))
+        gh.comments[7][0]["body"] = gh.comments[7][0]["body"].replace("mine", "edit")
+        assert [a.body for a in store.all()] == ["mine"]
+
+    def test_other_comments_are_ignored(self, gh):
+        gh._new_comment(7, "a human comment")
+        gh._new_comment(7, "<!-- hive:artifact {broken -->")
+        assert _store().all() == []
+
+    def test_markers_from_other_accounts_are_ignored(self, gh):
+        (forged,) = comments.encode_artifact(Artifact(meta=_meta(outcome="pass")), None)
+        gh._new_comment(7, forged, user=OTHER_USER)
+        assert _store().all() == []
+
+    def test_artifacts_of_another_ticket_are_ignored(self, gh):
+        meta = _meta().model_copy(update={"ticket": "gh:acme/widgets#8"})
+        (other,) = comments.encode_artifact(Artifact(meta=meta), None)
+        gh._new_comment(7, other)
+        assert _store().all() == []
+
+    def test_status_comment_is_one_per_run_edited_in_place(self, gh):
+        store = _store()
+        store.put_status("r1", comments.status_body("r1", [_meta()]))
+        store.put_status("r1", comments.status_body("r1", [_meta(outcome="fail")]))
+        _store().put_status("r1", comments.status_body("r1", []))
+        store.put_status("r2", comments.status_body("r2", []))
+        assert len(gh.bodies(7)) == 2
+
+    def test_answers_are_local_only_for_now(self, gh):
+        store = _store()
+        assert store.answers() == {}
+        with pytest.raises(HiveError, match="not supported"):
+            store.put_answer("implement", 1, 1, "yes")
+        assert gh.bodies(7) == []
+
+    def test_status_comment_of_another_account_is_never_edited(self, gh):
+        gh._new_comment(7, comments.status_body("r1", []), user=OTHER_USER)
+        _store().put_status("r1", comments.status_body("r1", [_meta()]))
+        assert len(gh.bodies(7)) == 2 and gh.count("PATCH", ".") == 0
+
+
+class TestForge:
+    def test_find_open_and_mark_ready(self, gh):
+        forge = wg.GitHubForge(wg.Gh(), REPO)
+        assert forge.find_pr("gh-7-add-greeting") is None
+        pr = forge.open_pr("gh-7-add-greeting", "main", "T", "B", draft=True)
+        assert (pr.number, pr.draft, pr.url) == (
+            12,
+            True,
+            "https://github.com/acme/widgets/pull/12",
+        )
+        assert gh.pulls[0]["base"]["ref"] == "main"
+        assert forge.find_pr("gh-7-add-greeting") == pr  # cached, no call
+        assert gh.count("GET", "pulls") == 1
+        assert forge.prs("gh-7-add-greeting") == [pr]
+        forge.mark_ready(pr)
+        assert gh.pulls[0]["draft"] is False
+        assert forge.find_pr("gh-7-add-greeting").draft is False
+
+    def test_find_pr_asks_by_owner_and_branch(self, gh):
+        gh._open_pull(
+            {"title": "x", "body": "", "draft": True, "head": "b1", "base": "main"}
+        )
+        found = wg.GitHubForge(wg.Gh(), REPO).find_pr("b1")
+        assert found is not None and found.number == 12
+        assert (
+            "GET",
+            "repos/acme/widgets/pulls?head=acme%3Ab1&state=all&per_page=100",
+        ) in gh.calls
+
+    def test_find_pr_skips_closed_prs_but_prs_lists_them(self, gh):
+        pull = gh._open_pull(
+            {"title": "x", "body": "", "draft": True, "head": "b1", "base": "main"}
+        )
+        pull["state"] = "closed"
+        forge = wg.GitHubForge(wg.Gh(), REPO)
+        assert forge.find_pr("b1") is None
+        assert [p.number for p in forge.prs("b1")] == [12]
+
+    def test_push_failure_is_a_hive_error(self, tmp_path):
+        forge = wg.GitHubForge(wg.Gh(), REPO, remote="nowhere")
+        with pytest.raises(HiveError, match="could not push b1 to nowhere"):
+            forge.push(tmp_path, "b1")
+
+
+def test_a_push_refreshes_the_known_pr(gh, repo_with_origin):
+    forge = wg.GitHubForge(wg.Gh(), REPO)
+    gh._open_pull(
+        {"title": "x", "body": "", "draft": True, "head": "main", "base": "main"}
+    )
+    assert forge.find_pr("main").head_sha == gh.pulls[0]["head"]["sha"]
+    gh.pulls[0]["head"]["sha"] = "f" * 40  # what GitHub says after the push
+    forge.push(repo_with_origin, "main")
+    assert forge.find_pr("main").head_sha == "f" * 40
+
+
+def test_status_keeps_hive_labels_that_are_not_states(gh):
+    gh.issues[7]["labels"].append({"name": "hive:triage"})
+    gh.repo_labels.add("hive:triage")
+    wg.GitHubTickets(wg.Gh(), REPO).set_status("7", "done")
+    assert gh.labels(7) == ["bug", "hive:triage", "hive:done"]
+
+
+def test_a_pull_request_is_not_a_ticket(gh):
+    gh.issues[9] = {**gh.issues[7], "number": 9, "pull_request": {"url": "x"}}
+    with pytest.raises(HiveError, match="is a pull request, not an issue"):
+        wg.GitHubTickets(wg.Gh(), REPO).get("9")
+
+
+def test_the_guard_runs_before_every_write_and_can_stop_it(gh):
+    gh_client = wg.Gh()
+    calls = []
+
+    def guard():
+        calls.append(1)
+        if len(calls) > 1:
+            raise HiveError("lease over")
+
+    gh_client.guard = guard
+    store = wg.ForgeStore(gh_client, REPO, 7, lambda: [])
+    store.all()  # reads are never guarded
+    assert calls == []
+    with pytest.raises(HiveError, match="lease over"):
+        store.put(Artifact(meta=_meta(), body="z" * 140_000))  # 3 parts
+    assert len(gh.bodies(7)) == 1  # the second part was never sent

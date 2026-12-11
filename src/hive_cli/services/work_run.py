@@ -9,6 +9,7 @@ starts over (`work_restart`).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 import uuid
@@ -26,17 +27,18 @@ from ..config import get_settings
 from ..core.cancel import Cancel, CancelGroup
 from ..core.errors import HiveError
 from ..git import worktree_paths
-from ..work import engine, fingerprint, lookup, render
+from ..work import comments, engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
 from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
 from ..work.common import parse_duration
-from ..work.models import AgentStep, Workflow, agent_of, model_of
-from ..work.ports import Ticket, TicketStatus
+from ..work.models import Workflow, step_agents, step_models
+from ..work.ports import ArtifactStore, Ticket, TicketStatus
 from . import (
     work_checks,
     work_commits,
     work_local,
     work_restart,
+    work_sources,
     work_steps,
     work_stops,
     worktrees,
@@ -124,7 +126,7 @@ class Options:
     # A user decision recorded while this run holds the claim, before
     # restart planning (`hive work answer`). Raising HiveError refuses it and
     # leaves the ticket as it was.
-    record: Callable[[work_local.LocalStore, Workflow], None] | None = None
+    record: Callable[[ArtifactStore, Workflow], None] | None = None
     # Paused interactive steps to record as passed (`hive work approve`), once
     # each, when the run reaches them; stamped like any other step.
     approve: frozenset[str] = frozenset()
@@ -132,23 +134,10 @@ class Options:
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
 
 
-def local_sources(main_repo: Path) -> tuple[Path, work_local.LocalTickets]:
-    cfg = get_settings().work.checked()
-    root = work_local.work_root(main_repo, cfg.artifacts.local_dir)
-    return root, work_local.LocalTickets(root / "tickets")
-
-
-def parse_local_ref(ref: str) -> str:
-    if ref.startswith("local:"):
-        return ref.removeprefix("local:")
-    raise HiveError(
-        f"{ref!r} is not a local ticket (use local:<id>)",
-        hint="GitHub and Gitea ticket sources come in later phases of hive work",
+def branch_for(ticket: Ticket, main_repo: Path) -> str:
+    return work_sources.ticket_branch(
+        ticket.source, ticket.ref, ticket.id, ticket.title, main_repo
     )
-
-
-def branch_for(ticket: Ticket) -> str:
-    return f"{ticket.source}-{ticket.id}-{render.slugify(ticket.title, 32)}"
 
 
 def _worktree(branch: str, main_repo: Path, progress: Callable[[str], None]) -> Path:
@@ -182,31 +171,6 @@ def load_workflow(
     for warning in loaded.warnings:
         opts.progress(f"warning: {warning.path}: {warning.message}")
     return source, loaded.model
-
-
-def _agent_steps(model: Workflow) -> dict[str, AgentStep]:
-    out: dict[str, AgentStep] = {}
-
-    def walk(steps, prefix):
-        for step in steps:
-            path = f"{prefix}{step.name}"
-            if isinstance(step, AgentStep):
-                out[path] = step
-            for key in ("steps", "parallel"):
-                walk(getattr(step, key, None) or [], f"{path}/")
-
-    walk(model.steps, "")
-    return out
-
-
-def _step_agents(model: Workflow) -> dict[str, str]:
-    steps = _agent_steps(model).items()
-    return {path: agent_of(step, model.defaults) for path, step in steps}
-
-
-def _step_models(model: Workflow) -> dict[str, str]:
-    steps = _agent_steps(model).items()
-    return {path: model_of(step, model.defaults) for path, step in steps}
 
 
 def _refresh(env: work_steps.StepEnv, model, found: list[Artifact], store) -> None:
@@ -244,82 +208,74 @@ def interactive_pending(runs, defaults, headless: bool) -> list:
 
 
 def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
-    """Start or continue a local ticket's run until it finishes or pauses."""
-    root, tickets = local_sources(main_repo)
-    ticket = tickets.get(parse_local_ref(ref))
-    run_dir = root / "runs" / ticket.id
-    store = work_local.LocalStore(run_dir)
-    source, model = load_workflow(ticket, main_repo, opts, store.all())
-    branch = branch_for(ticket)
+    """Start or continue a ticket's run until it finishes or pauses."""
+    sources = work_sources.open_ticket(ref, main_repo)
+    ticket, tickets = sources.ticket, sources.tickets
+    branch = branch_for(ticket, main_repo)
     wt = _worktree(branch, main_repo, opts.progress)
-    agents = set(_step_agents(model).values())
+    store, run_dir = sources.store(wt, branch)
+    source, model = load_workflow(ticket, main_repo, opts, store.all())
+    agents = set(step_agents(model).values())
     if not opts.runners:  # fakes in tests need no binaries
         for line in work_checks.startup_checks(agents, os.environ):
             opts.progress(f"warning: {line}")
-    claims = work_local.LocalClaims(run_dir)
     run_id = uuid.uuid4().hex[:8]
-    claim = claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)
-    try:
-        if opts.record:
-            opts.record(store, model)
-    except BaseException:
-        claims.release(claim)
-        raise
-    beat = work_local.Heartbeat(claims, claim)
-    tickets.set_status(ticket.id, "in-progress", workflow=source.name)
-    base = render.base_context(
-        render.TicketVars(
-            ticket.id,
-            ticket.ref,
-            ticket.title,
-            ticket.body,
-            ticket.url,
-            ticket.labels,
-            ticket.source,
-        ),  # fmt: skip
-        render.RepoVars(str(main_repo), git.get_default_branch(main_repo), str(wt)),
-        source,
-    )
-    env = work_steps.StepEnv(
-        ticket_ref=ticket.ref,
-        workflow=source.name,
-        workflow_folder=source.folder,
-        worktree=wt,
-        main_repo=main_repo,
-        run_id=run_id,
-        defaults=model.defaults,
-        base_ctx=base,
-        runners=opts.runners or agent_runners.RUNNERS,
-        launch=opts.launch or work_steps.headless.run,
-        on_event=lambda step, event: (
-            beat.on_event(step, event),
-            opts.on_event(step, event),
-        ),
-        run_dir=run_dir,
-        preamble_file=source.folder / wf_validate.PREAMBLE_FILE
-        if source.is_folder
-        else None,
-        step_agents=_step_agents(model),
-        step_models=_step_models(model),
-        clock=opts.clock,
-        cancel=opts.cancel,
-        stops=CancelGroup(opts.cancel),
+    claims = sources.claims
+    beat = work_local.Heartbeat(
+        claims, claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)
     )
     approved: list[str] = []
     try:
-        with work_stops.serving(run_id, env.stops) as warning:
-            if warning:
-                opts.progress(f"warning: {warning}")
-            marks = _restart(env, model, store, opts)
-            nxt = _loop(env, model, store, beat, opts, marks, approved)
-        # Before the claim goes: whoever claims next sees the final status.
-        tickets.set_status(ticket.id, _status_after(nxt, opts))
-    except BaseException:
-        # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
-        # ticket is ready to continue.
-        tickets.set_status(ticket.id, "ready")
-        raise
+        sources.guard(beat.check)  # every forge write: only within the lease
+        base = render.base_context(
+            render.TicketVars(
+                ticket.id,
+                ticket.ref,
+                ticket.title,
+                ticket.body,
+                ticket.url,
+                ticket.labels,
+                ticket.source,
+            ),  # fmt: skip
+            render.RepoVars(str(main_repo), git.get_default_branch(main_repo), str(wt)),
+            source,
+        )
+        env = work_steps.StepEnv(
+            ticket_ref=ticket.ref,
+            workflow=source.name,
+            workflow_folder=source.folder,
+            worktree=wt,
+            main_repo=main_repo,
+            run_id=run_id,
+            defaults=model.defaults,
+            base_ctx=base,
+            runners=opts.runners or agent_runners.RUNNERS,
+            launch=opts.launch or work_steps.headless.run,
+            on_event=lambda step, event: (
+                beat.on_event(step, event),
+                opts.on_event(step, event),
+            ),
+            run_dir=run_dir,
+            preamble_file=source.folder / wf_validate.PREAMBLE_FILE
+            if source.is_folder
+            else None,
+            step_agents=step_agents(model),
+            step_models=step_models(model),
+            clock=opts.clock,
+            cancel=opts.cancel,
+            stops=CancelGroup(opts.cancel),
+            forge=sources.forge,
+            branch=branch,
+        )
+
+        def set_status(status: TicketStatus, **kw: str) -> None:
+            beat.check()
+            tickets.set_status(ticket.id, status, **kw)
+
+        with beat:  # renewing the claim the whole time; every write within the lease
+            nxt = _drive(env, model, store, beat, opts, set_status, approved)
     finally:
+        sources.guard(lambda: None)
         claims.release(beat.claim)
     metas = [a.meta for a in store.all()]
     asked = engine.open_questions(
@@ -347,28 +303,51 @@ def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
     return "ready" if stopped else "needs-input"
 
 
+def _same_workflow(store, name: str, ref: str) -> None:
+    """A ticket's artifacts belong to one workflow: another workflow with a
+    step of the same name would take that step's old result as its own."""
+    used = sorted({a.meta.workflow for a in store.all()} - {name})
+    if used:
+        raise HiveError(
+            f"{ref} already has results from workflow {', '.join(used)}, not {name}",
+            hint=f"continue it with --workflow {used[0]}",
+        )
+
+
+def _drive(env, model, store, beat, opts: Options, set_status, approved):
+    """Under the claim: check, record the user's decision, run, set the status.
+    A refused check or record leaves the ticket's status as it was."""
+    # Read the history under the claim: no other run can add to it now.
+    _same_workflow(store, env.workflow, env.ticket_ref)
+    if opts.record:
+        opts.record(store, model)
+    set_status("in-progress", workflow=env.workflow)
+    try:
+        with work_stops.serving(env.run_id, env.stops) as warning:
+            if warning:
+                opts.progress(f"warning: {warning}")
+            marks = _restart(env, model, store, opts)
+            nxt = _loop(env, model, store, beat, opts, marks, approved)
+    except BaseException:
+        # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
+        # ticket is ready to continue. A failed label write must not hide
+        # why the run stopped. A run that lost its claim leaves the ticket's
+        # status to the run that holds it now.
+        if beat.lost is None:
+            with contextlib.suppress(HiveError):
+                set_status("ready")
+        raise
+    # Before the claim goes: whoever claims next sees the final status.
+    beat.renew()  # a confirmed lease for the last write
+    set_status(_status_after(nxt, opts))
+    return nxt
+
+
 def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
     out = {}
     for a in found:
         text = a.body.split("## Summary", 1)[-1].strip()
         out[a.meta.key] = text[:2000]
-    return out
-
-
-def _epoch(stamp: str) -> float:
-    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-
-
-def agent_pauses(found: list[Artifact], now: float) -> dict[str, float]:
-    """Agents waiting for a usage limit to reset: agent -> reset (epoch s).
-    The limit belongs to the account, so it pauses every step of that agent."""
-    out: dict[str, float] = {}
-    for a in found:
-        m = a.meta
-        if m.outcome == "error" and m.retry_at and m.agent:
-            at = _epoch(m.retry_at)
-            if at > now:
-                out[m.agent] = max(out.get(m.agent, 0.0), at)
     return out
 
 
@@ -387,7 +366,7 @@ def _max_wait(opts: Options) -> float:
 def _runnable(env, runs, found, opts: Options) -> tuple[list, float | None]:
     """The runs whose agent is not paused, and how long to wait when none is."""
     now = opts.clock()
-    pauses = agent_pauses(found, now)
+    pauses = engine.agent_pauses([a.meta for a in found], now)
     ready = [r for r in runs if pauses.get(_agent_of(env, r) or "", 0.0) <= now]
     if ready:
         return ready, None
@@ -475,15 +454,23 @@ def _run_batch(
             beat.renew(step=", ".join(left))
         return result
 
-    with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
-        try:
-            results = list(pool.map(one, runs))
-        except BaseException:
-            # Shell steps and agents lead their own sessions, so Ctrl+C never
-            # reached them: end this run's now, or the pool would wait.
-            env.detached.close()
-            opts.cancel.set()
-            raise
+    with beat:  # renewing until every result is published
+        with ThreadPoolExecutor(max_workers=len(runs)) as pool:
+            try:
+                results = list(pool.map(one, runs))
+            except BaseException:
+                # Shell steps and agents lead their own sessions, so Ctrl+C
+                # never reached them: end this run's now, or the pool waits.
+                env.detached.close()
+                opts.cancel.set()
+                raise
+        return _publish(env, store, beat, runs, results, opts, marks)
+
+
+def _publish(env, store, beat, runs, results, opts: Options, marks) -> bool:
+    """Commit the batch, then store one artifact per step, each write only
+    while this run still holds the claim. True when a stop cut a step short."""
+    beat.check()
     # A step that finished is final, so its work gets a commit, even when a
     # stop cut its siblings short (their half-done work goes in with it, and
     # the message names them). A stop that finished nothing leaves the work
@@ -495,6 +482,7 @@ def _run_batch(
     tree = work_restart.tree_stamp(env.worktree)
     results = [(_stamped(a, marks, tree), log) for a, log in results]
     for run, (artifact, log) in zip(runs, results):
+        beat.check()
         _store(store, artifact, log, opts)
         opts.progress(f"  {run.path}: {artifact.meta.outcome}")
         auth = artifact.meta.auth
@@ -530,10 +518,13 @@ def _loop(
     env, model, store, beat: work_local.Heartbeat, opts: Options, marks: Marks, approved
 ) -> engine.Next:
     while True:
+        beat.check()
         if opts.cancel.is_set():
             return engine.Next(reason=STOPPED_REASON)
         found = store.all()
         _refresh(env, model, found, store)
+        current = engine.current(model, [a.meta for a in found])
+        _post_status(env, store, current, opts)
         nxt = engine.advance(
             model,
             [a.meta for a in found],
@@ -563,6 +554,18 @@ def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | N
     if _run_batch(env, store, beat, runs, counted, opts, marks):
         return engine.Next(reason=STOPPED_REASON)
     return None
+
+
+def _post_status(env, store, metas: list[ArtifactMeta], opts: Options) -> None:
+    """Stores that can (forge) keep one status comment per run, edited. It
+    shows the results that count now (engine.current), not dropped ones."""
+    if not store.capabilities.status_comment:
+        return
+    text = comments.status_body(env.run_id, metas)
+    try:
+        store.put_status(env.run_id, text)
+    except HiveError as exc:
+        opts.progress(f"warning: could not update the status comment: {exc}")
 
 
 def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:

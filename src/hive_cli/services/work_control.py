@@ -32,8 +32,8 @@ from ..git import worktree_paths
 from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow
-from ..work.ports import Ticket
-from . import registry, work_local, work_run, work_stops
+from ..work.ports import ArtifactStore, Ticket
+from . import registry, work_local, work_run, work_sources, work_stops
 
 
 @dataclass(frozen=True)
@@ -45,8 +45,8 @@ class _Run:
 
 
 def _open(ref: str, main_repo: Path) -> _Run:
-    root, tickets = work_run.local_sources(main_repo)
-    ticket = tickets.get(work_run.parse_local_ref(ref))
+    root, tickets = work_sources.local_sources(main_repo)
+    ticket = tickets.get(work_sources.parse_local_ref(ref))
     run_dir = root / "runs" / ticket.id
     return _Run(
         ticket,
@@ -96,7 +96,7 @@ def answer(
     if not text.strip():
         raise HiveError("the answer is empty")
 
-    def record(store: work_local.LocalStore, model: Workflow) -> None:
+    def record(store: ArtifactStore, model: Workflow) -> None:
         # Under the run's claim: only a question the run waits on now (not
         # one a restart dropped) gets the answer.
         asked = _pick_question(
@@ -222,7 +222,7 @@ def resume_all(
     closed terminal, a reboot), one after another. Paused and stopped runs
     wait for the user (answer, approve, or `hive work <ticket>`), and so do
     needs-human and failed ones: rerunning them is a paid retry."""
-    _, tickets = work_run.local_sources(main_repo)
+    _, tickets = work_sources.local_sources(main_repo)
     out = []
     for ticket in tickets.list("in-progress"):
         opts = options()
@@ -328,7 +328,7 @@ def attach(
     meta = _session_meta(found, asked, step)
     assert meta.session_id and meta.agent  # _session_meta filtered on them
     runner = (runners or agent_runners.RUNNERS)[meta.agent]
-    branch = work_run.branch_for(run.ticket)
+    branch = work_run.branch_for(run.ticket, main_repo)
     wt = worktree_paths.compute_worktree_path(branch, main_repo)
     req = StepRequest(worktree=wt, prompt="", model=meta.model)
     argv = runner.resume_argv(req, meta.session_id, None, headless=False)
@@ -346,7 +346,7 @@ def new(idea: str, main_repo: Path, opts: work_run.Options) -> work_run.RunRepor
     title, _, rest = idea.strip().partition("\n")
     if not title.strip():
         raise HiveError("the idea is empty")
-    _, tickets = work_run.local_sources(main_repo)
+    _, tickets = work_sources.local_sources(main_repo)
     ticket = tickets.create(title.strip(), rest.strip() or title.strip())
     try:
         return work_run.run(ticket.ref, main_repo, opts)

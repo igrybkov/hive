@@ -1,0 +1,13 @@
+{
+  "url": "https://api.github.com/repos/acme/widgets/issues/comments/2500000001",
+  "html_url": "https://github.com/acme/widgets/issues/7#issuecomment-2500000001",
+  "issue_url": "https://api.github.com/repos/acme/widgets/issues/7",
+  "id": 2500000001,
+  "node_id": "IC_kwDOAbCdEf6VAAAB",
+  "user": {"login": "octo", "id": 1, "type": "User"},
+  "created_at": "2026-12-10T09:05:00Z",
+  "updated_at": "2026-12-10T09:05:00Z",
+  "author_association": "OWNER",
+  "body": "Looks good.",
+  "reactions": {"total_count": 0}
+}

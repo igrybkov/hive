@@ -1,0 +1,24 @@
+{
+  "url": "https://api.github.com/repos/acme/widgets/issues/7",
+  "repository_url": "https://api.github.com/repos/acme/widgets",
+  "html_url": "https://github.com/acme/widgets/issues/7",
+  "id": 3301234567,
+  "node_id": "I_kwDOAbCdEf7",
+  "number": 7,
+  "title": "Add greeting",
+  "user": {"login": "octo", "id": 1, "type": "User"},
+  "labels": [
+    {"id": 101, "node_id": "LA_kwDOAbCd101", "name": "bug", "color": "d73a4a", "default": true, "description": "Something isn't working"}
+  ],
+  "state": "open",
+  "locked": false,
+  "assignees": [],
+  "comments": 0,
+  "created_at": "2026-12-10T09:00:00Z",
+  "updated_at": "2026-12-10T09:00:00Z",
+  "closed_at": null,
+  "author_association": "OWNER",
+  "body": "Say hi.",
+  "reactions": {"total_count": 0},
+  "state_reason": null
+}

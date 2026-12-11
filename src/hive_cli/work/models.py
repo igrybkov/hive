@@ -204,6 +204,34 @@ def model_of(step: Any, defaults: Defaults) -> str:
     return ""
 
 
+def agent_steps(workflow: Workflow) -> dict[str, AgentStep]:
+    """Every agent step by its slash path."""
+    out: dict[str, AgentStep] = {}
+
+    def walk(steps: list[Any], prefix: str) -> None:
+        for step in steps:
+            path = f"{prefix}{step.name}"
+            if isinstance(step, AgentStep):
+                out[path] = step
+            for key in ("steps", "parallel"):
+                walk(getattr(step, key, None) or [], f"{path}/")
+
+    walk(workflow.steps, "")
+    return out
+
+
+def step_agents(workflow: Workflow) -> dict[str, str]:
+    """Agent step path -> the agent it runs."""
+    steps = agent_steps(workflow).items()
+    return {path: agent_of(step, workflow.defaults) for path, step in steps}
+
+
+def step_models(workflow: Workflow) -> dict[str, str]:
+    """Agent step path -> the model it runs ("" : the agent's choice)."""
+    steps = agent_steps(workflow).items()
+    return {path: model_of(step, workflow.defaults) for path, step in steps}
+
+
 EFFORT_LEVELS: tuple[str, ...] = get_args(EffortLevel)
 # Levels an agent's CLI lacks -> the level hive sends instead. The runners
 # keep the same table (agents/ cannot import work/); a test pins the two.

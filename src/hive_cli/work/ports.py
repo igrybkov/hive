@@ -1,13 +1,14 @@
 """The seams of `hive work`: ticket sources and artifact stores.
 
-Protocols only; implementations live in services/ (local folder now; forge
-and s3 later). Capabilities that only some adapters have are flags, so the
+Protocols only; implementations live in services/ (local folder and GitHub
+now; s3 and Gitea later). Capabilities that only some adapters have are flags, so the
 core checks a flag and never an adapter's type.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, Protocol
 
 from .artifacts import Artifact
@@ -48,6 +49,8 @@ class TicketSource(Protocol):
 @dataclass(frozen=True)
 class StoreCapabilities:
     conditional_writes: bool = True  # put() refuses to overwrite
+    # put_status(run_id, text) keeps one status note per run, edited in place
+    status_comment: bool = False
 
 
 class ArtifactStore(Protocol):
@@ -82,3 +85,56 @@ class Claim:
     # a live pid with another start time is a reused pid, so a stale claim.
     started: str | None = None
     extra: dict[str, str] = field(default_factory=dict)
+
+
+class ClaimStore(Protocol):
+    """Who runs a ticket now. acquire() raises HiveError when someone else
+    holds a live claim; renew() raises when the claim was taken over."""
+
+    def read(self) -> Claim | None: ...
+
+    def acquire(self, owner: str, step: str, ttl: float) -> Claim: ...
+
+    def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim: ...
+
+    def release(self, claim: Claim) -> None: ...
+
+
+@dataclass(frozen=True)
+class ForgeCapabilities:
+    """What a forge can do beyond pushing and pull requests (phase 4b uses
+    them; the core checks a flag, never the adapter type)."""
+
+    line_comments: bool = False  # review comments on diff lines
+    check_runs: bool = False  # check runs (else commit statuses)
+    thread_resolve: bool = False  # resolve review threads
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    number: int
+    url: str
+    draft: bool
+    repo: str = ""  # owner/name
+    node_id: str = ""  # GraphQL id, when the forge has one
+    open: bool = True  # False: closed or merged
+    head_sha: str = ""  # the head commit when the forge was last asked
+
+
+class Forge(Protocol):
+    """Pushes branches and opens and updates pull requests."""
+
+    name: str
+    capabilities: ForgeCapabilities
+
+    def push(self, worktree: Path, branch: str) -> None: ...
+
+    def find_pr(self, branch: str) -> PullRequest | None:
+        """The open pull request for a branch, if there is one."""
+        ...
+
+    def open_pr(
+        self, branch: str, base: str, title: str, body: str, draft: bool
+    ) -> PullRequest: ...
+
+    def mark_ready(self, pr: PullRequest) -> None: ...
