@@ -20,7 +20,7 @@ from . import skills, templates
 from .actions import TEMPLATED_FIELDS
 from .issues import Issue, format_path, from_validation_error
 from .lookup import WorkflowSource
-from .models import Workflow, step_kind
+from .models import Workflow, effort_sent, step_kind
 from .yamlpos import Located, Path_, Pos, YamlSyntaxError, load
 
 PREAMBLE_FILE = "preamble.md"
@@ -59,7 +59,9 @@ class _Ctx:
     warnings: list[Issue] = field(default_factory=list)
     # agent steps seen so far in document order: (slash path, name)
     agent_steps: list[tuple[str, str]] = field(default_factory=list)
+    step_agents: dict[str, str] = field(default_factory=dict)  # slash -> agent
     loop_depth: int = 0
+    default_effort: Any = None  # raw `defaults.effort`
 
     def add(self, path: Path_, message: str, **kw: Any) -> None:
         pos = kw.pop("pos", None) or self.located.value_pos(path)
@@ -189,6 +191,38 @@ def _check_loop(ctx: _Ctx, path: Path_, loop: Any, agent_steps_before: int) -> N
     _check_resume(ctx, path, fix.get("resume"), agent_steps_before)
     agent = fix.get("agent") or ctx.default_agent
     _check_prompt(ctx, fix_path, fix, agent if isinstance(agent, str) else "")
+    _warn_effort(ctx, fix_path, _fixer_agent(ctx, fix, agent_steps_before), fix)
+
+
+def _fixer_agent(ctx: _Ctx, fix: dict, before: int) -> str:
+    """The agent a fixer runs: the resumed step's, else its own or the default."""
+    resume = fix.get("resume")
+    matches = [p for p, name in ctx.agent_steps[:before] if resume in (p, name)]
+    if isinstance(resume, str) and len(matches) == 1:
+        return ctx.step_agents.get(matches[0], ctx.default_agent)
+    agent = fix.get("agent") or ctx.default_agent
+    return agent if isinstance(agent, str) else ""
+
+
+def _warn_effort(ctx: _Ctx, path: Path_, agent: str, item: dict) -> None:
+    """A level the agent's CLI lacks runs at the nearest level it has."""
+    own = item.get("effort")
+    raw = own if own is not None else ctx.default_effort
+    levels = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    where = (*path, "effort") if own is not None else path
+    source = "" if own is not None else " (from defaults.effort)"
+    for level in dict.fromkeys(lv for lv in levels if isinstance(lv, str)):
+        sent = effort_sent(agent, level)
+        if sent == level:
+            continue
+        ctx.warnings.append(
+            Issue(
+                ctx.source.file,
+                ctx.located.value_pos(where),
+                format_path(where),
+                f'{agent} runs "{level}" effort as "{sent}"{source}',
+            )
+        )
 
 
 def _children(path: Path_, item: dict) -> Iterator[tuple[Path_, list]]:
@@ -217,14 +251,21 @@ def _walk_block(ctx: _Ctx, path: Path_, items: list, slash: str) -> None:
         _walk_step(ctx, item_path, item, f"{slash}{name}" if name else slash)
 
 
+def _walk_agent_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
+    agent = item.get("agent") or ctx.default_agent
+    agent = agent if isinstance(agent, str) else ""
+    _check_prompt(ctx, path, item, agent)
+    _check_settings(ctx, path, item)
+    _check_resume_self(ctx, path, item)
+    _warn_effort(ctx, path, agent, item)
+    ctx.agent_steps.append((slash, slash.rsplit("/", 1)[-1]))
+    ctx.step_agents[slash] = agent
+
+
 def _walk_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
     kind = step_kind(item)
-    agent = item.get("agent") or ctx.default_agent
     if kind == "agent":
-        _check_prompt(ctx, path, item, agent if isinstance(agent, str) else "")
-        _check_settings(ctx, path, item)
-        _check_resume_self(ctx, path, item)
-        ctx.agent_steps.append((slash, slash.rsplit("/", 1)[-1]))
+        _walk_agent_step(ctx, path, item, slash)
     elif kind == "shell":
         _check_template(ctx, (*path, "shell"), item.get("shell"), shell=True)
         _check_settings(ctx, path, item)
@@ -326,6 +367,8 @@ def load_workflow(
         home or Path.home(),
         default_agent if isinstance(default_agent, str) else DEFAULT_AGENT,
     )
+    if isinstance(defaults, dict):
+        ctx.default_effort = defaults.get("effort")
     _cross_checks(ctx)
     loaded.issues += ctx.issues
     loaded.warnings = ctx.warnings

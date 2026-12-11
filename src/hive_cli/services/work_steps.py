@@ -32,7 +32,7 @@ from ..work import skills, templates
 from ..work.artifacts import Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
 from ..work.engine import RunStep
-from ..work.models import Defaults, agent_of, model_of
+from ..work.models import Defaults, agent_of, effort_of, model_of
 from ..work.preamble import DEFAULT_PREAMBLE
 from . import handoffs
 
@@ -160,10 +160,13 @@ def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     mode = getattr(step, "mode", None) or env.defaults.mode or "headless"
     name = run.path.rsplit("/", 1)[-1]
     resumed = "true" if resume_id(env, run) else ""
+    round_ = None if run.loop_max is None else run.round
+    effort = effort_of(step, env.defaults, round_)
     return {
         "name": name,
         "agent": agent,
         "model": model,
+        "effort": effort,
         "mode": mode,
         "resumed": resumed,
     }
@@ -354,7 +357,7 @@ def last_message_path(worktree: Path, step: str, round_: int, attempt: int) -> P
 
 
 def _request(
-    env: StepEnv, run: RunStep, runner: AgentRunner, prompt: str, ctx: dict, model: str
+    env: StepEnv, run: RunStep, runner: AgentRunner, prompt: str, ctx: dict, vars_: dict
 ) -> StepRequest:
     outbox = outbox_path(env.worktree, run.path, run.round, run.attempt)
     outbox.unlink(missing_ok=True)
@@ -369,7 +372,8 @@ def _request(
     return StepRequest(
         worktree=env.worktree,
         prompt=prompt,
-        model=model or None,
+        model=vars_["model"] or None,
+        effort=vars_["effort"] or None,
         session_id=str(uuid.uuid4()) if runner.presets_session_id else None,
         env=runner.filter_env(allowed),
         output_file=last,
@@ -469,7 +473,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     if missing:
         return _skill_missing_artifact(env, run, agent, missing), None
     prompt = build_prompt(env, run, agent, ctx)
-    req = _request(env, run, runner, prompt, ctx, vars_["model"])
+    req = _request(env, run, runner, prompt, ctx, vars_)
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
     resumed = resume_id(env, run)
