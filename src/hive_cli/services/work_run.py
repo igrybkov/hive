@@ -447,7 +447,10 @@ def _loop(
             return stop
         runs, wait = _runnable(env, nxt.runs, found, opts)
         if runs:
-            _run_batch(env, store, beat, runs, found, opts, marks)
+            # Back off on errors that still count: a restart drops the rest.
+            keys = {m.key for m in engine.current(model, [a.meta for a in found])}
+            counted = [a for a in found if a.meta.key in keys]
+            _run_batch(env, store, beat, runs, counted, opts, marks)
             continue
         stop = _wait_for_limit(wait or 0.0, beat, opts)
         if stop:

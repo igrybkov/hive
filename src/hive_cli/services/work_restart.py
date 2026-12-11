@@ -115,6 +115,9 @@ def plan(
     start = 0 if workflow.loop else names.index(stands)
     reasons, warnings = [], []
     now = engine.advance(workflow, artifacts, error_retries=error_retries)
+    if now.waiting:
+        # A question is open: restarting would drop it. Answer it, or --from.
+        return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
     if now.finished in ("needs-human", "failed"):
         reasons.append(f"retrying, it stopped ({now.reason})")
     for path in _changed(counted, prints):

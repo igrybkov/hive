@@ -678,3 +678,16 @@ def test_artifacts_record_fingerprint_and_tree(repo):
     steps = [m for m in report.artifacts if m.kind != "restart"]
     assert all(m.fingerprint and m.tree for m in steps)
     assert {m.epoch for m in steps} == {1}
+
+
+def test_a_restart_backs_off_only_on_errors_that_still_count(repo):
+    flow = repo / ".hive" / "workflows" / "t.yml"
+    flow.write_text("steps:\n  - {name: implement, agent: claude, prompt: x}\n")
+    errors = FakeAgent(results={"implement": StepResult(exit_code=1, failed=True)})
+    slept: list[float] = []
+    assert _run(repo, errors, sleep=slept.append).finished == "needs-human"
+    assert slept  # the error retries backed off
+    slept.clear()
+    report = _run(repo, FakeAgent(), sleep=slept.append)
+    assert report.finished == "done"
+    assert slept == []

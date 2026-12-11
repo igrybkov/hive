@@ -105,3 +105,10 @@ def test_from_takes_the_top_level_step():
 def test_from_an_unknown_step():
     with pytest.raises(HiveError, match="top-level steps: implement, verify"):
         plan(FLOW, STOPPED, PRINTS, "t1", from_step="nope")
+
+
+def test_an_open_question_is_never_restarted_away():
+    asked = [STOPPED[0], meta("verify/lint", "needs_input", "l1", "t1")]
+    chosen = plan(FLOW, asked, {**PRINTS, "verify/lint": "l2"}, "t2")
+    assert chosen.restart_from is None
+    assert chosen.warnings == ["waiting for an answer at verify/lint"]
