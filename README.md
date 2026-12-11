@@ -490,7 +490,9 @@ hive config schema             # JSON Schema for hive.yml
 
 hive work local:1 --headless   # run local ticket 1 to the end, or continue it
 hive work local:1 --from verify  # rerun from a top-level step
-hive work status               # this repo's runs
+hive work status               # this repo's runs, plus cost and rounds per workflow
+hive work next                 # claim the next ready ticket and run it
+hive work loop --max 2         # keep two tickets in flight until none is ready
 hive work show local:1         # every step's artifact
 hive work findings local:1     # current findings; --none exits 1 if any match
 
@@ -584,6 +586,32 @@ writes a test key twice and needs the second write refused. AWS S3
 passes. Garage (overwrites) and Backblaze B2 (rejects the header) are
 refused. A passed check is remembered in
 `$XDG_STATE_HOME/hive/s3-probes.json`.
+
+#### Backlog mode
+
+`hive work next` claims the first ready ticket and runs it. `--query`
+narrows the pick: for local tickets, every word must appear in the title or
+body, and `label:NAME` needs that label. A claim is read back after it is
+written, so two runners never take the same ticket. The one that lost moves
+on to the next ready ticket.
+
+`hive work loop --max N` keeps N tickets in flight. When one ends, it starts
+the next ready ticket. It counts runs at the ticket source, so runs started
+elsewhere take slots too. When those hold every slot, the loop checks the
+source again every 15 s. It stops when no ready ticket is left. Ctrl+C
+stops every run like `hive work stop`: it kills their agents, releases the
+claims and puts the tickets back to ready. `hive work stop` on any ticket the
+loop runs stops the whole loop the same way. Backlog mode takes local
+tickets for now.
+
+Both commands run unattended, so they are headless by default: interactive
+steps run without a pane, and the first line says so. Pass `--interactive`
+to pause at those steps instead. The ticket then waits at `needs-input`,
+the same as with `hive work <ticket>`.
+
+`hive work status` ends with one line per workflow: runs and how they
+ended, average rounds, steps, cost, premium requests and tokens. Use it to
+compare workflows.
 
 #### Where workflows come from
 

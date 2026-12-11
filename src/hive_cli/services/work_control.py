@@ -52,7 +52,7 @@ def _open(ref: str, main_repo: Path) -> _Run:
         ticket,
         tickets,
         work_local.LocalStore(run_dir),
-        work_local.LocalClaims(run_dir),
+        tickets.claims(ticket.id),
     )
 
 

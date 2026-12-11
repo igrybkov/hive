@@ -489,7 +489,9 @@ Drive tickets through agent workflows.
 │ config     Show the workflow a ticket gets and why, and render every template.                   │
 │ done       End the current step (agents call this). Then stop working.                           │
 │ findings   List the run's current findings (each step's latest artifact).                        │
+│ loop       Keep N tickets in flight; start the next ready one when one ends.                     │
 │ new        Create a ticket from an idea, then start it.                                          │
+│ next       Claim the next ready ticket and run it.                                               │
 │ resume     Continue every run in flight on this machine, one after another.                      │
 │ schema     Print the workflow JSON Schema.                                                       │
 │ show       Show every artifact of a ticket's run, oldest first.                                  │
@@ -636,6 +638,36 @@ Print the command that reopens a step's agent session as a chat.
 │ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
 │    --step           The step (default: the waiting one).                                         │
 │    --exec           Open it now. [default: False]                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work next --help ===
+Usage: hive work next [OPTIONS]
+
+Claim the next ready ticket and run it.                                                             
+
+The claim is read back, so two runners never take the same ticket: the one that lost moves on to the
+next ready ticket.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ --source       Ticket source (default: local).                                                   │
+│ --query        Only matching tickets. Local: words, and label:NAME.                              │
+│ --interactive  Pause at interactive steps (needs-input) instead of running them headless.        │
+│                [default: False]                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work loop --help ===
+Usage: hive work loop --max INT [OPTIONS]
+
+Keep N tickets in flight; start the next ready one when one ends.                                   
+
+Runs counted at the ticket source take slots too, wherever they run. Stops when no ready ticket is  
+left. Ctrl+C (or hive work stop on any of its tickets) stops every run: the tickets go back to      
+ready.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  --max          How many runs to keep in flight. [required]                                    │
+│    --source       Ticket source (default: local).                                                │
+│    --query        Only matching tickets. Local: words, and label:NAME.                           │
+│    --interactive  Pause at interactive steps (needs-input) instead of running them headless.     │
+│                   [default: False]                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

@@ -7,6 +7,8 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
     runs/<id>/<step path>/<round>-<attempt>.log  full step log
     runs/<id>/<step path>/<round>-<attempt>.answer.txt  the user's answer
     runs/<id>/claim.json                    who runs this ticket now
+    runs/<id>/claim.lock                    flock: one claim change at a time
+    tickets/.admission.lock                 flock: backlog admission
 
 `Heartbeat` keeps a running ticket's claim alive.
 """
@@ -14,11 +16,13 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import yaml
@@ -27,13 +31,32 @@ from ..agents.runner import AgentEvent
 from ..core import paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
-from ..work.ports import Claim, ClaimStore, StoreCapabilities, Ticket, TicketStatus
+from ..work.ports import (
+    Claim,
+    ClaimStore,
+    ClaimTaken,
+    StoreCapabilities,
+    Ticket,
+    TicketStatus,
+)
 
 
 def work_root(main_repo: Path, override: str | None = None) -> Path:
     if override:
         return Path(override).expanduser()
     return paths.xdg_data_home() / "hive" / "work" / main_repo.name
+
+
+@contextlib.contextmanager
+def _flock(path: Path) -> Iterator[None]:
+    """An exclusive lock on `path`, across threads and processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def write_new(path: Path, text: str) -> None:
@@ -99,11 +122,29 @@ class LocalTickets:
         tmp.write_text(f"---\n{head}---\n{ticket.body}\n", encoding="utf-8")
         tmp.replace(path)
 
-    def list(self, status: TicketStatus | None = None) -> list[Ticket]:
+    def list(
+        self, status: TicketStatus | None = None, query: str | None = None
+    ) -> list[Ticket]:
+        """Tickets by id (numbers in numeric order). `query` holds words:
+        `label:X` needs that label, any other word must appear in the title
+        or body (case-insensitive)."""
         if not self.folder.is_dir():
             return []
-        tickets = [self._read(p) for p in sorted(self.folder.glob("*.md"))]
-        return [t for t in tickets if status is None or t.status == status]
+        paths = sorted(self.folder.glob("*.md"), key=_id_order)
+        tickets = [self._read(p) for p in paths]
+        return [
+            t
+            for t in tickets
+            if (status is None or t.status == status) and _matches(t, query)
+        ]
+
+    def admission(self) -> contextlib.AbstractContextManager[None]:
+        return _flock(self.folder / ".admission.lock")
+
+    def claims(self, ticket_id: str) -> LocalClaims:
+        """The claim file sits in the ticket's run folder, next to its
+        artifacts: `<root>/runs/<id>/claim.json`."""
+        return LocalClaims(self.folder.parent / "runs" / ticket_id)
 
     def create(self, title: str, body: str, labels: tuple[str, ...] = ()) -> Ticket:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -115,6 +156,23 @@ class LocalTickets:
         head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
         write_new(self._path(ticket_id), f"---\n{head}---\n{body}\n")
         return self.get(ticket_id)
+
+
+def _id_order(path: Path) -> tuple[int, int, str]:
+    stem = path.stem
+    return (0, int(stem), "") if stem.isdigit() else (1, 0, stem)
+
+
+def _matches(ticket: Ticket, query: str | None) -> bool:
+    text = f"{ticket.title}\n{ticket.body}".lower()
+    for word in (query or "").split():
+        label = word.removeprefix("label:")
+        if label != word:
+            if label not in ticket.labels:
+                return False
+        elif word.lower() not in text:
+            return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -252,9 +310,10 @@ def new_claim(owner: str, step: str, expires: float, started) -> Claim:
 
 
 class LocalClaims:
-    """A lock file created with O_EXCL. A claim may be taken over when it is
-    past its expiry, or, on this host, when its process is gone: the pid is
-    dead, or alive with another start time (a reused pid, say after a reboot).
+    """A claim file, changed only under an flock on `claim.lock` and written
+    whole (tmp + replace). A claim may be taken over when it is past its
+    expiry, or, on this host, when its process is gone: the pid is dead, or
+    alive with another start time (a reused pid, say after a reboot).
     """
 
     def __init__(
@@ -291,24 +350,30 @@ class LocalClaims:
             started=self.started,
         )
 
-    def acquire(self, owner: str, step: str, ttl: float) -> Claim:
-        claim = new_claim(owner, step, self.clock() + ttl, self.started)
-        try:
-            write_new(self.path, self._text(claim))
-            return claim
-        except FileExistsError:
-            pass
-        current = self.read()
-        if current and current.owner != owner and not self.stale(current):
-            raise HiveError(
-                f"ticket is claimed by {current.owner} (step {current.step})",
-                hint="wait for it, or stop that run first",
-            )
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Serialize every claim change, across threads and processes: a
+        check-then-write on the claim file alone lets two runners both win
+        the takeover of a stale claim."""
+        with _flock(self.path.with_suffix(".lock")):
+            yield
+
+    def _write(self, claim: Claim) -> None:
+        """Replace the claim file whole, so a reader never sees half of it."""
         tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(self._text(claim), encoding="utf-8")
         tmp.replace(self.path)
-        if (self.read() or claim).owner != owner:
-            raise HiveError("lost the race for this ticket's claim")
+
+    def acquire(self, owner: str, step: str, ttl: float) -> Claim:
+        claim = new_claim(owner, step, self.clock() + ttl, self.started)
+        with self._locked():
+            current = self.read()
+            if current and current.owner != owner and not self.stale(current):
+                raise ClaimTaken(
+                    f"ticket is claimed by {current.owner} (step {current.step})",
+                    hint="wait for it, or stop that run first",
+                )
+            self._write(claim)
         return claim
 
     def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim:
@@ -320,18 +385,20 @@ class LocalClaims:
             started=claim.started,
             extra=claim.extra,
         )
-        current = self.read()
-        if current and current.owner != claim.owner:
-            raise HiveError(f"claim was taken over by {current.owner}")
-        tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(self._text(updated), encoding="utf-8")
-        tmp.replace(self.path)
+        with self._locked():
+            current = self.read()
+            if current and current.owner != claim.owner:
+                raise HiveError(f"claim was taken over by {current.owner}")
+            self._write(updated)
         return updated
 
     def release(self, claim: Claim) -> None:
-        current = self.read()
-        if current and current.owner == claim.owner:
-            self.path.unlink(missing_ok=True)
+        if not self.path.parent.is_dir():
+            return
+        with self._locked():
+            current = self.read()
+            if current and current.owner == claim.owner:
+                self.path.unlink(missing_ok=True)
 
 
 CLAIM_TTL = 15 * 60

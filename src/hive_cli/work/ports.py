@@ -7,11 +7,19 @@ core checks a flag and never an adapter's type.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
+from ..core.errors import HiveError
 from .artifacts import Artifact
+
+
+class ClaimTaken(HiveError):
+    """`ClaimStore.acquire`: someone else holds a live claim on the ticket.
+    Any other error from a source (no access, network) is not contention."""
+
 
 TicketStatus = Literal[
     "ready", "in-progress", "needs-input", "needs-human", "failed", "done"
@@ -44,6 +52,27 @@ class TicketSource(Protocol):
         ...
 
     def list(self, status: TicketStatus | None = None) -> list[Ticket]: ...
+
+
+class BacklogSource(TicketSource, Protocol):
+    """A ticket source that backlog mode (`hive work next`, `hive work loop`)
+    can pick from: search, a claim per ticket, and an admission lock."""
+
+    def list(
+        self, status: TicketStatus | None = None, query: str | None = None
+    ) -> list[Ticket]:
+        """Tickets in source order. `query` is in the source's own search
+        language (a forge search string; words for the local folder)."""
+        ...
+
+    def claims(self, ticket_id: str) -> ClaimStore:
+        """Who runs this ticket now: a lock file, or a marker comment."""
+        ...
+
+    def admission(self) -> AbstractContextManager[object]:
+        """Held while a runner counts the runs in flight and claims more, so
+        two loops with `--max N` never both see a free slot and start 2N."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -88,16 +117,34 @@ class Claim:
 
 
 class ClaimStore(Protocol):
-    """Who runs a ticket now. acquire() raises HiveError when someone else
-    holds a live claim; renew() raises when the claim was taken over."""
+    """Who runs a ticket now. renew() raises HiveError when the claim was
+    taken over.
+
+    Arbitration must be stable: once a claim is live, `read()` returns the
+    same owner to every reader, and a later contender never displaces it.
+    Either `acquire` is atomic (a claim file changed under flock), or the
+    source decides by a fixed order (the oldest live marker comment wins).
+    A plain last-writer-wins write is not enough.
+    """
 
     def read(self) -> Claim | None: ...
 
-    def acquire(self, owner: str, step: str, ttl: float) -> Claim: ...
+    def stale(self, claim: Claim) -> bool:
+        """Past its expiry, or its owner's process is gone."""
+        ...
+
+    def acquire(self, owner: str, step: str, ttl: float) -> Claim:
+        """Write a claim for `owner`; raises ClaimTaken when someone else
+        holds a live one. Local claims let `owner` take its own live claim
+        again (backlog mode hands a claim to its run that way); GitHub
+        claims do not yet."""
+        ...
 
     def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim: ...
 
-    def release(self, claim: Claim) -> None: ...
+    def release(self, claim: Claim) -> None:
+        """Remove this owner's claim; never another owner's."""
+        ...
 
 
 @dataclass(frozen=True)

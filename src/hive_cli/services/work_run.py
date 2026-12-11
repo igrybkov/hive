@@ -130,6 +130,9 @@ class Options:
     # Paused interactive steps to record as passed (`hive work approve`), once
     # each, when the run reaches them; stamped like any other step.
     approve: frozenset[str] = frozenset()
+    # Backlog mode claimed the ticket for this run id already (`hive work
+    # next`, `loop`): the run takes that claim over (same owner) instead.
+    run_id: str | None = None
     progress: Callable[[str], None] = lambda line: None
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
 
@@ -219,7 +222,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     if not opts.runners:  # fakes in tests need no binaries
         for line in work_checks.startup_checks(agents, os.environ):
             opts.progress(f"warning: {line}")
-    run_id = uuid.uuid4().hex[:8]
+    run_id = opts.run_id or uuid.uuid4().hex[:8]
     claims = sources.claims
     beat = work_local.Heartbeat(
         claims, claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)

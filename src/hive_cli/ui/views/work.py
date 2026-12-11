@@ -12,8 +12,9 @@ from ...work.validate import LoadedWorkflow
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ...services.work_backlog import LoopReport
     from ...services.work_control import Attach, Resumed, Stopped
-    from ...services.work_ops import RunRow
+    from ...services.work_ops import WorkflowSummary, WorkStatus
     from ...services.work_run import RunReport
     from ...work.artifacts import Artifact, ArtifactMeta, Finding
 
@@ -189,11 +190,11 @@ def _asked(m: ArtifactMeta, answer: str | None) -> list[str]:
     return out
 
 
-def status(rows: list[RunRow]) -> str:
-    if not rows:
+def status(report: WorkStatus) -> str:
+    if not report.runs:
         return "No runs.\n"
     out = []
-    for row in rows:
+    for row in report.runs:
         claim = f"  running ({row.claimed_by})" if row.claimed_by else ""
         cost = f"  ${row.cost_usd:.2f}" if row.cost_usd else ""
         out.append(f"{row.ticket:<10} {row.status:<12} {row.title}{cost}{claim}")
@@ -201,6 +202,9 @@ def status(rows: list[RunRow]) -> str:
             out.append(
                 f"{'':<10} last: {row.last_step} {row.last_outcome}, {row.steps} steps"
             )
+    if report.workflows:
+        out += ["", "Per workflow:"]
+        out += [_workflow_line(w) for w in report.workflows]
     return "\n".join(out) + "\n"
 
 
@@ -232,3 +236,35 @@ def resumed(items: list[Resumed], cwd: Path) -> str:
         else:
             out.append(f"{item.ref}  error: {item.error}\n")
     return "\n".join(out)
+
+
+def _count(n: float) -> str:
+    for size, unit in ((1e6, "M"), (1e3, "k")):
+        if n >= size:
+            return f"{n / size:.1f}{unit}"
+    return f"{n:g}"
+
+
+def _workflow_line(w: WorkflowSummary) -> str:
+    ends = ", ".join(f"{n} {name}" for name, n in sorted(w.outcomes.items()))
+    parts = [
+        f"{w.workflow}: {w.runs} run(s) ({ends})",
+        f"{w.rounds / w.runs:.1f} rounds/run",
+        f"{w.steps} steps",
+        f"${w.cost_usd:.2f}",
+    ]
+    if w.premium_requests:
+        parts.append(f"{_count(w.premium_requests)} premium requests")
+    if w.tokens:
+        tokens = ", ".join(f"{k} {_count(v)}" for k, v in sorted(w.tokens.items()))
+        parts.append(f"tokens {tokens}")
+    return "  " + "; ".join(parts)
+
+
+def loop_report(report: LoopReport) -> str:
+    if not report.finished and not report.interrupted:
+        return "No ready tickets.\n"
+    lines = [f"{f.ticket:<10} {f.result}" for f in report.finished]
+    if report.interrupted:
+        lines.append("Stopped: unfinished tickets are back to ready.")
+    return "\n".join(lines) + "\n"

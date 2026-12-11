@@ -66,6 +66,8 @@ COMMANDS: dict[str, list[str]] = {
         "approve",
         "resume",
         "attach",
+        "next",
+        "loop",
     ],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],
