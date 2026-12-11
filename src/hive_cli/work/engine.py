@@ -13,7 +13,9 @@ Rules:
   the body passes, at `max`, or when `stop_if_no_progress` sees no drop in
   blocking problems. Then `on_exhausted` applies.
 - `error` (crash, timeout, limits) retries the same round with attempt+1,
-  up to `error_retries`, then the run needs a human.
+  up to `error_retries`, then the run needs a human. A usage limit with a
+  reset time does not count (the runner waits for it). Deterministic errors
+  (FATAL_ERRORS) go to a human at once.
 - A shell step that fails retries up to `retry_flaky` times first.
 - `needs_input` waits for an answer; the answer comes back as attempt+1.
 """
@@ -25,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .actions import ActionStepBase
-from .artifacts import ArtifactMeta, Finding
+from .artifacts import FATAL_ERRORS, ArtifactMeta, Finding
 from .models import AgentStep, Fix, Loop, ParallelBlock, ShellStep, StepsBlock, Workflow
 
 Finish = Literal["done", "failed", "needs-human"]
@@ -131,8 +133,15 @@ class _Run:
             return _State("passed")
         if last.outcome == "needs_input":
             return _State("pending", waiting=[path])
+        if last.outcome == "error" and last.error_kind in FATAL_ERRORS:
+            return _State(
+                "stop",
+                stop="needs-human",
+                reason=f"{path}: {last.error_kind} error, not retried",
+            )
         if last.outcome == "error":
-            errors = sum(1 for m in tries if m.outcome == "error")
+            # A usage limit with a known reset time is a wait, not a failure.
+            errors = sum(1 for m in tries if m.outcome == "error" and not m.retry_at)
             if errors <= self.error_retries:
                 return _State("pending", runs=[run])
             return _State(

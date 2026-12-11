@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from hive_cli.agents import headless
-from hive_cli.agents.run_codex import RULES, parse_version
-from hive_cli.agents.runner import StepRequest, StepResult, clean_env
+from hive_cli.agents import headless, run_copilot
+from hive_cli.agents.run_codex import RULES, parse_version, reset_time
+from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
 
 STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
@@ -104,6 +104,39 @@ class TestClaude:
         result = parse("claude", "claude_limit.jsonl")
         assert result.failed and result.error_kind == "usage_limit"
 
+    def test_init_reports_skills(self):
+        line = (
+            '{"type":"system","subtype":"init","session_id":"s",'
+            '"slash_commands":["plan-ticket","wf:review"],'
+            '"skills":[{"name":"deep"}],'
+            '"mcp_servers":[{"name":"gh","status":"connected"}]}'
+        )
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.kind == "session" and event.session_id == "s"
+        assert set(event.skills) == {"plan-ticket", "wf:review", "deep"}
+
+    def test_init_without_skill_lists_cannot_be_checked(self):
+        line = '{"type":"system","subtype":"init","session_id":"s"}'
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.skills is None
+
+    @pytest.mark.parametrize(
+        ("source", "auth"),
+        [
+            ('"none"', "subscription"),
+            ('"ANTHROPIC_API_KEY"', "api key (ANTHROPIC_API_KEY)"),
+            (None, None),
+        ],
+    )
+    def test_init_reports_who_pays(self, source, auth):
+        extra = f',"apiKeySource":{source}' if source else ""
+        line = '{"type":"system","subtype":"init","session_id":"s"' + extra + "}"
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.auth == auth
+
+    def test_result_event_is_recorded(self):
+        assert parse("claude", "claude_pass.jsonl").got_result
+
 
 class TestCopilot:
     def test_headless_argv(self):
@@ -112,8 +145,9 @@ class TestCopilot:
             "copilot", "-p", "do it", "--output-format", "json", "--session-id", "s-1",
         ]  # fmt: skip
         assert "--no-ask-user" in argv
-        assert argv[argv.index("--allow-tool") + 1] == "shell(hive work:*)"
-        assert argv[argv.index("--deny-tool") + 1] == "shell(git push:*)"
+        assert "--allow-all-tools" in argv
+        assert argv[argv.index("--allow-tool") + 1] == "shell(hive:*)"
+        assert argv[argv.index("--deny-tool") + 1] == "shell(git push)"
         assert "--no-auto-update" not in argv
 
     def test_parse_final_answer_and_premium(self):
@@ -125,6 +159,47 @@ class TestCopilot:
     def test_parse_session_error(self):
         result = parse("copilot", "copilot_error.jsonl")
         assert result.failed and result.error_kind == "cli"
+
+
+class TestCopilotToken:
+    """Assert on key names only: a failed assertion must never print a token."""
+
+    def _env(self, tmp_path, token, logged_in=False):
+        home = tmp_path / "copilot"
+        home.mkdir(exist_ok=True)
+        users = '[{"host": "https://github.com", "login": "u"}]' if logged_in else "[]"
+        (home / "config.json").write_text(f'// comment\n{{"loggedInUsers": {users}}}\n')
+        return {
+            "PATH": "/bin",
+            "COPILOT_HOME": str(home),
+            "COPILOT_GITHUB_TOKEN": token,
+        }
+
+    def _names(self, env):
+        allowed = clean_env(env, RUNNERS["copilot"].env_allow)
+        return set(RUNNERS["copilot"].filter_env(allowed))
+
+    def test_fine_grained_token_passes_without_keychain_login(self, tmp_path):
+        env = self._env(tmp_path, "github_pat_fake")
+        assert "COPILOT_GITHUB_TOKEN" in self._names(env)
+        assert run_copilot.token_problem(env) is None
+
+    def test_keychain_login_drops_the_token(self, tmp_path):
+        env = self._env(tmp_path, "github_pat_fake", logged_in=True)
+        assert "COPILOT_GITHUB_TOKEN" not in self._names(env)
+
+    def test_classic_token_is_refused(self, tmp_path):
+        env = self._env(tmp_path, "ghp_fake")
+        assert "COPILOT_GITHUB_TOKEN" not in self._names(env)
+        assert "fine-grained" in run_copilot.token_problem(env)
+
+    def test_gh_tokens_never_pass(self, tmp_path):
+        env = {
+            **self._env(tmp_path, "github_pat_fake"),
+            "GH_TOKEN": "x",
+            "GITHUB_TOKEN": "x",
+        }
+        assert not {"GH_TOKEN", "GITHUB_TOKEN"} & self._names(env)
 
 
 class TestCodex:
@@ -167,6 +242,24 @@ class TestCodex:
     def test_parse_usage_limit(self):
         result = parse("codex", "codex_limit.jsonl")
         assert result.failed and result.error_kind == "usage_limit"
+        assert result.retry_at == reset_time({}, "resets at 2026-12-10T18:00:00Z")
+        assert not result.got_result
+
+    @pytest.mark.parametrize(
+        ("event", "message", "expected"),
+        [
+            ({"error": {"resets_at": 5000}}, "", 5000.0),
+            ({"error": {"resets_in_seconds": 60}}, "", 1060.0),
+            ({}, "usage_limit_reached until 1970-01-01T00:20:00Z", 1200.0),
+            ({}, "You've hit your usage limit. Try again in 1 hour 2 minutes.", 4720.0),
+            ({}, "usage_limit_reached", None),
+        ],
+    )
+    def test_reset_time_shapes(self, event, message, expected):
+        assert reset_time(event, message, now=1000.0) == expected
+
+    def test_exit_2_is_fatal(self):
+        assert 2 in RUNNERS["codex"].fatal_exit_codes
 
     def test_rules_forbid_push_and_allow_hive_work(self):
         assert 'prefix_rule(["git", "push"], decision="forbidden")' in RULES
@@ -207,6 +300,23 @@ class TestHeadlessProcess:
             RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=0.5
         )
         assert (result.exit_code, result.error_kind) == (124, "timeout")
+
+    def test_stop_step_kills_the_agent(self, tmp_path):
+        init = '{"type":"system","subtype":"init","session_id":"s","slash_commands":[]}'
+        argv = self._script(
+            tmp_path,
+            f"import sys, time\nprint({init!r}, flush=True)\ntime.sleep(30)\n",
+        )
+
+        def check(event):
+            if event.kind == "session":
+                raise StopStep("skill /x is not loaded")
+
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=20, on_event=check
+        )
+        assert (result.error_kind, result.failed) == ("startup", True)
+        assert result.final_text == "skill /x is not loaded"
 
     def test_missing_binary(self, tmp_path):
         result = headless.run(

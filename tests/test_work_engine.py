@@ -203,6 +203,44 @@ def test_errors_give_up_after_retries():
     assert len(log) == 4  # first try + 3 retries
 
 
+def _with(found, path, outcome, **kw):
+    """Append one more attempt of `path` (round 1) to `found`."""
+    attempt = 1 + sum(1 for m in found if m.step == path)
+    found.append(meta(path, 1, attempt, outcome).model_copy(update=kw))
+    return found
+
+
+def test_deterministic_errors_skip_retries():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    for kind in ("startup", "bad_flag"):
+        nxt = advance(workflow, _with([], "a", "error", error_kind=kind))
+        assert nxt.finished == "needs-human"
+        assert nxt.reason == f"a: {kind} error, not retried"
+
+
+def test_usage_limit_with_reset_time_does_not_use_retries():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    found: list[ArtifactMeta] = []
+    for _ in range(6):
+        _with(
+            found,
+            "a",
+            "error",
+            error_kind="usage_limit",
+            retry_at="2026-12-10T20:00:00Z",
+        )
+    nxt = advance(workflow, found)
+    assert [(r.path, r.attempt) for r in nxt.runs] == [("a", 7)]
+
+
+def test_usage_limit_without_reset_time_counts_as_an_error():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    found: list[ArtifactMeta] = []
+    for _ in range(4):
+        _with(found, "a", "error", error_kind="usage_limit")
+    assert advance(workflow, found).finished == "needs-human"
+
+
 def test_step_that_exits_without_done_fails_the_run():
     # The runner records a step that exits without `hive work done` as fail.
     workflow = wf("steps:\n  - {name: a, prompt: x}\n  - {name: b, prompt: y}\n")

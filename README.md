@@ -835,6 +835,9 @@ work:
   artifacts:
     backend: local # forge | s3 | local
     # s3: {bucket: agent-work, prefix: hive/, endpoint: ..., region: ...}
+  # An agent at its usage limit pauses until the reported reset time, up to
+  # this long. A later reset sends the ticket to a human.
+  usage_limit_max_wait: 6h
 
 # Env re-read before every agent launch (see "env" below).
 env:

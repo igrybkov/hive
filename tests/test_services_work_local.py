@@ -80,10 +80,22 @@ class TestStore:
         assert len(store.all()) == 1
 
 
+def _claims(tmp_path, **kw):
+    """Claims on host "here" with fake process facts (no real `ps`)."""
+    procs = kw.pop("procs", {})  # pid -> start time; missing: dead
+    return LocalClaims(
+        tmp_path,
+        host="here",
+        alive=lambda pid: pid in procs,
+        started=lambda pid: procs.get(pid),
+        **kw,
+    )
+
+
 class TestClaims:
     def test_acquire_conflict_expiry_takeover(self, tmp_path):
         now = [1000.0]
-        claims = LocalClaims(tmp_path, clock=lambda: now[0])
+        claims = _claims(tmp_path, clock=lambda: now[0])
         mine = claims.acquire("a:1:r", "plan", ttl=60)
         with pytest.raises(HiveError, match="claimed by a:1:r"):
             claims.acquire("b:2:r", "plan", ttl=60)
@@ -95,8 +107,57 @@ class TestClaims:
         claims.release(mine)  # not ours any more: a no-op
         assert claims.read() == theirs
 
+    def test_same_host_dead_pid_is_stale(self, tmp_path):
+        procs = {10: "Mon Dec 7 09:00:00 2026", 20: "Thu Dec 10 09:00:00 2026"}
+        claims = _claims(tmp_path, procs=procs)
+        claims.acquire("here:10:r", "plan", ttl=600)
+        assert claims.read().started == "Mon Dec 7 09:00:00 2026"
+        with pytest.raises(HiveError, match="claimed by here:10:r"):
+            claims.acquire("here:20:s", "plan", ttl=600)
+        del procs[10]
+        assert claims.acquire("here:20:s", "plan", ttl=600).owner == "here:20:s"
+
+    def test_same_host_reused_pid_is_stale(self, tmp_path):
+        procs = {10: "Mon Dec 7 09:00:00 2026", 20: "x"}
+        claims = _claims(tmp_path, procs=procs)
+        claims.acquire("here:10:r", "plan", ttl=600)
+        procs[10] = "Thu Dec 10 08:00:00 2026"  # after a reboot, another process
+        assert claims.acquire("here:20:s", "plan", ttl=600).owner == "here:20:s"
+
+    def test_unknown_start_time_is_not_stale(self, tmp_path):
+        procs = {10: "t0", 20: "x"}
+        claims = _claims(tmp_path, procs=procs)
+        claims.acquire("here:10:r", "plan", ttl=600)
+        claims.alive = lambda pid: True
+        claims.started = lambda pid: None  # ps timed out
+        with pytest.raises(HiveError, match="claimed by here:10:r"):
+            claims.acquire("here:20:s", "plan", ttl=600)
+
+    def test_other_host_keeps_the_expiry_rule(self, tmp_path):
+        claims = _claims(tmp_path, procs={20: "x"})
+        claims.acquire("there:10:r", "plan", ttl=600)
+        with pytest.raises(HiveError, match="claimed by there:10:r"):
+            claims.acquire("here:20:s", "plan", ttl=600)
+
+    def test_old_claim_without_start_time_uses_pid_liveness(self, tmp_path):
+        procs = {10: "a", 20: "b"}
+        claims = _claims(tmp_path, procs=procs)
+        claims.path.write_text(
+            '{"owner": "here:10:r", "step": "plan", "expires": 9999999999}'
+        )
+        with pytest.raises(HiveError):
+            claims.acquire("here:20:s", "plan", ttl=600)
+        del procs[10]
+        assert claims.acquire("here:20:s", "plan", ttl=600).owner == "here:20:s"
+
+    def test_renew_keeps_the_start_time(self, tmp_path):
+        claims = _claims(tmp_path, procs={10: "t0"})
+        claim = claims.acquire("here:10:r", "plan", ttl=60)
+        assert claims.renew(claim, 60, step="build").started == "t0"
+        assert claims.read().started == "t0"
+
     def test_renew_records_session_and_release(self, tmp_path):
-        claims = LocalClaims(tmp_path)
+        claims = _claims(tmp_path)
         claim = claims.acquire("a:1:r", "plan", ttl=60)
         claim = claims.renew(claim, ttl=60, step="implement", session_id="s-1")
         assert (claims.read().step, claims.read().session_id) == ("implement", "s-1")
@@ -107,3 +168,12 @@ class TestClaims:
         claims = LocalClaims(tmp_path)
         claims.acquire("a:1:r", "plan", ttl=60)
         assert claims.acquire("a:1:r", "plan", ttl=60).owner == "a:1:r"
+
+
+def test_process_started_reads_ps():
+    import os
+
+    from hive_cli.services.work_local import process_started
+
+    assert process_started(os.getpid())
+    assert process_started(2**22 + 12345) is None

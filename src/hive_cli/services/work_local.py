@@ -18,7 +18,7 @@ from pathlib import Path
 
 import yaml
 
-from ..core import paths
+from ..core import paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
 from ..work.ports import Claim, StoreCapabilities, Ticket, TicketStatus
@@ -158,12 +158,53 @@ def owner_id(run_id: str) -> str:
     return f"{socket.gethostname()}:{os.getpid()}:{run_id}"
 
 
-class LocalClaims:
-    """A lock file created with O_EXCL; an expired claim may be taken over."""
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # someone else's process, but alive
+    return True
 
-    def __init__(self, run_dir: Path, clock=time.time):
+
+def process_started(pid: int) -> str | None:
+    """The process start time as `ps` prints it; None when there is no such
+    process. Works on macOS and Linux (no /proc on macOS)."""
+    # One format for every runner: UTC, C locale.
+    env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+    result = proc.run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=5, env=env)
+    return (result.stdout.strip() or None) if result.ok else None
+
+
+def _owner_parts(owner: str) -> tuple[str, int] | None:
+    host, sep, rest = owner.rpartition(":")  # host:pid:run
+    host, sep2, pid = host.rpartition(":")
+    if not (sep and sep2 and pid.isdigit()):
+        return None
+    return host, int(pid)
+
+
+class LocalClaims:
+    """A lock file created with O_EXCL. A claim may be taken over when it is
+    past its expiry, or, on this host, when its process is gone: the pid is
+    dead, or alive with another start time (a reused pid, say after a reboot).
+    """
+
+    def __init__(
+        self,
+        run_dir: Path,
+        clock=time.time,
+        *,
+        host: str | None = None,
+        alive=pid_alive,
+        started=process_started,
+    ):
         self.path = run_dir / "claim.json"
         self.clock = clock
+        self.host = host or socket.gethostname()
+        self.alive = alive
+        self.started = started
 
     def read(self) -> Claim | None:
         try:
@@ -175,15 +216,34 @@ class LocalClaims:
     def _text(self, claim: Claim) -> str:
         return json.dumps(claim.__dict__)
 
+    def stale(self, claim: Claim) -> bool:
+        if claim.expires <= self.clock():
+            return True
+        parts = _owner_parts(claim.owner)
+        if not parts or parts[0] != self.host:
+            return False  # another host: only expiry counts
+        pid = parts[1]
+        if not self.alive(pid):
+            return True
+        if claim.started is None:
+            return False
+        now = self.started(pid)
+        # Unknown now (ps failed): not proof of anything, so not stale.
+        return now is not None and now != claim.started
+
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
-        claim = Claim(owner=owner, step=step, expires=self.clock() + ttl)
+        parts = _owner_parts(owner)
+        started = self.started(parts[1]) if parts else None
+        claim = Claim(
+            owner=owner, step=step, expires=self.clock() + ttl, started=started
+        )
         try:
             _write_new(self.path, self._text(claim))
             return claim
         except FileExistsError:
             pass
         current = self.read()
-        if current and current.owner != owner and current.expires > self.clock():
+        if current and current.owner != owner and not self.stale(current):
             raise HiveError(
                 f"ticket is claimed by {current.owner} (step {current.step})",
                 hint="wait for it, or stop that run first",
@@ -201,6 +261,8 @@ class LocalClaims:
             step=changes.get("step") or claim.step,
             expires=self.clock() + ttl,
             session_id=changes.get("session_id", claim.session_id),
+            started=claim.started,
+            extra=claim.extra,
         )
         current = self.read()
         if current and current.owner != claim.owner:

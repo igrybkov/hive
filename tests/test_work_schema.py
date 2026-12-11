@@ -33,6 +33,7 @@ def test_hive_schema_has_strict_work_section():
         "workflow_by_label",
         "artifacts",
         "forge_identity",
+        "usage_limit_max_wait",
     }
 
 

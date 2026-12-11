@@ -45,10 +45,12 @@ class Issue:
     allowed: tuple[str, ...] = ()
     hint: str | None = None
 
-    def format(self, display: str | None = None) -> str:
+    def format(self, display: str | None = None, *, warning: bool = False) -> str:
         where = display or str(self.file)
         if self.pos:
             where += f":{self.pos.line}:{self.pos.column}"
+        if warning:
+            where += ": warning"
         head = f"{where}: {self.path}" if self.path else where
         lines = [head, f"  {self.message}"]
         if self.allowed:

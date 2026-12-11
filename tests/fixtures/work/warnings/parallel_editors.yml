@@ -1,0 +1,10 @@
+steps:
+  - name: build
+    parallel:
+      - {name: lint, shell: make lint}
+      - {name: frontend, prompt: build the frontend}
+      - {name: backend, agent: codex, prompt: build the backend}
+  - name: reviews
+    parallel:
+      - {name: one, prompt: review}
+      - {name: test, shell: make test}

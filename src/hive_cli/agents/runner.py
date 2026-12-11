@@ -93,10 +93,22 @@ class AgentEvent:
     text: str = ""
     session_id: str | None = None
     failed: bool = False
-    error_kind: str | None = None  # usage_limit | rate_limit | cli
+    error_kind: str | None = None  # usage_limit | rate_limit | cli | startup
+    retry_at: float | None = None  # usage limit: when it resets (epoch s)
     cost_usd: float | None = None
     premium_requests: float | None = None
     tokens: Mapping[str, int] = field(default_factory=dict)
+    # "session" events from agents that report their setup (Claude's
+    # system/init): the skills it loaded. None: not reported.
+    skills: tuple[str, ...] | None = None
+    # Who pays: "subscription", or "api key (<source>)". None: not reported.
+    auth: str | None = None
+
+
+class StopStep(Exception):
+    """Raised by an `on_event` callback to end the step at once (for example,
+    a startup check failed). `headless.run` kills the agent and reports
+    `error_kind="startup"` with this message."""
 
 
 @dataclass
@@ -105,15 +117,21 @@ class StepResult:
     session_id: str | None = None
     failed: bool = False  # the stream reported a failure
     error_kind: str | None = None
+    retry_at: float | None = None
     final_text: str = ""
     cost_usd: float | None = None
     premium_requests: float | None = None
     tokens: dict[str, int] = field(default_factory=dict)
+    got_result: bool = False  # the agent's final result event arrived
+    auth: str | None = None
 
     def absorb(self, event: AgentEvent) -> None:
         self.session_id = event.session_id or self.session_id
         self.failed = self.failed or event.failed
         self.error_kind = event.error_kind or self.error_kind
+        self.retry_at = event.retry_at or self.retry_at
+        self.got_result = self.got_result or event.kind == "result"
+        self.auth = event.auth or self.auth
         if event.kind in ("message", "result") and event.text:
             self.final_text = event.text
         if event.cost_usd is not None:
@@ -128,6 +146,13 @@ class AgentRunner(Protocol):
     name: str
     presets_session_id: bool
     env_allow: tuple[str, ...]
+    # Exit codes that mean "this argv can never work" (a bad flag): the step
+    # goes to a human instead of retrying.
+    fatal_exit_codes: frozenset[int]
+
+    def filter_env(self, env: dict[str, str]) -> dict[str, str]:
+        """Last say on the allowlisted environment (drop what must not pass)."""
+        ...
 
     def headless_argv(self, req: StepRequest) -> list[str]: ...
 

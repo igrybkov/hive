@@ -49,6 +49,10 @@ def workflow_list(found: dict[str, list[WorkflowSource]], cwd: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _warnings(loaded: LoadedWorkflow, cwd: Path) -> list[str]:
+    return [w.format(display_path(w.file, cwd), warning=True) for w in loaded.warnings]
+
+
 def validation(loaded: list[LoadedWorkflow], cwd: Path) -> str:
     blocks = []
     for item in loaded:
@@ -57,6 +61,7 @@ def validation(loaded: list[LoadedWorkflow], cwd: Path) -> str:
             blocks.append(f"ok  {item.source.name}  {where}")
         else:
             blocks.extend(_issues(item, cwd))
+        blocks.extend(_warnings(item, cwd))
     bad = sum(len(item.issues) for item in loaded)
     if bad:
         blocks.append(f"{bad} error{'s' if bad != 1 else ''}")
@@ -105,7 +110,8 @@ def run_report(report: RunReport, cwd: Path) -> str:
         lines += [f"  waiting on: {step}" for step in report.waiting]
     lines.append(f"steps:    {len(report.artifacts)}")
     if report.cost_usd:
-        lines.append(f"cost:     ${report.cost_usd:.2f}")
+        auth = ", ".join(report.auths) or "unknown"
+        lines.append(f"cost:     ${report.cost_usd:.2f} at API prices (auth: {auth})")
     return "\n".join(lines) + "\n"
 
 
@@ -138,7 +144,8 @@ def show(found: list[Artifact]) -> str:
             f"## {m.step}  round {m.round}, attempt {m.attempt}: {m.outcome}{extra}"
         )
         if m.agent:
-            out.append(f"agent: {m.agent}" + (f" ({m.model})" if m.model else ""))
+            agent = f"agent: {m.agent}" + (f" ({m.model})" if m.model else "")
+            out.append(agent + (f", auth: {m.auth}" if m.auth else ""))
         body = art.body.strip()
         if body:
             out += ["", body]
