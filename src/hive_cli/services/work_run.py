@@ -48,7 +48,7 @@ _FINAL_STATUS: dict[str, TicketStatus] = {
     "failed": "failed",
     "needs-human": "needs-human",
 }
-BACKOFF = (30.0, 120.0, 300.0)
+BACKOFF = engine.BACKOFF
 STOPPED_REASON = "stopped by `hive work stop`"
 APPROVED = "## Summary\n\nApproved by a human: the step was skipped.\n"
 
@@ -96,6 +96,7 @@ class RunReport:
     waiting: tuple[str, ...] = ()
     artifacts: list[ArtifactMeta] = field(default_factory=list)
     approved: tuple[str, ...] = ()  # interactive steps a human skipped
+    questions: tuple[ArtifactMeta, ...] = ()  # the ones `waiting` asked now
 
     @property
     def cost_usd(self) -> float:
@@ -320,6 +321,10 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         raise
     finally:
         claims.release(beat.claim)
+    metas = [a.meta for a in store.all()]
+    asked = engine.open_questions(
+        model, metas, answers=store.answers(), error_retries=opts.error_retries
+    )
     return RunReport(
         ticket,
         source.name,
@@ -328,8 +333,9 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         nxt.finished,
         nxt.reason,
         nxt.waiting,
-        [a.meta for a in store.all()],
+        metas,
         tuple(approved),
+        tuple(asked) if nxt.waiting else (),
     )
 
 
@@ -448,7 +454,7 @@ def _run_batch(
 ) -> bool:
     """Run steps at once, commit their changes once, store one artifact each.
     True when `hive work stop --step` stopped one of them."""
-    backoff = backoff_for(runs, found)
+    backoff = engine.backoff([(r.path, r.round) for r in runs], [a.meta for a in found])
     if backoff:
         with beat:
             _sleep(opts, backoff)
@@ -566,27 +572,6 @@ def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
         # Someone else wrote this (step, round, attempt) first. Artifacts are
         # final: keep theirs, and let the next advance() read it.
         opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
-
-
-def backoff_for(runs, found: list[Artifact]) -> float:
-    """Back off before re-running a step whose last attempt was an error.
-    Usage limits with a reset time wait for the reset instead (_runnable),
-    so they do not count here."""
-    counted = 0
-    for run in runs:
-        tries = sorted(
-            (
-                a.meta
-                for a in found
-                if (a.meta.step, a.meta.round) == (run.path, run.round)
-            ),
-            key=lambda m: m.attempt,
-        )
-        if tries and engine.counts_as_error(tries[-1]):
-            counted = max(counted, sum(1 for m in tries if engine.counts_as_error(m)))
-    if not counted:
-        return 0.0
-    return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
 
 
 def summary(report: RunReport) -> dict[str, Any]:

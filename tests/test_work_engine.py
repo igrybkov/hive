@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
 import yaml
 
+from hive_cli.work import engine as _engine
 from hive_cli.work.artifacts import ArtifactMeta, Finding
 from hive_cli.work.engine import (
     RESTART_STEP,
@@ -624,3 +626,27 @@ def test_a_delivered_answer_is_not_sent_again():
     again = _answered_then(("needs_input", None), ("error", None))
     (run,) = advance(wf(TWO), again, answers={("plan", 1, 1): "go"}).runs
     assert run.answer is None
+
+
+def _tries(*outcomes, **extra):
+    return [
+        meta("s", 1, i + 1, o).model_copy(update=extra if o == "error" else {})
+        for i, o in enumerate(outcomes)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tries", "wait"),
+    [
+        ([], 0.0),
+        (_tries("fail"), 0.0),
+        (_tries("error"), 30.0),
+        (_tries("error", "error"), 120.0),
+        (_tries("error", "error", "error", "error"), 300.0),
+        (_tries("error", "pass"), 0.0),  # the last try decides
+        (_tries("error", error_kind="stopped"), 0.0),  # a stop never counts
+        (_tries("error", retry_at="2026-01-01T00:00:00Z"), 0.0),  # a limit waits
+    ],
+)
+def test_backoff(tries, wait):
+    assert _engine.backoff([("s", 1)], tries) == wait

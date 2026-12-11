@@ -186,6 +186,11 @@ def artifacts(run_dir: Path) -> list[Artifact]:
     return work_local.LocalStore(run_dir).all()
 
 
+def answers(run_dir: Path) -> dict[tuple[str, int, int], str]:
+    """The answers `hive work answer` recorded, by (step, round, attempt)."""
+    return work_local.LocalStore(run_dir).answers()
+
+
 @dataclass(frozen=True)
 class RunRow:
     ticket: str

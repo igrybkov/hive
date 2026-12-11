@@ -7,12 +7,13 @@ can start the same attempt meanwhile; an approval is stamped with the run's
 epoch like any step. Nothing else holds state: the engine reads the record
 on its next `advance`.
 
-`stop` signals the runner that owns the ticket's claim (host, pid) with
-SIGUSR1. SIGTERM stays a crash: a shutdown leaves the ticket `in-progress`
-with a dead claim, so `hive work resume` continues it. The stopped runner
-kills its agents, stores each stopped step as an `error` artifact with
-`error_kind: stopped` (the session id stays, for `attach`), releases the
-claim and leaves the ticket `ready`.
+`stop` (also the `work.stop` op) signals the runner that owns the ticket's
+claim (host, pid) with SIGUSR1, or asks its stop socket to end one step
+(`--step`). SIGTERM stays a crash: the runner kills its agents and dies,
+leaving the ticket `in-progress` with a dead claim, so `hive work resume`
+continues it. The stopped runner kills its agents, stores each stopped
+step as an `error` artifact with `error_kind: stopped` (the session id
+stays, for `attach`), releases the claim and leaves the ticket `ready`.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow
 from ..work.ports import Ticket
-from . import work_local, work_run, work_stops
+from . import registry, work_local, work_run, work_stops
 
 
 @dataclass(frozen=True)
@@ -161,16 +162,17 @@ class Stopped:
     steps: tuple[str, ...]
 
 
+@registry.op("work.stop")
 def stop(
     ref: str,
-    main_repo: Path,
+    main_repo: Path | str,
     step: str | None = None,
     kill: Callable[[int, int], None] = os.kill,
     stop_step: Callable[[str, str], bool | None] | None = None,
 ) -> Stopped:
     """Ask the runner that holds the claim to stop: the whole run (SIGUSR1),
     or one step over the run's stop socket, while its siblings run on."""
-    run = _open(ref, main_repo)
+    run = _open(ref, Path(main_repo))  # a str over the control socket
     claim = run.claims.read()
     owner = work_local.owner_parts(claim.owner) if claim else None
     if claim is None or owner is None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import signal
 import socket
 
@@ -152,17 +151,26 @@ class TestNew:
             work_control.new("  \n", repo, _opts(FakeAgent()))
 
 
-def test_stop_signal_sets_the_runs_cancel_and_sigterm_stays_a_crash():
+def test_stop_signal_sets_the_runs_cancel_and_sigterm_kills_the_agents(
+    monkeypatch,
+):
     from hive_cli.commands import work as work_cmd
+    from hive_cli.core import proc
 
-    before = signal.getsignal(signal.SIGUSR1)
-    term = signal.getsignal(signal.SIGTERM)
+    signums = (signal.SIGUSR1, signal.SIGTERM, signal.SIGHUP)
+    before = {s: signal.getsignal(s) for s in signums}
+    calls = []
+    monkeypatch.setattr(proc, "kill_detached", lambda: calls.append("kill"))
+    monkeypatch.setattr(work_cmd.os, "kill", lambda pid, sig: calls.append(sig))
     with work_cmd._stoppable(work_cmd._options()) as opts:
-        # A shutdown's SIGTERM must leave the run in progress for `resume`.
-        assert signal.getsignal(signal.SIGTERM) == term
-        os.kill(os.getpid(), signal.SIGUSR1)
+        signal.raise_signal(signal.SIGUSR1)
         assert opts.cancel.wait(5)
-    assert signal.getsignal(signal.SIGUSR1) == before
+        # A shutdown kills the agents, then dies as usual: no finally runs,
+        # so the run stays in progress for `resume`.
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert calls == ["kill", signal.SIGTERM]
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    assert {s: signal.getsignal(s) for s in signums} == before
 
 
 def test_stop_and_resume_commands(repo):

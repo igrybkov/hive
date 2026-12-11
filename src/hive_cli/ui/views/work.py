@@ -121,10 +121,10 @@ def run_report(report: RunReport, cwd: Path) -> str:
 
 
 def _question(report: RunReport, step: str) -> list[str]:
-    """The question a waiting step asked, and how to answer it."""
-    asked = [m for m in report.artifacts if m.step == step]
-    last = max(asked, key=lambda m: (m.round, m.attempt), default=None)
-    if last is None or last.outcome != "needs_input":
+    """The question a waiting step asks now (the engine's pick: never one
+    from before a restart), and how to answer it."""
+    last = next((m for m in report.questions if m.step == step), None)
+    if last is None:
         return []
     out = [f"    {line}" for line in (last.question or "").splitlines()]
     if last.options:

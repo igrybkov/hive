@@ -396,6 +396,30 @@ class TestHeadlessProcess:
             time.sleep(0.05)
         assert not _alive(tool)
 
+    def test_the_agent_is_known_to_the_process_while_it_runs(self, tmp_path):
+        # A SIGTERM of the runner kills every detached group it knows.
+        from hive_cli.core import proc as core_proc
+
+        init = '{"type":"system","subtype":"init","session_id":"s","slash_commands":[]}'
+        argv = self._script(
+            tmp_path, f"import sys, time\nprint({init!r}, flush=True)\ntime.sleep(30)\n"
+        )
+        seen = []
+
+        def on_event(event):
+            if event.kind == "session":
+                seen.append(bool(core_proc.EVERY_DETACHED))
+                core_proc.kill_detached()  # what the SIGTERM handler does
+
+        started = time.monotonic()
+        headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=20,
+            on_event=on_event,
+        )  # fmt: skip
+        assert seen == [True]
+        assert time.monotonic() - started < 10
+        assert not core_proc.EVERY_DETACHED
+
     def test_cancelled_before_start_never_launches(self, tmp_path):
         cancel = Cancel()
         cancel.set()

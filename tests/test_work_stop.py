@@ -264,3 +264,14 @@ def test_the_stop_socket_stops_only_running_steps():
         assert work_stops.stop_step("r9", "p/a") is True
         assert a.is_set()
     assert not work_stops.sock_path("r9").exists()
+
+
+def test_stop_is_a_registered_op(repo):
+    from hive_cli.services import registry
+
+    claims = work_local.LocalClaims(_root(repo) / "runs" / "1")
+    claims.acquire(work_local.owner_id("r1"), "p/a, p/b", ttl=600)
+    # The control socket passes JSON: the repo comes as a str. The run does
+    # not serve its stop socket here, so the step stop gets no answer.
+    with pytest.raises(HiveError, match="did not answer the stop of step p/b"):
+        registry.call("work.stop", ref="local:1", main_repo=str(repo), step="p/b")

@@ -7,6 +7,7 @@ commands agents and gate steps call (done, ask, findings).
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 from collections.abc import Iterator
@@ -77,14 +78,27 @@ def _options(
 @contextmanager
 def _stoppable(opts: Options) -> Iterator[Options]:
     """`hive work stop` sends SIGUSR1: stop the run's agents and end the run
-    after the current steps, instead of dying with the claim held."""
-    # Not SIGTERM: a shutdown or a plain kill must leave the run
-    # `in-progress` with a dead claim, so `hive work resume` picks it up.
-    previous = signal.signal(signal.SIGUSR1, lambda *_: opts.cancel.set())
+    after the current steps, instead of dying with the claim held.
+
+    SIGTERM and SIGHUP still end the runner at once, leaving the run
+    `in-progress` with a dead claim for `hive work resume`. Its agents and
+    shell steps lead their own sessions, so they are killed first: they
+    would edit on while a resumed run starts the same step."""
+    from ..core import proc
+
+    def die(signum: int, _frame: object) -> None:
+        proc.kill_detached()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    handlers = {signal.SIGUSR1: lambda *_: opts.cancel.set()}
+    handlers |= {signal.SIGTERM: die, signal.SIGHUP: die}
+    previous = {signum: signal.signal(signum, h) for signum, h in handlers.items()}
     try:
         yield opts
     finally:
-        signal.signal(signal.SIGUSR1, previous)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 def _report(report: RunReport) -> None:
@@ -276,7 +290,8 @@ def show(ticket: str) -> None:
         run_dir = work_ops.run_dir_for(ticket, _repo_root())
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(work_views.show(work_ops.artifacts(run_dir)))
+    found = work_ops.artifacts(run_dir)
+    sys.stdout.write(work_views.show(found, work_ops.answers(run_dir)))
 
 
 @work_app.command(name="status")

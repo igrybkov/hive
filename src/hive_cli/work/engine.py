@@ -314,6 +314,27 @@ def counts_as_error(meta: ArtifactMeta) -> bool:
     return meta.outcome == "error" and not meta.retry_at and meta.error_kind != STOPPED
 
 
+BACKOFF = (30.0, 120.0, 300.0)  # seconds before the 1st, 2nd, 3rd+ re-run
+
+
+def backoff(runs: Iterable[tuple[str, int]], metas: Iterable[ArtifactMeta]) -> float:
+    """Seconds to wait before re-running steps (path, round) whose last
+    attempt was a counted error. A usage limit waits for its reset time
+    instead, so it does not count here."""
+    metas = list(metas)
+    counted = 0
+    for path, round_ in runs:
+        tries = sorted(
+            (m for m in metas if (m.step, m.round) == (path, round_)),
+            key=lambda m: m.attempt,
+        )
+        if tries and counts_as_error(tries[-1]):
+            counted = max(counted, sum(1 for m in tries if counts_as_error(m)))
+    if not counted:
+        return 0.0
+    return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
+
+
 def _merge_parallel(states: Sequence[_State]) -> _State:
     stops = [s for s in states if s.status == "stop"]
     if stops:

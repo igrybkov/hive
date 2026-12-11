@@ -106,6 +106,9 @@ def run(
         proc = _start(argv, cwd, env, err)
         if isinstance(proc, StepResult):
             return proc
+        # Known to the process: a SIGTERM of the runner kills it on the way out.
+        core_proc.EVERY_DETACHED.add(proc.pid)
+        stack.callback(core_proc.EVERY_DETACHED.discard, proc.pid)
         trace.mark("work_step_started")
         result = StepResult(exit_code=0)
         timed_out = threading.Event()

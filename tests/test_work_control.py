@@ -136,6 +136,41 @@ class TestAsk:
         shown = work_views.show(_store(repo).all())
         assert "question: Which db?" in shown
 
+    def test_the_report_shows_the_question_asked_now(self):
+        # A restart left an old round-2 question behind; the run now waits
+        # on round 1's new one, and only that one may be shown.
+        from hive_cli.work.artifacts import ArtifactMeta
+        from hive_cli.work.ports import Ticket
+
+        def asked(round_, question, options):
+            return ArtifactMeta(
+                ticket="local:1",
+                workflow="t",
+                step="loop/impl",
+                kind="agent",
+                round=round_,
+                attempt=1,
+                outcome="needs_input",
+                question=question,
+                options=options,
+            )
+
+        old, new = asked(2, "Old?", ["x"]), asked(1, "New?", ["y", "z"])
+        report = work_run.RunReport(
+            Ticket("local:1", "1", "T", ""),
+            "t",
+            "b",
+            Path("/w"),
+            None,
+            "",
+            ("loop/impl",),
+            [old, new],
+            questions=(new,),
+        )
+        text = work_views.run_report(report, cwd=Path("/"))
+        assert "New?" in text and "options: y, z" in text
+        assert "Old?" not in text
+
 
 # ---------------------------------------------------------------------------
 # answer
@@ -168,9 +203,8 @@ class TestAnswer:
             (2, "pass"),
         ]
         assert _store(repo).answers() == {("implement", 1, 1): "use sqlite"}
-        assert "answer: use sqlite" in work_views.show(
-            _store(repo).all(), _store(repo).answers()
-        )
+        shown = CycloptsTestRunner().invoke(app, ["work", "show", "local:1"])
+        assert "answer: use sqlite" in shown.output, shown.output
 
     def test_nothing_to_answer(self, repo):
         _flow(repo, ASK_FLOW.replace("AGENT", "claude"))

@@ -98,7 +98,7 @@ hive_cli/
                          package would trip the module-import checker)
             work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store)
             work_control.py `hive work answer|approve|stop|resume|attach|new`: record the decision, then continue via work_run
-            work_stops.py   a run's stop socket: `hive work stop --step` ends one step of a batch
+            work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*
