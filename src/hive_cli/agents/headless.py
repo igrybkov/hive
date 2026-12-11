@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..core import trace
-from .runner import AgentEvent, AgentRunner, StepResult
+from .runner import AgentEvent, AgentRunner, StepResult, StopStep
 
 TIMEOUT_EXIT = 124
 
@@ -40,12 +40,18 @@ def _start(argv, cwd, env, err) -> subprocess.Popen | StepResult:
         )
 
 
-def _pump(proc, runner, result, on_event) -> None:
-    for line in proc.stdout:
-        for event in runner.parse_line(line):
-            result.absorb(event)
-            on_event(event)
+def _pump(proc, runner, result, on_event) -> StopStep | None:
+    try:
+        for line in proc.stdout:
+            for event in runner.parse_line(line):
+                result.absorb(event)
+                on_event(event)
+    except StopStep as stop:
+        proc.kill()
+        proc.wait()
+        return stop
     proc.wait()
+    return None
 
 
 def run(
@@ -62,7 +68,8 @@ def run(
 
     `on_event` sees every event as it arrives (the pane view, and the claim
     update when the session id shows up). A timeout kills the process and
-    reports exit code 124.
+    reports exit code 124. A callback that raises StopStep kills it too and
+    reports `error_kind="startup"`.
     """
     with contextlib.ExitStack() as stack:
         err = (
@@ -86,8 +93,12 @@ def run(
             timer.daemon = True
             timer.start()
             stack.callback(timer.cancel)
-        _pump(proc, runner, result, on_event)
+        stopped = _pump(proc, runner, result, on_event)
     result.exit_code = TIMEOUT_EXIT if timed_out.is_set() else proc.returncode
     if timed_out.is_set():
         result.error_kind = "timeout"
+    if stopped:
+        result.failed = True
+        result.error_kind = "startup"
+        result.final_text = str(stopped)
     return result

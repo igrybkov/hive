@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from ..git import worktree_paths
 from ..work import engine, lookup, render
 from ..work import validate as wf_validate
 from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.common import parse_duration
 from ..work.models import AgentStep, Workflow
 from ..work.ports import Ticket, TicketStatus
 from . import work_local, work_steps, worktrees
@@ -63,6 +65,8 @@ class Options:
     runners: Mapping[str, AgentRunner] | None = None  # tests pass fakes
     launch: work_steps.Launch | None = None
     sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.time
+    max_limit_wait: float | None = None  # None: work.usage_limit_max_wait
     progress: Callable[[str], None] = lambda line: None
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
 
@@ -104,6 +108,8 @@ def _load_workflow(ticket: Ticket, main_repo: Path, opts: Options):
         details = "\n".join(i.format() for i in loaded.issues)
         raise HiveError(f"workflow {source.file} is invalid:\n{details}")
     assert loaded.model is not None  # ok implies a model
+    for warning in loaded.warnings:
+        opts.progress(f"warning: {warning.path}: {warning.message}")
     return source, loaded.model
 
 
@@ -274,6 +280,94 @@ def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
     return out
 
 
+def _epoch(stamp: str) -> float:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def agent_pauses(found: list[Artifact], now: float) -> dict[str, float]:
+    """Agents waiting for a usage limit to reset: agent -> reset (epoch s).
+    The limit belongs to the account, so it pauses every step of that agent."""
+    out: dict[str, float] = {}
+    for a in found:
+        m = a.meta
+        if m.outcome == "error" and m.retry_at and m.agent:
+            at = _epoch(m.retry_at)
+            if at > now:
+                out[m.agent] = max(out.get(m.agent, 0.0), at)
+    return out
+
+
+def _agent_of(env, run) -> str | None:
+    if run.kind not in ("agent", "fix"):
+        return None
+    return work_steps.step_vars(env, run)["agent"]
+
+
+def _max_wait(opts: Options) -> float:
+    if opts.max_limit_wait is not None:
+        return opts.max_limit_wait
+    return parse_duration(get_settings().work.checked().usage_limit_max_wait)
+
+
+def _runnable(env, runs, found, opts: Options) -> tuple[list, float | None]:
+    """The runs whose agent is not paused, and how long to wait when none is."""
+    now = opts.clock()
+    pauses = agent_pauses(found, now)
+    ready = [r for r in runs if pauses.get(_agent_of(env, r) or "", 0.0) <= now]
+    if ready:
+        return ready, None
+    return [], min(pauses[_agent_of(env, r)] for r in runs) - now
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _wait_for_limit(wait: float, beat: Heartbeat, opts: Options) -> engine.Next | None:
+    """Sleep until a usage limit resets, keeping the claim alive; a reset
+    past the cap stops the run for a human instead."""
+    at = _iso(opts.clock() + wait)
+    if wait > _max_wait(opts):
+        return engine.Next(
+            finished="needs-human",
+            reason=f"usage limit resets at {at}, past the wait cap",
+        )
+    opts.progress(f"usage limit: waiting until {at}")
+    with beat:
+        opts.sleep(wait)
+    return None
+
+
+def _stop_for(nxt: engine.Next, model, opts: Options) -> engine.Next | None:
+    """The run ends or pauses here: finished, waiting, or an interactive step."""
+    if nxt.finished or not nxt.runs:
+        return nxt
+    paused = _interactive_pending(nxt.runs, model.defaults, opts.headless)
+    if paused:
+        return engine.Next(
+            waiting=tuple(paused),
+            reason="interactive steps need a pane; rerun with --headless",
+        )
+    return None
+
+
+def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
+    """Run steps at once, commit their changes once, store one artifact each."""
+    backoff = backoff_for(runs, found)
+    if backoff:
+        with beat:
+            opts.sleep(backoff)
+    beat.renew(step=runs[0].path)
+    for run in runs:
+        opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
+    with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
+        results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
+    work_steps.commit_batch(env.worktree, [a for a, _ in results])
+    for run, (artifact, log) in zip(runs, results):
+        _store(store, artifact, log, opts)
+        opts.progress(f"  {run.path}: {artifact.meta.outcome}")
+
+
 def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:
     while True:
         found = store.all()
@@ -284,23 +378,16 @@ def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:
             summaries=_summaries(found),
             error_retries=opts.error_retries,
         )
-        if nxt.finished or not nxt.runs:
-            return nxt
-        paused = _interactive_pending(nxt.runs, model.defaults, opts.headless)
-        if paused:
-            return engine.Next(
-                waiting=tuple(paused),
-                reason="interactive steps need a pane; rerun with --headless",
-            )
-        _wait_after_errors(nxt.runs, opts)
-        beat.renew(step=nxt.runs[0].path)
-        for run in nxt.runs:
-            opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
-        with beat, ThreadPoolExecutor(max_workers=len(nxt.runs)) as pool:
-            results = list(pool.map(lambda r: work_steps.execute(env, r), nxt.runs))
-        for run, (artifact, log) in zip(nxt.runs, results):
-            _store(store, artifact, log, opts)
-            opts.progress(f"  {run.path}: {artifact.meta.outcome}")
+        stop = _stop_for(nxt, model, opts)
+        if stop:
+            return stop
+        runs, wait = _runnable(env, nxt.runs, found, opts)
+        if runs:
+            _run_batch(env, store, beat, runs, found, opts)
+            continue
+        stop = _wait_for_limit(wait or 0.0, beat, opts)
+        if stop:
+            return stop
 
 
 def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
@@ -312,11 +399,28 @@ def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
         opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
 
 
-def _wait_after_errors(runs, opts: Options) -> None:
-    """Back off before re-running a step whose last attempt was an error."""
-    retries = [r.attempt - 1 for r in runs if r.attempt > 1]
-    if retries:
-        opts.sleep(BACKOFF[min(max(retries) - 1, len(BACKOFF) - 1)])
+def backoff_for(runs, found: list[Artifact]) -> float:
+    """Back off before re-running a step whose last attempt was an error.
+    Usage limits with a reset time wait for the reset instead (_runnable),
+    so they do not count here."""
+    counted = 0
+    for run in runs:
+        tries = sorted(
+            (
+                a.meta
+                for a in found
+                if (a.meta.step, a.meta.round) == (run.path, run.round)
+            ),
+            key=lambda m: m.attempt,
+        )
+        if tries and tries[-1].outcome == "error" and not tries[-1].retry_at:
+            counted = max(
+                counted,
+                sum(1 for m in tries if m.outcome == "error" and not m.retry_at),
+            )
+    if not counted:
+        return 0.0
+    return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
 
 
 def summary(report: RunReport) -> dict[str, Any]:

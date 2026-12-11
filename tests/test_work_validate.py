@@ -93,3 +93,18 @@ def test_preamble_md_is_checked(tmp_path):
     (issue,) = loaded.issues
     assert issue.file.name == "preamble.md"
     assert issue.hint == 'did you mean "step"?'
+
+
+WARNINGS = Path(__file__).parent / "fixtures" / "work" / "warnings"
+
+
+def test_parallel_agent_steps_warn_but_validate():
+    loaded = load_workflow(
+        source_from_path(WARNINGS / "parallel_editors.yml"), repo_root=None
+    )
+    assert loaded.ok  # a warning never fails validation
+    text = "\n".join(w.format(w.file.name, warning=True) for w in loaded.warnings)
+    golden = WARNINGS / "parallel_editors.txt"
+    if os.environ.get("HIVE_UPDATE_GOLDEN"):
+        golden.write_text(text + "\n")
+    assert text + "\n" == golden.read_text()

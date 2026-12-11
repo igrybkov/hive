@@ -87,6 +87,13 @@ class WorkConfig(HiveBaseSettings):
     forge_identity: Annotated[
         ForgeIdentityConfig, Field(default_factory=ForgeIdentityConfig)
     ]
+    usage_limit_max_wait: (
+        int | Annotated[str, Field(pattern=r"^(\d+h)?(\d+m)?(\d+s)?$", min_length=2)]
+    ) = Field(
+        default="6h",
+        description="Longest wait for an agent's usage limit to reset "
+        "(seconds, or 30m, 6h). A later reset sends the ticket to a human.",
+    )
     # Set when the YAML `work:` section was invalid and defaults stand in.
     _problems: list[str] = PrivateAttr(default_factory=list)
 

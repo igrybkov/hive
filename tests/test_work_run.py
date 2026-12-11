@@ -17,8 +17,8 @@ from conftest import CycloptsTestRunner
 from hive_cli.agents.runner import AgentEvent, StepResult
 from hive_cli.agents.runners import RUNNERS
 from hive_cli.app import app
-from hive_cli.services import work_local, work_run
-from hive_cli.services.work_steps import startup_checks
+from hive_cli.services import work_local, work_run, work_steps
+from hive_cli.services.work_steps import NUDGE, startup_checks
 
 WORKFLOW = """
 description: test flow
@@ -36,11 +36,18 @@ steps:
 
 
 class FakeAgent:
-    """Scripted agent: decides verdicts per step, records what it was given."""
+    """Scripted agent: decides verdicts per step, records what it was given.
 
-    def __init__(self, verdicts=None, skip_done=()):
+    skip_done: never runs `hive work done`. done_on_nudge: runs it only when
+    resumed with the nudge. results: per step, a StepResult override (exit
+    code, no result event, a usage limit...) and no note.
+    """
+
+    def __init__(self, verdicts=None, skip_done=(), done_on_nudge=(), results=None):
         self.verdicts = verdicts or {}
         self.skip_done = set(skip_done)
+        self.done_on_nudge = set(done_on_nudge)
+        self.results = results or {}
         self.calls: list[dict] = []
 
     def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
@@ -51,7 +58,15 @@ class FakeAgent:
         if step == "implement":
             (Path(cwd) / "feature.py").write_text("print('hi')\n")
         on_event(AgentEvent("session", session_id=f"sess-{step}"))
-        if step not in self.skip_done:
+        scripted = self.results.get(step)
+        if callable(scripted):
+            scripted = scripted(len([c for c in self.calls if c["step"] == step]))
+        if scripted is not None:
+            return scripted
+        nudged = NUDGE in argv
+        if step in self.done_on_nudge and not nudged:
+            pass
+        elif step not in self.skip_done:
             note = {
                 "verdict": self.verdicts.get(step, "pass"),
                 "summary": f"did {step}",
@@ -59,7 +74,9 @@ class FakeAgent:
             out = Path(env["HIVE_WORK_OUTBOX"])
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(note))
-        return StepResult(exit_code=0, session_id=f"sess-{step}", cost_usd=0.5)
+        return StepResult(
+            exit_code=0, session_id=f"sess-{step}", cost_usd=0.5, got_result=True
+        )
 
 
 @pytest.fixture
@@ -77,10 +94,8 @@ def repo(temp_git_repo, isolated_worktrees):
 
 def _run(repo, agent, **kw):
     kw.setdefault("headless", True)
-    kw.setdefault("headless", True)
-    opts = work_run.Options(
-        workflow="t", runners=RUNNERS, launch=agent, sleep=lambda s: None, **kw
-    )
+    kw.setdefault("sleep", lambda s: None)
+    opts = work_run.Options(workflow="t", runners=RUNNERS, launch=agent, **kw)
     return work_run.run("local:1", repo, opts)
 
 
@@ -132,11 +147,57 @@ def test_agent_env_is_allowlisted(repo, monkeypatch):
     assert {"HIVE_WORK_STEP", "HIVE_WORK_OUTBOX", "HIVE_WORK_DIR", "PATH"} <= set(env)
 
 
-def test_step_without_done_fails_the_run(repo):
-    report = _run(repo, FakeAgent(skip_done={"implement"}))
+def test_step_without_done_is_nudged_once_then_fails(repo):
+    agent = FakeAgent(skip_done={"implement"})
+    report = _run(repo, agent)
     assert report.finished == "failed"
     (impl,) = report.artifacts
     assert impl.outcome == "fail"
+    assert impl.cost_usd == pytest.approx(1.0)  # both launches count
+    first, nudge = agent.calls
+    assert nudge["argv"][:3] == ["claude", "--resume", "sess-implement"]
+    assert nudge["argv"][nudge["argv"].index("-p") + 1] == NUDGE
+    assert nudge["env"]["HIVE_WORK_OUTBOX"] == first["env"]["HIVE_WORK_OUTBOX"]
+
+
+def test_nudge_that_works_passes_the_step(repo):
+    agent = FakeAgent(done_on_nudge={"implement"})
+    report = _run(repo, agent)
+    assert report.finished == "done"
+    impl = [m for m in report.artifacts if m.step == "implement"]
+    assert [(m.attempt, m.outcome) for m in impl] == [(1, "pass")]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        StepResult(exit_code=1, got_result=True),
+        StepResult(exit_code=0),  # no final result event
+    ],
+)
+def test_crash_or_missing_result_is_an_error_with_retries(repo, result):
+    agent = FakeAgent(results={"implement": result})
+    report = _run(repo, agent)
+    assert report.finished == "needs-human"
+    impl = [m for m in report.artifacts if m.step == "implement"]
+    assert [m.outcome for m in impl] == ["error"] * 4
+    assert len(agent.calls) == 4  # never nudged
+
+
+def test_codex_bad_flag_goes_to_a_human_at_once(repo):
+    def review(n):
+        return StepResult(exit_code=2, final_text="error: unexpected argument")
+
+    agent = FakeAgent(results={"verify/review": review})
+    # Make round 1's test pass, so review runs in round 1.
+    (repo / "fixed.txt").write_text("ok\n")
+    subprocess.run(["git", "add", "fixed.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "fixed"], cwd=repo, check=True)
+    report = _run(repo, agent)
+    assert report.finished == "needs-human"
+    assert report.reason == "verify/review: bad_flag error, not retried"
+    reviews = [m for m in report.artifacts if m.step == "verify/review"]
+    assert [(m.outcome, m.error_kind) for m in reviews] == [("error", "bad_flag")]
 
 
 def test_rerun_continues_from_artifacts(repo):
@@ -284,3 +345,168 @@ def test_errors_never_hard_wrap(monkeypatch, capsys):
     long = "/a/very/long/path/to/f.yml:2:13: [0].severity"
     console.error(long)
     assert long in capsys.readouterr().err
+
+
+PARALLEL = """
+steps:
+  - name: reviews
+    parallel:
+      - {name: a, agent: claude, prompt: x}
+      - {name: b, agent: claude, prompt: y}
+      - {name: c, agent: codex, prompt: z}
+"""
+
+
+def _flow(repo, text):
+    (repo / ".hive" / "workflows" / "t.yml").write_text(text)
+
+
+class EditingAgent(FakeAgent):
+    def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+        name = env["HIVE_WORK_STEP"].replace("/", "_")
+        (Path(cwd) / f"{name}.txt").write_text("x\n")
+        return super().__call__(
+            runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event
+        )
+
+
+def test_parallel_block_commits_once_naming_its_steps(repo):
+    _flow(repo, PARALLEL)
+    agent = EditingAgent()
+    lines: list[str] = []
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "done"
+    assert _log(report.worktree)[0] == "reviews: a, b, c"
+    assert any(line.startswith("warning: steps[0]: 3 agent steps") for line in lines)
+    # Each step gets its own last-message file (codex -o).
+    outputs = {
+        c["argv"][c["argv"].index("-o") + 1] for c in agent.calls if "-o" in c["argv"]
+    }
+    assert outputs == {str(report.worktree / ".work/last-message/reviews__c.1-1.txt")}
+
+
+def _limit(retry_at=None):
+    return StepResult(
+        exit_code=1, failed=True, error_kind="usage_limit", retry_at=retry_at
+    )
+
+
+class Clock:
+    def __init__(self, now=1_000_000.0):
+        self.now = now
+        self.slept: list[float] = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_usage_limit_waits_for_reset_and_pauses_the_same_agent(repo):
+    _flow(repo, PARALLEL)
+    clock = Clock()
+    reset = clock.now + 3600
+    agent = FakeAgent(
+        results={"reviews/a": lambda n: _limit(reset) if n == 1 else None}
+    )
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "done"
+    a = [(m.attempt, m.outcome) for m in report.artifacts if m.step == "reviews/a"]
+    assert a == [(1, "error"), (2, "pass")]
+    assert clock.slept == [3600]  # the wait, and no error backoff on top
+    # b (claude) passed in the first batch; the wait held only a's retry.
+    b = [m.attempt for m in report.artifacts if m.step == "reviews/b"]
+    assert b == [1]
+
+
+def test_usage_limit_pause_survives_a_restart(repo):
+    _flow(
+        repo,
+        "steps:\n  - {name: a, prompt: x}\n  - {name: b, agent: codex, prompt: y}\n",
+    )
+    store = work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
+    clock = Clock()
+    # An earlier run left a usage-limit error for codex on another ticket step.
+    from hive_cli.work.artifacts import Artifact, ArtifactMeta
+
+    store.put(Artifact(meta=ArtifactMeta(
+        ticket="local:1", workflow="t", step="a", kind="agent", round=1,
+        attempt=1, outcome="pass", agent="claude",
+    )))  # fmt: skip
+    store.put(Artifact(meta=ArtifactMeta(
+        ticket="local:1", workflow="t", step="b", kind="agent", round=1,
+        attempt=1, outcome="error", agent="codex", error_kind="usage_limit",
+        retry_at="1970-01-12T14:00:00Z",
+    )))  # fmt: skip
+    agent = FakeAgent()
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "done"
+    assert clock.slept and clock.slept[0] > 0
+    assert [c["step"] for c in agent.calls] == ["b"]
+
+
+def test_usage_limit_past_the_cap_goes_to_a_human(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    clock = Clock()
+    agent = FakeAgent(results={"a": _limit(clock.now + 7 * 3600)})
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "needs-human"
+    assert "past the wait cap" in report.reason
+    assert clock.slept == []
+
+
+def test_usage_limit_without_reset_time_backs_off_then_needs_human(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    clock = Clock()
+    report = _run(
+        repo, FakeAgent(results={"a": _limit()}), clock=clock, sleep=clock.sleep
+    )
+    assert report.finished == "needs-human"
+    assert clock.slept == list(work_run.BACKOFF)
+
+
+def test_missing_skill_is_a_startup_error_for_a_human(repo, monkeypatch):
+    # Validation already rejects an unknown skill; this is the pre-launch
+    # check, for a skill that went away after the run started.
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    monkeypatch.setattr(work_steps, "missing_skill", lambda env, p, a: "gone")
+    agent = FakeAgent()
+    report = _run(repo, agent)
+    assert report.finished == "needs-human"
+    assert agent.calls == []
+    (a,) = report.artifacts
+    assert (a.outcome, a.error_kind) == ("error", "startup")
+
+
+def test_usage_limit_pauses_that_agent_only(repo):
+    _flow(repo, PARALLEL)
+    clock = Clock()
+    reset = clock.now + 3600
+    crash = StepResult(exit_code=1, got_result=True)
+    agent = FakeAgent(
+        results={
+            "reviews/a": lambda n: _limit(reset) if n == 1 else None,
+            "reviews/b": lambda n: crash if n == 1 else None,
+            "reviews/c": lambda n: crash if n == 1 else None,
+        }
+    )
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "done"
+    order = [c["step"] for c in agent.calls[3:]]
+    # codex (c) retries at once; claude's a and b wait for the reset.
+    assert order[0] == "reviews/c"
+    assert sorted(order[1:]) == ["reviews/a", "reviews/b"]
+    assert clock.slept[0] == 30.0 and sum(clock.slept) >= 3600
+
+
+def test_init_check_stops_without_the_required_skill():
+    from hive_cli.agents.runner import StopStep
+
+    check = work_steps.init_check("plan-ticket")
+    check(AgentEvent("session", session_id="s"))  # no skill list: no check
+    check(AgentEvent("session", skills=("wf:plan-ticket",)))  # plugin form
+    with pytest.raises(StopStep, match="/plan-ticket"):
+        check(AgentEvent("session", skills=("other",)))
+    work_steps.init_check(None)(AgentEvent("session", skills=()))

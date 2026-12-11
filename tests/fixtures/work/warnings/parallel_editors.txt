@@ -1,0 +1,3 @@
+parallel_editors.yml:2:11: warning: steps[0]
+  2 agent steps run at once in one worktree: frontend, backend
+  they may edit the same files; keep all but one to reviewing

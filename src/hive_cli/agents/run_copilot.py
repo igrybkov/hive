@@ -8,6 +8,9 @@ bundled build without --trust-folder.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from .runner import AgentEvent, StepRequest
@@ -16,10 +19,47 @@ ALLOW = ("shell(hive work:*)",)
 DENY = ("shell(git push:*)",)
 
 
+TOKEN_VAR = "COPILOT_GITHUB_TOKEN"
+# A fine-grained PAT. Only one with the single "Copilot Requests" permission
+# belongs here; classic tokens (ghp_) carry the user's whole account.
+FINE_GRAINED_PREFIX = "github_pat_"
+
+
+def keychain_login(env: Mapping[str, str]) -> bool:
+    """Copilot is logged in through the keychain: its config lists a user.
+    The config is JSON with comments; anything unreadable counts as no."""
+    home = env.get("COPILOT_HOME") or str(Path(env.get("HOME", "~")) / ".copilot")
+    try:
+        text = (Path(home).expanduser() / "config.json").read_text(encoding="utf-8")
+        data = json.loads(re.sub(r"^\s*//.*$", "", text, flags=re.M))
+    except OSError, ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("loggedInUsers"))
+
+
+def token_problem(env: Mapping[str, str]) -> str | None:
+    """Why COPILOT_GITHUB_TOKEN cannot be passed, when it is set and needed."""
+    token = env.get(TOKEN_VAR)
+    if not token or keychain_login(env) or token.startswith(FINE_GRAINED_PREFIX):
+        return None
+    return (
+        f"{TOKEN_VAR} is not a fine-grained token; hive passes only a "
+        'fine-grained PAT with the single "Copilot Requests" permission'
+    )
+
+
 class CopilotRunner:
     name = "copilot"
     presets_session_id = True
-    env_allow = ("COPILOT_HOME", "COPILOT_GITHUB_TOKEN")
+    # GH_TOKEN and GITHUB_TOKEN are never passed (runner.ENV_DENY).
+    env_allow = ("COPILOT_HOME", TOKEN_VAR)
+    fatal_exit_codes: frozenset[int] = frozenset()
+
+    def filter_env(self, env: dict[str, str]) -> dict[str, str]:
+        """Pass the token only when Copilot needs it and it is fine-grained."""
+        if TOKEN_VAR in env and (keychain_login(env) or token_problem(env)):
+            return {k: v for k, v in env.items() if k != TOKEN_VAR}
+        return env
 
     def _common(self, req: StepRequest) -> list[str]:
         argv: list[str] = []

@@ -9,6 +9,8 @@ ships several releases a week. A sandbox-rejected command is a failed
 from __future__ import annotations
 
 import json
+import re
+from datetime import UTC, datetime
 
 from .runner import AgentEvent, StepRequest
 
@@ -34,6 +36,10 @@ class CodexRunner:
     name = "codex"
     presets_session_id = False
     env_allow = ("CODEX_HOME",)
+    fatal_exit_codes = frozenset({2})  # a bad flag or config key
+
+    def filter_env(self, env: dict[str, str]) -> dict[str, str]:
+        return env
 
     def _exec_flags(self, req: StepRequest) -> list[str]:
         argv = ["--json", "--ignore-user-config", "--strict-config"]
@@ -84,15 +90,72 @@ class CodexRunner:
             return [AgentEvent("result", tokens=tokens)]
         if kind == "turn.failed":
             message = str((event.get("error") or {}).get("message", "turn failed"))
-            limit = "usage_limit" if "usage_limit" in message else "cli"
-            return [AgentEvent("error", message, failed=True, error_kind=limit)]
+            return [_failure(event, message)]
         if kind == "error":
             message = str(event.get("message", ""))
-            if "usage_limit_reached" in message:
-                return [
-                    AgentEvent("error", message, failed=True, error_kind="usage_limit")
-                ]
+            if "usage_limit" in message:
+                return [_failure(event, message)]
         return []
+
+
+def _failure(event: dict, message: str) -> AgentEvent:
+    if "usage_limit" not in message and "usage limit" not in message.lower():
+        return AgentEvent("error", message, failed=True, error_kind="cli")
+    return AgentEvent(
+        "error",
+        message,
+        failed=True,
+        error_kind="usage_limit",
+        retry_at=reset_time(event, message),
+    )
+
+
+_ISO = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})"
+)
+_IN = re.compile(
+    r"try again in\s+((?:\d+\s*(?:days?|hours?|minutes?|seconds?)[\s,]*(?:and\s+)?)+)",
+    re.I,
+)
+_UNIT = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def reset_time(event: dict, message: str, now: float | None = None) -> float | None:
+    """When a usage limit resets, as epoch seconds; None when not stated.
+
+    Not verified against a real limit hit (plan, "Verified facts"), so it
+    reads every shape it can find: `resets_at` (epoch), `resets_in_seconds`,
+    an ISO time in the message, or "try again in 2 hours 5 minutes".
+    """
+    now = datetime.now(UTC).timestamp() if now is None else now
+    found = _find_key(event, ("resets_at", "resets_in_seconds"))
+    if found:
+        key, value = found
+        return float(value) if key == "resets_at" else now + float(value)
+    iso = _ISO.search(message)
+    if iso:
+        try:
+            return datetime.fromisoformat(
+                iso.group(0).replace("Z", "+00:00")
+            ).timestamp()
+        except ValueError:
+            pass
+    rel = _IN.search(message)
+    if rel:
+        parts = re.findall(r"(\d+)\s*([dhms])", rel.group(1).lower())
+        return now + sum(int(n) * _UNIT[u] for n, u in parts)
+    return None
+
+
+def _find_key(data, keys) -> tuple[str, float] | None:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key in keys and isinstance(value, (int, float)):
+                return key, value
+            found = _find_key(value, keys)
+            if found:
+                return found
+    return None
 
 
 def _item(item: dict, *, done: bool) -> list[AgentEvent]:

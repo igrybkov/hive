@@ -11,15 +11,22 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import threading
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ..agents import headless, run_codex
-from ..agents.runner import AgentEvent, AgentRunner, StepRequest, StepResult, clean_env
+from ..agents import headless, run_codex, run_copilot
+from ..agents.runner import (
+    AgentEvent,
+    AgentRunner,
+    StepRequest,
+    StepResult,
+    StopStep,
+    clean_env,
+)
 from ..core import proc
 from ..core.errors import HiveError
 from ..work import skills, templates
@@ -33,7 +40,6 @@ from . import handoffs
 OUTBOX = ".work/outbox"
 DEFAULT_TIMEOUT = 30 * 60
 TAIL_LINES = 200
-ERROR_KINDS = frozenset({"usage_limit", "rate_limit", "timeout"})
 
 Launch = Callable[..., StepResult]
 
@@ -58,8 +64,6 @@ class StepEnv:
     step_agents: dict[str, str] = field(default_factory=dict)  # path -> agent
     artifacts_ctx: dict[str, Any] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)  # step path -> id
-    # Parallel agent steps share one worktree: one commit at a time.
-    commit_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -136,7 +140,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
     return f"{preamble}\n{prompt}"
 
 
-def _step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
+def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     step = run.step
     agent = getattr(step, "agent", None) or env.defaults.agent or "claude"
     model = getattr(step, "model", None) or env.defaults.model or ""
@@ -243,81 +247,205 @@ def read_outbox(path: Path) -> dict | None:
         return None
 
 
-def _agent_outcome(note: dict | None, result: StepResult) -> tuple[Outcome, str]:
+NUDGE = "You stopped without calling `hive work done`. Call it now."
+
+
+@dataclass(frozen=True)
+class AgentOutcome:
+    outcome: Outcome
+    summary: str
+    error_kind: str | None = None
+
+
+def agent_outcome(
+    note: dict | None, result: StepResult, runner: AgentRunner
+) -> AgentOutcome:
+    """The outcome rule. In order: a `hive work done` note wins; then errors
+    that fail the same way every time (no retries); then any other error
+    (non-zero exit, no final result event, a failure in the stream); a clean
+    exit without a note is `fail` (the caller nudges the agent once first)."""
     if note:
         verdict = note.get("verdict")
         if verdict == "ask":
-            return "needs_input", note.get("question", "")
-        return ("pass" if verdict == "pass" else "fail"), note.get("summary", "")
-    if result.error_kind in ERROR_KINDS or result.exit_code in (124, 127):
-        why = result.error_kind or f"exit {result.exit_code}"
-        return "error", f"Agent stopped ({why}).\n\n{result.final_text}".rstrip()
-    return "fail", (
-        "The agent exited without running `hive work done`.\n\n"
-        f"Last message:\n{result.final_text}"
-    ).rstrip()
-
-
-def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
-    """An agent step or a fixer: launch, wait, ingest the outbox, commit."""
-    vars_ = _step_vars(env, run)
-    agent = vars_["agent"]
-    runner = env.runners[agent]
-    ctx = _context(env, run, vars_)
-    missing = missing_skill(env, _render(env, _prompt_text(env, run.step), ctx), agent)
-    if missing:
-        body = (
-            f"## Summary\n\nSkill `/{missing}` is not visible to {agent}. "
-            "The step did not start.\n"
+            return AgentOutcome("needs_input", note.get("question", ""))
+        return AgentOutcome(
+            "pass" if verdict == "pass" else "fail", note.get("summary", "")
         )
-        return Artifact(meta=_meta(env, run, "fail", agent=agent), body=body), None
-    prompt = build_prompt(env, run, agent, ctx)
+    last = f"\n\nLast message:\n{result.final_text}" if result.final_text else ""
+    if result.error_kind == "startup":
+        return AgentOutcome(
+            "error", f"Startup check failed: {result.final_text}", "startup"
+        )
+    if result.exit_code in runner.fatal_exit_codes:
+        why = f"{runner.name} rejected its arguments (exit {result.exit_code})."
+        return AgentOutcome("error", why + last, "bad_flag")
+    if result.exit_code != 0 or result.failed or not result.got_result:
+        why = result.error_kind or (
+            f"exit {result.exit_code}" if result.exit_code else "no result event"
+        )
+        return AgentOutcome("error", f"Agent stopped ({why}).{last}", result.error_kind)
+    return AgentOutcome(
+        "fail", f"The agent exited without running `hive work done`.{last}"
+    )
+
+
+def _needs_nudge(note: dict | None, result: StepResult, session_id: str | None) -> bool:
+    clean = result.exit_code == 0 and result.got_result and not result.failed
+    return note is None and clean and bool(session_id)
+
+
+def _required_skill(prompt: str) -> str | None:
+    return skills.slash_name(prompt)
+
+
+def init_check(required_skill: str | None) -> Callable[[AgentEvent], None]:
+    """Stop the step as soon as the agent reports its setup (Claude's
+    `system/init`) without a skill the prompt needs."""
+
+    def check(event: AgentEvent) -> None:
+        if event.kind != "session" or event.skills is None or not required_skill:
+            return
+        names = set(event.skills)
+        if required_skill in names or any(
+            n.endswith(f":{required_skill}") for n in names
+        ):
+            return
+        raise StopStep(f"skill /{required_skill} is not loaded in the agent session")
+
+    return check
+
+
+def _skill_missing_artifact(
+    env: StepEnv, run: RunStep, agent: str, name: str
+) -> Artifact:
+    body = (
+        f"## Summary\n\nSkill `/{name}` is not visible to {agent}. "
+        "The step did not start.\n"
+    )
+    meta = _meta(env, run, "error", agent=agent, error_kind="startup")
+    return Artifact(meta=meta, body=body)
+
+
+def last_message_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
+    """Codex's -o file: one per step, so parallel steps never share it."""
+    name = step.replace("/", "__")
+    return worktree / ".work" / "last-message" / f"{name}.{round_}-{attempt}.txt"
+
+
+def _request(
+    env: StepEnv, run: RunStep, runner: AgentRunner, prompt: str, ctx: dict, model: str
+) -> StepRequest:
     outbox = outbox_path(env.worktree, run.path, run.round, run.attempt)
     outbox.unlink(missing_ok=True)
+    last = last_message_path(env.worktree, run.path, run.round, run.attempt)
+    last.parent.mkdir(parents=True, exist_ok=True)
     step_env = {
         k: _render(env, v, ctx) for k, v in getattr(run.step, "env", {}).items()
     }
-    _prepare_worktree(env, agent)
-    session = str(uuid.uuid4()) if runner.presets_session_id else None
-    req = StepRequest(
+    allowed = clean_env(
+        os.environ, runner.env_allow, {**_work_env(env, run, outbox), **step_env}
+    )
+    return StepRequest(
         worktree=env.worktree,
         prompt=prompt,
-        model=vars_["model"] or None,
-        session_id=session,
-        env=clean_env(
-            os.environ, runner.env_allow, {**_work_env(env, run, outbox), **step_env}
-        ),
-        output_file=env.worktree / ".work" / "last-message.txt",
-        plugin_dirs=plugin_dirs(env, agent),
+        model=model or None,
+        session_id=str(uuid.uuid4()) if runner.presets_session_id else None,
+        env=runner.filter_env(allowed),
+        output_file=last,
+        plugin_dirs=plugin_dirs(env, runner.name),
     )
+
+
+def _launch(
+    env: StepEnv,
+    run: RunStep,
+    runner: AgentRunner,
+    req: StepRequest,
+    argv: list[str],
+    check,
+) -> StepResult:
+    def on_event(event: AgentEvent) -> None:
+        env.on_event(run.path, event)
+        check(event)
+
+    return env.launch(
+        runner,
+        argv,
+        cwd=env.worktree,
+        env=req.env,
+        timeout=_timeout(env, run.step),
+        on_event=on_event,
+    )
+
+
+def _merge(first: StepResult, second: StepResult) -> StepResult:
+    """The nudge's result, with the first run's spend added in."""
+    second.session_id = second.session_id or first.session_id
+    second.cost_usd = (
+        None
+        if first.cost_usd is None and second.cost_usd is None
+        else (first.cost_usd or 0.0) + (second.cost_usd or 0.0)
+    )
+    if first.premium_requests is not None or second.premium_requests is not None:
+        second.premium_requests = (first.premium_requests or 0.0) + (
+            second.premium_requests or 0.0
+        )
+    for key, value in first.tokens.items():
+        second.tokens[key] = second.tokens.get(key, 0) + value
+    return second
+
+
+def _iso(epoch: float | None) -> str | None:
+    if epoch is None:
+        return None
+    stamp = datetime.fromtimestamp(epoch, UTC).replace(microsecond=0)
+    return stamp.isoformat().replace("+00:00", "Z")
+
+
+def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
+    """An agent step or a fixer: launch, wait, ingest the outbox. The runner
+    commits afterwards (work_run), once per batch of parallel steps."""
+    vars_ = step_vars(env, run)
+    agent = vars_["agent"]
+    runner = env.runners[agent]
+    ctx = _context(env, run, vars_)
+    rendered = _render(env, _prompt_text(env, run.step), ctx)
+    missing = missing_skill(env, rendered, agent)
+    if missing:
+        return _skill_missing_artifact(env, run, agent, missing), None
+    prompt = build_prompt(env, run, agent, ctx)
+    req = _request(env, run, runner, prompt, ctx, vars_["model"])
+    _prepare_worktree(env, agent)
+    check = init_check(_required_skill(rendered))
     resume_id = env.sessions.get(run.resume) if run.resume else None
     argv = (
         runner.resume_argv(req, resume_id, prompt, headless=True)
         if resume_id
         else runner.headless_argv(req)
     )
-    result = env.launch(
-        runner,
-        argv,
-        cwd=env.worktree,
-        env=req.env,
-        timeout=_timeout(env, run.step),
-        on_event=lambda event: env.on_event(run.path, event),
-    )
-    session_id = result.session_id or resume_id or session
+    result = _launch(env, run, runner, req, argv, check)
+    session_id = result.session_id or resume_id or req.session_id
+    outbox = Path(req.env["HIVE_WORK_OUTBOX"])
+    note = read_outbox(outbox)
+    if _needs_nudge(note, result, session_id):
+        assert session_id  # _needs_nudge checked it
+        again = runner.resume_argv(req, session_id, NUDGE, headless=True)
+        result = _merge(result, _launch(env, run, runner, req, again, lambda e: None))
+        note = read_outbox(outbox)
     if session_id:
         env.sessions[run.path] = session_id
-    note = read_outbox(outbox)
-    outcome, summary = _agent_outcome(note, result)
+    got = agent_outcome(note, result, runner)
     findings = [Finding.model_validate(f) for f in (note or {}).get("findings", [])]
     meta = _meta(
         env,
         run,
-        outcome,
+        got.outcome,
         agent=agent,
         model=vars_["model"] or None,
         session_id=session_id,
         exit_code=result.exit_code,
+        error_kind=got.error_kind if got.outcome == "error" else None,
+        retry_at=_iso(result.retry_at) if got.outcome == "error" else None,
         cost_usd=result.cost_usd,
         premium_requests=result.premium_requests,
         tokens=result.tokens,
@@ -325,25 +453,20 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         question=(note or {}).get("question"),
         options=(note or {}).get("options", []),
     )
-    body = f"## Summary\n\n{summary.strip()}\n" if summary else ""
-    with env.commit_lock:
-        failed = commit_changes(
-            env.worktree, f"{run.path}: {_first_line(summary) or outcome}"
-        )
-    if failed:
-        # Never retry unsigned: an error retries the step with backoff, and
-        # the changes stay in the worktree for the next commit.
-        meta.outcome = "error"
-        body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
+    body = f"## Summary\n\n{got.summary.strip()}\n" if got.summary else ""
     return Artifact(meta=meta, body=body), None
 
 
-def _first_line(text: str) -> str:
+def first_line(text: str) -> str:
     for line in text.splitlines():
         line = line.strip(" #")
         if line:
             return line[:72]
     return ""
+
+
+def summary_of(artifact: Artifact) -> str:
+    return artifact.body.split("## Summary", 1)[-1].split("\n## ", 1)[0].strip()
 
 
 def commit_changes(worktree: Path, message: str) -> str | None:
@@ -362,9 +485,38 @@ def commit_changes(worktree: Path, message: str) -> str | None:
     return None
 
 
+def commit_message(done: list[Artifact]) -> str:
+    """One step: `<path>: <summary line>`. A parallel batch: the block path
+    and every step name, so one commit records the whole block."""
+    if len(done) == 1:
+        a = done[0]
+        return f"{a.meta.step}: {first_line(summary_of(a)) or a.meta.outcome}"
+    paths = [a.meta.step for a in done]
+    parents = {p.rpartition("/")[0] for p in paths}
+    block = parents.pop() if len(parents) == 1 else ""
+    names = ", ".join(p.removeprefix(f"{block}/") if block else p for p in paths)
+    return f"{block}: {names}" if block else names
+
+
+def commit_batch(worktree: Path, done: list[Artifact]) -> None:
+    """Commit what a batch of agent steps changed. Never retried unsigned:
+    on failure every agent step of the batch becomes an error (and retries
+    with backoff); the changes stay in the worktree for the next commit."""
+    agents = [a for a in done if a.meta.kind in ("agent", "fix")]
+    if not agents:
+        return
+    failed = commit_changes(worktree, commit_message(agents))
+    if not failed:
+        return
+    for artifact in agents:
+        artifact.meta.outcome = "error"
+        artifact.meta.error_kind = "commit"
+        artifact.body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
+
+
 def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     step = run.step
-    ctx = _context(env, run, _step_vars(env, run))
+    ctx = _context(env, run, step_vars(env, run))
     line = _render(env, step.shell, ctx, shell=True)
     flags = ["-o", "pipefail"] if step.pipefail else []
     extra = {k: _render(env, v, ctx) for k, v in step.env.items()}
@@ -421,6 +573,14 @@ def startup_checks(
             "ANTHROPIC_API_KEY is set. hive does not pass it to Claude, so the "
             "run uses your subscription."
         )
+    if "copilot" in agents:
+        problem = run_copilot.token_problem(parent_env)
+        if problem:
+            raise HiveError(
+                problem,
+                hint="unset it to use `copilot login`, or make a fine-grained "
+                'PAT with only the "Copilot Requests" permission',
+            )
     if "codex" in agents:
         warnings += _codex_version()
     return warnings

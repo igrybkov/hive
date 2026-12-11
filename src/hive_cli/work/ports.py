@@ -63,4 +63,7 @@ class Claim:
     step: str
     expires: float  # epoch seconds
     session_id: str | None = None
+    # When the owner's process started (opaque text, compared for equality):
+    # a live pid with another start time is a reused pid, so a stale claim.
+    started: str | None = None
     extra: dict[str, str] = field(default_factory=dict)

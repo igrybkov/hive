@@ -16,6 +16,10 @@ class ClaudeRunner:
     # ANTHROPIC_API_KEY stays out: it bypasses the subscription (opt in per
     # workflow, later). CLAUDE_CONFIG_DIR carries hive's profile isolation.
     env_allow = ("CLAUDE_CONFIG_DIR",)
+    fatal_exit_codes: frozenset[int] = frozenset()
+
+    def filter_env(self, env: dict[str, str]) -> dict[str, str]:
+        return env
 
     def _common(self, req: StepRequest) -> list[str]:
         argv: list[str] = []
@@ -59,7 +63,7 @@ class ClaudeRunner:
             return []
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
-            return [AgentEvent("session", "session started", event.get("session_id"))]
+            return [_init(event)]
         if kind == "assistant":
             return _assistant(event)
         if kind == "result":
@@ -77,6 +81,29 @@ class ClaudeRunner:
                 )
             ]
         return []
+
+
+def _init(event: dict) -> AgentEvent:
+    """`system/init`: what the session loaded. Parsed loosely: skills may be
+    listed under `skills` or only as `slash_commands`; MCP servers as
+    `[{name, status}]`. Plugin skills are named `<plugin>:<skill>`."""
+    names: list[str] = []
+    for key in ("skills", "slash_commands"):
+        for item in event.get(key) or []:
+            name = item.get("name") if isinstance(item, dict) else item
+            if isinstance(name, str):
+                names.append(name.lstrip("/"))
+    servers = {}
+    for item in event.get("mcp_servers") or []:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            servers[item["name"]] = str(item.get("status", ""))
+    return AgentEvent(
+        "session",
+        "session started",
+        event.get("session_id"),
+        skills=tuple(names),
+        mcp_servers=servers,
+    )
 
 
 def _assistant(event: dict) -> list[AgentEvent]:

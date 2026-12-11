@@ -32,6 +32,8 @@ class LoadedWorkflow:
     located: Located | None = None
     model: Workflow | None = None
     issues: list[Issue] = field(default_factory=list)
+    # Do not fail validation; shown next to the result.
+    warnings: list[Issue] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -53,6 +55,7 @@ class _Ctx:
     home: Path
     default_agent: str
     issues: list[Issue] = field(default_factory=list)
+    warnings: list[Issue] = field(default_factory=list)
     # agent steps seen so far in document order: (slash path, name)
     agent_steps: list[tuple[str, str]] = field(default_factory=list)
     loop_depth: int = 0
@@ -227,6 +230,24 @@ def _walk_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
             _walk_block(ctx, child_path, items, f"{slash}/")
         ctx.loop_depth -= has_loop
         _check_loop(ctx, path, item.get("loop"), before)
+        if kind == "parallel":
+            _warn_parallel_editors(ctx, path, ctx.agent_steps[before:])
+
+
+def _warn_parallel_editors(ctx: _Ctx, path: Path_, agents: list) -> None:
+    """Parallel agent steps share one worktree and one commit."""
+    if len(agents) < 2:
+        return
+    names = ", ".join(name for _, name in agents)
+    ctx.warnings.append(
+        Issue(
+            ctx.source.file,
+            ctx.located.value_pos((*path, "name")) or ctx.located.value_pos(path),
+            format_path(path),
+            f"{len(agents)} agent steps run at once in one worktree: {names}",
+            hint="they may edit the same files; keep all but one to reviewing",
+        )
+    )
 
 
 def _cross_checks(ctx: _Ctx) -> None:
@@ -293,6 +314,7 @@ def load_workflow(
     )
     _cross_checks(ctx)
     loaded.issues += ctx.issues
+    loaded.warnings = ctx.warnings
     loaded.issues.sort(
         key=lambda i: (str(i.file), (i.pos.line, i.pos.column) if i.pos else (0, 0))
     )

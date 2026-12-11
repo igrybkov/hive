@@ -49,6 +49,10 @@ def workflow_list(found: dict[str, list[WorkflowSource]], cwd: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _warnings(loaded: LoadedWorkflow, cwd: Path) -> list[str]:
+    return [w.format(display_path(w.file, cwd), warning=True) for w in loaded.warnings]
+
+
 def validation(loaded: list[LoadedWorkflow], cwd: Path) -> str:
     blocks = []
     for item in loaded:
@@ -57,6 +61,7 @@ def validation(loaded: list[LoadedWorkflow], cwd: Path) -> str:
             blocks.append(f"ok  {item.source.name}  {where}")
         else:
             blocks.extend(_issues(item, cwd))
+        blocks.extend(_warnings(item, cwd))
     bad = sum(len(item.issues) for item in loaded)
     if bad:
         blocks.append(f"{bad} error{'s' if bad != 1 else ''}")
