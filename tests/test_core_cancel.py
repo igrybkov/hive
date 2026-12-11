@@ -32,3 +32,19 @@ def test_set_from_inside_a_callback_does_not_deadlock():
     with cancel.on_set(cancel.set):
         cancel.set()
     assert cancel.is_set()
+
+
+def test_a_group_stops_one_step_or_all():
+    from hive_cli.core.cancel import CancelGroup
+
+    run = Cancel()
+    group = CancelGroup(run)
+    with group.step("p/a") as a, group.step("p/b") as b:
+        assert group.running() == ["p/a", "p/b"]
+        assert group.stop("p/b") and b.is_set() and not a.is_set()
+        assert not group.stop("p/c")
+        run.set()
+        assert a.is_set()
+    assert group.running() == []
+    with group.step("late") as late:
+        assert late.is_set()  # the run was stopped already

@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from .. import git
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentEvent, AgentRunner
 from ..config import get_settings
-from ..core.cancel import Cancel
+from ..core.cancel import Cancel, CancelGroup
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine, fingerprint, lookup, render
@@ -38,6 +38,7 @@ from . import (
     work_local,
     work_restart,
     work_steps,
+    work_stops,
     worktrees,
 )
 
@@ -301,11 +302,17 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         step_models=_step_models(model),
         clock=opts.clock,
         cancel=opts.cancel,
+        stops=CancelGroup(opts.cancel),
     )
     approved: list[str] = []
     try:
-        marks = _restart(env, model, store, opts)
-        nxt = _loop(env, model, store, beat, opts, marks, approved)
+        with work_stops.serving(run_id, env.stops) as warning:
+            if warning:
+                opts.progress(f"warning: {warning}")
+            marks = _restart(env, model, store, opts)
+            nxt = _loop(env, model, store, beat, opts, marks, approved)
+        # Before the claim goes: whoever claims next sees the final status.
+        tickets.set_status(ticket.id, _status_after(nxt, opts))
     except BaseException:
         # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
         # ticket is ready to continue.
@@ -313,7 +320,6 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         raise
     finally:
         claims.release(beat.claim)
-    tickets.set_status(ticket.id, _status_after(nxt, opts))
     return RunReport(
         ticket,
         source.name,
@@ -331,7 +337,8 @@ def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
     if nxt.finished:
         return _FINAL_STATUS[nxt.finished]
     # Stopped: ready to continue. Otherwise paused for an answer or a pane.
-    return "ready" if opts.cancel.is_set() else "needs-input"
+    stopped = opts.cancel.is_set() or nxt.reason == STOPPED_REASON
+    return "ready" if stopped else "needs-input"
 
 
 def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
@@ -438,24 +445,33 @@ def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
 
 def _run_batch(
     env, store, beat: work_local.Heartbeat, runs, found, opts: Options, marks: Marks
-) -> None:
-    """Run steps at once, commit their changes once, store one artifact each."""
+) -> bool:
+    """Run steps at once, commit their changes once, store one artifact each.
+    True when `hive work stop --step` stopped one of them."""
     backoff = backoff_for(runs, found)
     if backoff:
         with beat:
             _sleep(opts, backoff)
         if opts.cancel.is_set():
-            return  # stopped while backing off: launch nothing
+            return False  # stopped while backing off: launch nothing
+    stops = env.stops or CancelGroup(opts.cancel)
     # Every running step, so `hive work stop --step S` can check S.
     beat.renew(step=", ".join(r.path for r in runs))
     for run in runs:
         opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
+
+    def one(run):
+        # Each step has its own stop, set by the run's stop too.
+        with stops.step(run.path) as cancel:
+            result = work_steps.execute(replace(env, cancel=cancel), run)
+        left = stops.running()
+        if left:  # the claim names only the steps still running
+            beat.renew(step=", ".join(left))
+        return result
+
     with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
         try:
-            # `hive work stop` ends this run's shell steps too (agents watch
-            # the cancel themselves).
-            with opts.cancel.on_set(env.detached.close):
-                results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
+            results = list(pool.map(one, runs))
         except BaseException:
             # Shell steps and agents lead their own sessions, so Ctrl+C never
             # reached them: end this run's now, or the pool would wait.
@@ -478,6 +494,7 @@ def _run_batch(
         auth = artifact.meta.auth
         if auth and auth != "subscription":
             opts.progress(f"  warning: {run.path} was billed to an {auth}")
+    return bool(stopped)
 
 
 def _approve(env, store, nxt: engine.Next, model, opts, marks, approved) -> bool:
@@ -525,14 +542,21 @@ def _loop(
             return stop
         runs, wait = _runnable(env, _headless_runs(nxt, model, opts), found, opts)
         if runs:
-            # Back off on errors that still count: a restart drops the rest.
-            keys = {m.key for m in engine.current(model, [a.meta for a in found])}
-            counted = [a for a in found if a.meta.key in keys]
-            _run_batch(env, store, beat, runs, counted, opts, marks)
-            continue
-        stop = _wait_for_limit(wait or 0.0, beat, opts)
+            stop = _batch(env, model, store, beat, runs, found, opts, marks)
+        else:
+            stop = _wait_for_limit(wait or 0.0, beat, opts)
         if stop:
             return stop
+
+
+def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | None:
+    """Run one batch; a Next when a stop of one of its steps ends the run."""
+    # Back off on errors that still count: a restart drops the rest.
+    keys = {m.key for m in engine.current(model, [a.meta for a in found])}
+    counted = [a for a in found if a.meta.key in keys]
+    if _run_batch(env, store, beat, runs, counted, opts, marks):
+        return engine.Next(reason=STOPPED_REASON)
+    return None
 
 
 def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:

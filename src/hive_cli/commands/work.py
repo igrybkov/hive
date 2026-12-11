@@ -388,13 +388,14 @@ def stop(
     ticket: str,
     *,
     step: Annotated[
-        str | None, Parameter(help="Stop only if this step is running.")
+        str | None,
+        Parameter(help="Stop only this step; the steps beside it run on."),
     ] = None,
 ) -> None:
     """Stop a running ticket's steps. Continue it later, or attach to a step.
 
-    The runner gets SIGUSR1, kills its agents, records each stopped step,
-    and leaves the ticket ready.
+    The runner kills its agents, records each stopped step, and leaves the
+    ticket ready. With --step, the other steps of the batch finish first.
 
     Parameters
     ----------

@@ -158,3 +158,13 @@ def test_a_stop_is_not_a_failure_to_retry():
     )
     chosen = plan(FLOW, [*MIDWAY, stopped], PRINTS, "t1")
     assert chosen.restart_from is None
+
+
+def test_a_stop_after_a_retried_error_is_not_a_failure_either():
+    # test errored once, its retry was stopped: the old error is history.
+    errored = meta("verify/test", "error", "p1", "t1")
+    stopped = meta("verify/test", "error", "p1", "t1").model_copy(
+        update={"attempt": 2, "error_kind": "stopped"}
+    )
+    chosen = plan(FLOW, [*MIDWAY, errored, stopped], PRINTS, "t1")
+    assert chosen.restart_from is None

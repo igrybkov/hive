@@ -13,6 +13,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ from ..agents.runner import (
     clean_env,
 )
 from ..core import proc
-from ..core.cancel import Cancel
+from ..core.cancel import Cancel, CancelGroup
 from ..work import skills, templates
 from ..work.artifacts import STOPPED, Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
@@ -68,6 +69,7 @@ class StepEnv:
     detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
     clock: Callable[[], float] = time.time
     cancel: Cancel | None = None  # `hive work stop`: kills running agents
+    stops: CancelGroup | None = None  # `hive work stop --step`: one step each
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -559,14 +561,17 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     flags = ["-o", "pipefail"] if step.pipefail else []
     extra = {k: _render(env, v, ctx) for k, v in step.env.items()}
     extra.update(_work_env(env, run, None))
-    result = proc.run(
-        ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
-        cwd=env.worktree,
-        timeout=_timeout(env, step),
-        env={**os.environ, **extra},
-        detach=True,  # no terminal: a test that reads keys fails, never waits
-        owner=env.detached,
-    )
+    # Its own owner, so a stop of this step kills this command only.
+    owner = proc.Detached() if env.cancel is not None else env.detached
+    with env.cancel.on_set(owner.close) if env.cancel else nullcontext():
+        result = proc.run(
+            ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
+            cwd=env.worktree,
+            timeout=_timeout(env, step),
+            env={**os.environ, **extra},
+            detach=True,  # no terminal: a test that reads keys fails, never waits
+            owner=owner,
+        )
     log = result.stdout
     tail = "\n".join(log.splitlines()[-TAIL_LINES:])
     code = result.returncode

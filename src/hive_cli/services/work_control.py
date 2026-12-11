@@ -32,7 +32,7 @@ from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow
 from ..work.ports import Ticket
-from . import work_local, work_run
+from . import work_local, work_run, work_stops
 
 
 @dataclass(frozen=True)
@@ -166,9 +166,10 @@ def stop(
     main_repo: Path,
     step: str | None = None,
     kill: Callable[[int, int], None] = os.kill,
+    stop_step: Callable[[str, str], bool | None] | None = None,
 ) -> Stopped:
-    """Ask the runner that holds the claim to stop (SIGUSR1). A signal
-    reaches the whole runner, so `step` only checks that it is running."""
+    """Ask the runner that holds the claim to stop: the whole run (SIGUSR1),
+    or one step over the run's stop socket, while its siblings run on."""
     run = _open(ref, main_repo)
     claim = run.claims.read()
     owner = work_local.owner_parts(claim.owner) if claim else None
@@ -182,17 +183,21 @@ def stop(
     if run.claims.stale(claim):
         raise HiveError(f"{run.ticket.ref} is not running (its runner is gone)")
     steps = tuple(s for s in claim.step.split(", ") if s)
-    if step and step not in steps:
-        raise HiveError(f"step {step} is not running (running: {', '.join(steps)})")
-    others = [s for s in steps if s != step]
-    if step and others:
+    if not step:
+        kill(pid, signal.SIGUSR1)
+        return Stopped(run.ticket.ref, claim.owner, pid, steps)
+    running = f"running: {', '.join(steps) or 'none'}"
+    if step not in steps:
+        raise HiveError(f"step {step} is not running ({running})")
+    stopped = (stop_step or work_stops.stop_step)(claim.owner.rsplit(":", 1)[-1], step)
+    if stopped is None:
         raise HiveError(
-            f"step {step} runs together with {', '.join(others)}, and a stop "
-            "ends the whole batch",
-            hint="stop without --step to stop them all",
+            f"{run.ticket.ref} did not answer the stop of step {step}",
+            hint="stop without --step to stop the whole run",
         )
-    kill(pid, signal.SIGUSR1)
-    return Stopped(run.ticket.ref, claim.owner, pid, steps)
+    if not stopped:
+        raise HiveError(f"step {step} is not running ({running})")
+    return Stopped(run.ticket.ref, claim.owner, pid, (step,))
 
 
 # ---------------------------------------------------------------------------
@@ -221,18 +226,42 @@ def resume_all(
         opts = options()
         if opts.cancel.is_set():
             break  # stopped: leave the rest in progress for next time
-        run = _open(ticket.ref, main_repo)
-        claim = _live_claim(run)
-        if claim:
-            out.append(Resumed(ticket.ref, skipped=f"running ({claim.owner})"))
-            continue
-        try:
-            report = work_run.run(ticket.ref, main_repo, opts)
-        except HiveError as exc:
-            out.append(Resumed(ticket.ref, error=str(exc)))
-            continue
-        out.append(Resumed(ticket.ref, report=report))
+        out.append(_resume_one(ticket.ref, main_repo, opts))
     return out
+
+
+class _NotInFlight(HiveError):
+    pass
+
+
+def _still_in_flight(tickets: work_local.LocalTickets, ticket_id: str) -> None:
+    status = tickets.get(ticket_id).status
+    if status != "in-progress":
+        raise _NotInFlight(f"no longer in progress (it is {status})")
+
+
+def _resume_one(ref: str, main_repo: Path, opts: work_run.Options) -> Resumed:
+    """One ticket, checked again now (the list is old by now) and once more
+    under the run's claim: another runner may have ended it meanwhile."""
+    run = _open(ref, main_repo)
+    claim = _live_claim(run)
+    if claim:
+        return Resumed(ref, skipped=f"running ({claim.owner})")
+    if run.ticket.status != "in-progress":
+        return Resumed(
+            ref, skipped=f"no longer in progress (it is {run.ticket.status})"
+        )
+
+    def check(store, model) -> None:
+        _still_in_flight(run.tickets, run.ticket.id)
+
+    try:
+        report = work_run.run(ref, main_repo, replace(opts, record=check))
+    except _NotInFlight as exc:
+        return Resumed(ref, skipped=str(exc))
+    except HiveError as exc:
+        return Resumed(ref, error=str(exc))
+    return Resumed(ref, report=report)
 
 
 # ---------------------------------------------------------------------------

@@ -46,3 +46,38 @@ class Cancel:
         finally:
             with self._lock:
                 self._callbacks.remove(callback)
+
+
+class CancelGroup:
+    """One Cancel per running step, each also set by the run's Cancel, so
+    `hive work stop --step S` ends S while its siblings run on."""
+
+    def __init__(self, run: Cancel) -> None:
+        self._run = run
+        self._lock = threading.Lock()
+        self._steps: dict[str, Cancel] = {}
+
+    @contextmanager
+    def step(self, key: str) -> Iterator[Cancel]:
+        cancel = Cancel()
+        with self._lock:
+            self._steps[key] = cancel
+        try:
+            with self._run.on_set(cancel.set):
+                yield cancel
+        finally:
+            with self._lock:
+                self._steps.pop(key, None)
+
+    def stop(self, key: str) -> bool:
+        """Stop one running step; False when it is not running."""
+        with self._lock:
+            cancel = self._steps.get(key)
+        if cancel is None:
+            return False
+        cancel.set()
+        return True
+
+    def running(self) -> list[str]:
+        with self._lock:
+            return list(self._steps)

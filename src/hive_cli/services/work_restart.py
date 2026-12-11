@@ -79,13 +79,16 @@ def _changed(metas: Sequence[ArtifactMeta], prints: Mapping[str, str]) -> list[s
 
 
 def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) -> bool:
-    """Whether the block already holds a failure or an error. A stop is the
-    user's call, not a failure: continuing keeps what passed beside it."""
+    """Whether the block stands on a failure or an error: the latest attempt
+    of a step (per round) failed. A stop is the user's call, not a failure:
+    continuing keeps what passed beside it, even after an earlier error."""
+    latest: dict[tuple[str, int], ArtifactMeta] = {}
+    for m in sorted(counted, key=lambda m: m.attempt):
+        if workflow.loop or _top(m.step) == block:
+            latest[(m.step, m.round)] = m
     return any(
-        m.outcome in ("fail", "error")
-        and m.error_kind != STOPPED
-        and (workflow.loop or _top(m.step) == block)
-        for m in counted
+        m.outcome in ("fail", "error") and m.error_kind != STOPPED
+        for m in latest.values()
     )
 
 

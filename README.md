@@ -498,6 +498,7 @@ hive work new "Add login"      # make a local ticket (first line = title), start
 hive work answer local:1 "yes" # answer a step's question; it resumes that session
 hive work approve local:1      # skip a paused interactive step
 hive work stop local:1         # stop the runner; continue later with hive work local:1
+hive work stop local:1 --step p/b  # stop one step; the steps beside it finish
 hive work attach local:1       # print the command that reopens a step's session
 hive work resume               # continue runs whose runner died (crash, reboot)
 ```
