@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.8.0 (2026-12-11)
+
+### Features
+
+- **work**: GitHub ticket source, forge store and draft PRs
+  ([#26](https://github.com/igrybkov/hive/pull/26),
+  [`971673f`](https://github.com/igrybkov/hive/commit/971673f587dac23a2195336b49a2d6e922eaba77))
+
+
 ## v0.7.0 (2026-12-11)
 
 ### Features
