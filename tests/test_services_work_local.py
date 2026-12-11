@@ -124,6 +124,15 @@ class TestClaims:
         procs[10] = "Thu Dec 10 08:00:00 2026"  # after a reboot, another process
         assert claims.acquire("here:20:s", "plan", ttl=600).owner == "here:20:s"
 
+    def test_unknown_start_time_is_not_stale(self, tmp_path):
+        procs = {10: "t0", 20: "x"}
+        claims = _claims(tmp_path, procs=procs)
+        claims.acquire("here:10:r", "plan", ttl=600)
+        claims.alive = lambda pid: True
+        claims.started = lambda pid: None  # ps timed out
+        with pytest.raises(HiveError, match="claimed by here:10:r"):
+            claims.acquire("here:20:s", "plan", ttl=600)
+
     def test_other_host_keeps_the_expiry_rule(self, tmp_path):
         claims = _claims(tmp_path, procs={20: "x"})
         claims.acquire("there:10:r", "plan", ttl=600)

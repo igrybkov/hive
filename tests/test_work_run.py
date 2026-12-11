@@ -510,3 +510,21 @@ def test_init_check_stops_without_the_required_skill():
     with pytest.raises(StopStep, match="/plan-ticket"):
         check(AgentEvent("session", skills=("other",)))
     work_steps.init_check(None)(AgentEvent("session", skills=()))
+
+
+def test_init_check_accepts_the_plugin_form():
+    name = work_steps._required_skill("/wf:plan-ticket go")
+    assert name == "wf:plan-ticket"
+    work_steps.init_check(name)(AgentEvent("session", skills=("wf:plan-ticket",)))
+
+
+def test_usage_limit_reset_in_the_past_counts_as_an_error(repo):
+    import time
+
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    sleeps: list[float] = []
+    agent = FakeAgent(results={"a": _limit(time.time() - 1)})
+    report = _run(repo, agent, sleep=sleeps.append)
+    assert report.finished == "needs-human"
+    assert sleeps == list(work_run.BACKOFF)
+    assert all(m.retry_at is None for m in report.artifacts)

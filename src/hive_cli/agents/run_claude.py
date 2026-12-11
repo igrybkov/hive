@@ -88,6 +88,7 @@ def _init(event: dict) -> AgentEvent:
     listed under `skills` or only as `slash_commands`; MCP servers as
     `[{name, status}]`. Plugin skills are named `<plugin>:<skill>`."""
     names: list[str] = []
+    listed = any(key in event for key in ("skills", "slash_commands"))
     for key in ("skills", "slash_commands"):
         for item in event.get(key) or []:
             name = item.get("name") if isinstance(item, dict) else item
@@ -101,7 +102,7 @@ def _init(event: dict) -> AgentEvent:
         "session",
         "session started",
         event.get("session_id"),
-        skills=tuple(names),
+        skills=tuple(names) if listed else None,  # None: cannot check
         mcp_servers=servers,
     )
 

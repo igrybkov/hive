@@ -171,7 +171,9 @@ def pid_alive(pid: int) -> bool:
 def process_started(pid: int) -> str | None:
     """The process start time as `ps` prints it; None when there is no such
     process. Works on macOS and Linux (no /proc on macOS)."""
-    result = proc.run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=5)
+    # One format for every runner: UTC, C locale.
+    env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
+    result = proc.run(["ps", "-o", "lstart=", "-p", str(pid)], timeout=5, env=env)
     return (result.stdout.strip() or None) if result.ok else None
 
 
@@ -223,7 +225,11 @@ class LocalClaims:
         pid = parts[1]
         if not self.alive(pid):
             return True
-        return claim.started is not None and self.started(pid) != claim.started
+        if claim.started is None:
+            return False
+        now = self.started(pid)
+        # Unknown now (ps failed): not proof of anything, so not stale.
+        return now is not None and now != claim.started
 
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
         parts = _owner_parts(owner)

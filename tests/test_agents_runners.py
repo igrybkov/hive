@@ -116,6 +116,11 @@ class TestClaude:
         assert set(event.skills) == {"plan-ticket", "wf:review", "deep"}
         assert event.mcp_servers == {"gh": "connected"}
 
+    def test_init_without_skill_lists_cannot_be_checked(self):
+        line = '{"type":"system","subtype":"init","session_id":"s"}'
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.skills is None
+
     def test_result_event_is_recorded(self):
         assert parse("claude", "claude_pass.jsonl").got_result
 

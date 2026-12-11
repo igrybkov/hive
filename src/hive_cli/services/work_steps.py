@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -64,6 +65,7 @@ class StepEnv:
     step_agents: dict[str, str] = field(default_factory=dict)  # path -> agent
     artifacts_ctx: dict[str, Any] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)  # step path -> id
+    clock: Callable[[], float] = time.time
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -395,8 +397,10 @@ def _merge(first: StepResult, second: StepResult) -> StepResult:
     return second
 
 
-def _iso(epoch: float | None) -> str | None:
-    if epoch is None:
+def _iso(epoch: float | None, now: float) -> str | None:
+    # A reset time that is not in the future would never be waited for, and
+    # would not count as an error either: store none, so retries apply.
+    if epoch is None or epoch <= now:
         return None
     stamp = datetime.fromtimestamp(epoch, UTC).replace(microsecond=0)
     return stamp.isoformat().replace("+00:00", "Z")
@@ -445,7 +449,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         session_id=session_id,
         exit_code=result.exit_code,
         error_kind=got.error_kind if got.outcome == "error" else None,
-        retry_at=_iso(result.retry_at) if got.outcome == "error" else None,
+        retry_at=_iso(result.retry_at, env.clock()) if got.outcome == "error" else None,
         cost_usd=result.cost_usd,
         premium_requests=result.premium_requests,
         tokens=result.tokens,
@@ -455,63 +459,6 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     )
     body = f"## Summary\n\n{got.summary.strip()}\n" if got.summary else ""
     return Artifact(meta=meta, body=body), None
-
-
-def first_line(text: str) -> str:
-    for line in text.splitlines():
-        line = line.strip(" #")
-        if line:
-            return line[:72]
-    return ""
-
-
-def summary_of(artifact: Artifact) -> str:
-    return artifact.body.split("## Summary", 1)[-1].split("\n## ", 1)[0].strip()
-
-
-def commit_changes(worktree: Path, message: str) -> str | None:
-    """The runner commits after agent steps; agents never do. No changes, no
-    commit. Uses the user's git identity and signing. Returns git's error
-    text when `add` or `commit` fails, else None."""
-    git = ["git", "-C", str(worktree)]
-    added = proc.run([*git, "add", "-A"], timeout=60)
-    if not added.ok:
-        return (added.stderr or added.stdout).strip() or "git add failed"
-    if proc.run([*git, "diff", "--cached", "--quiet"], timeout=60).ok:
-        return None
-    done = proc.run([*git, "commit", "-q", "-m", message], timeout=120)
-    if not done.ok:
-        return (done.stderr or done.stdout).strip() or "git commit failed"
-    return None
-
-
-def commit_message(done: list[Artifact]) -> str:
-    """One step: `<path>: <summary line>`. A parallel batch: the block path
-    and every step name, so one commit records the whole block."""
-    if len(done) == 1:
-        a = done[0]
-        return f"{a.meta.step}: {first_line(summary_of(a)) or a.meta.outcome}"
-    paths = [a.meta.step for a in done]
-    parents = {p.rpartition("/")[0] for p in paths}
-    block = parents.pop() if len(parents) == 1 else ""
-    names = ", ".join(p.removeprefix(f"{block}/") if block else p for p in paths)
-    return f"{block}: {names}" if block else names
-
-
-def commit_batch(worktree: Path, done: list[Artifact]) -> None:
-    """Commit what a batch of agent steps changed. Never retried unsigned:
-    on failure every agent step of the batch becomes an error (and retries
-    with backoff); the changes stay in the worktree for the next commit."""
-    agents = [a for a in done if a.meta.kind in ("agent", "fix")]
-    if not agents:
-        return
-    failed = commit_changes(worktree, commit_message(agents))
-    if not failed:
-        return
-    for artifact in agents:
-        artifact.meta.outcome = "error"
-        artifact.meta.error_kind = "commit"
-        artifact.body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
 
 
 def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:

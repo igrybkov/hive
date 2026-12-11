@@ -30,7 +30,7 @@ from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.common import parse_duration
 from ..work.models import AgentStep, Workflow
 from ..work.ports import Ticket, TicketStatus
-from . import work_local, work_steps, worktrees
+from . import work_commits, work_local, work_steps, worktrees
 
 CLAIM_TTL = 15 * 60
 _FINAL_STATUS: dict[str, TicketStatus] = {
@@ -209,6 +209,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         if source.is_folder
         else None,
         step_agents=_step_agents(model),
+        clock=opts.clock,
     )
     try:
         nxt = _loop(env, model, store, beat, opts)
@@ -362,7 +363,7 @@ def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
         opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
     with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
         results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
-    work_steps.commit_batch(env.worktree, [a for a, _ in results])
+    work_commits.commit_batch(env.worktree, [a for a, _ in results])
     for run, (artifact, log) in zip(runs, results):
         _store(store, artifact, log, opts)
         opts.progress(f"  {run.path}: {artifact.meta.outcome}")
