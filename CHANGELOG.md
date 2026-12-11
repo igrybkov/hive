@@ -2,6 +2,30 @@
 
 <!-- version list -->
 
+## v0.4.0 (2026-12-11)
+
+### Bug Fixes
+
+- **work**: Close the Phase 2 gaps in outcomes, limits, claims and tokens
+  ([`8960ad0`](https://github.com/igrybkov/hive/commit/8960ad0fa52b8ea818a898751eb9763b08fae2fc))
+
+- **work**: Let headless Copilot edit and finish; keep agent stderr
+  ([`13ab76c`](https://github.com/igrybkov/hive/commit/13ab76c5764b1af21e384f7da377118c3aa89b46))
+
+- **work**: Never stop a step on an unchecked init, or retry a past reset
+  ([`f83457e`](https://github.com/igrybkov/hive/commit/f83457ed98d38b3cfb5db062c5cc3ec6c0543d8b))
+
+### Features
+
+- **work**: Record who pays for each Claude step
+  ([`4229ffc`](https://github.com/igrybkov/hive/commit/4229ffcb261bb520c793eec9d554a202e53b8abf))
+
+### Refactoring
+
+- **work**: Drop the unused MCP server list from Claude's init event
+  ([`7661f44`](https://github.com/igrybkov/hive/commit/7661f446434d062b2611edcadd5234fc20d14919))
+
+
 ## v0.3.0 (2026-12-10)
 
 ### Bug Fixes
