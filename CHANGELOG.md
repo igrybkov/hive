@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.6.0 (2026-12-11)
+
+### Features
+
+- **work**: Resume a looped agent step's own session with resume: self
+  ([`3c1a7da`](https://github.com/igrybkov/hive/commit/3c1a7da7a3449432bb1386e7ee01ca213b617c0f))
+
+- **work**: Set reasoning effort per step, by loop round
+  ([`d36920b`](https://github.com/igrybkov/hive/commit/d36920b74ade0dfdbb5d54405123a44d0e2cd9d2))
+
+
 ## v0.5.1 (2026-12-11)
 
 ### Bug Fixes
