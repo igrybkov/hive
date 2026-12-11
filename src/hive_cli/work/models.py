@@ -8,7 +8,7 @@ no `type:` field. Every model forbids unknown keys.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
@@ -97,6 +97,11 @@ class AgentStep(AgentSettings):
     prompt: str | None = Field(default=None, description="Jinja template")
     prompt_file: str | None = Field(
         default=None, description="Path in the workflow folder; Jinja template"
+    )
+    resume: Literal["self"] | None = Field(
+        default=None,
+        description="self: in a loop, continue this step's own session from the "
+        "previous round instead of starting fresh",
     )
 
 

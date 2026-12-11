@@ -395,3 +395,73 @@ def test_current_drops_stale_artifacts_and_restart_records():
     old = exhausted_run()
     kept = current(wf(VERIFY), [*old, restart(2, "verify")])
     assert [m.step for m in kept] == ["implement"]
+
+
+# --- resume: self: a looped agent step continues its own session
+
+
+LOOPED = """
+steps:
+  - name: verify
+    loop: {max: 3}
+    steps:
+      - {name: review, prompt: review, resume: self}
+"""
+
+
+def said(path, round_, attempt, outcome, session, **kw):
+    """An agent artifact that recorded a session id."""
+    item = meta(path, round_, attempt, outcome)
+    return item.model_copy(update={"session_id": session, **kw})
+
+
+def test_round_one_starts_fresh():
+    (run,) = advance(wf(LOOPED), []).runs
+    assert (run.round, run.resume_session) == (1, None)
+
+
+def test_a_later_round_resumes_the_newest_earlier_round():
+    artifacts = [said("verify/review", 1, 1, "fail", "s1")]
+    (run,) = advance(wf(LOOPED), artifacts).runs
+    assert (run.round, run.resume_session) == (2, "s1")
+    artifacts.append(said("verify/review", 2, 1, "fail", "s2"))
+    (run,) = advance(wf(LOOPED), artifacts).runs
+    assert (run.round, run.resume_session) == (3, "s2")
+
+
+def test_a_retry_in_the_same_round_resumes_the_earlier_round_not_the_crash():
+    artifacts = [
+        said("verify/review", 1, 1, "fail", "s1"),
+        said("verify/review", 2, 1, "error", "crashed"),
+    ]
+    (run,) = advance(wf(LOOPED), artifacts).runs
+    assert (run.round, run.attempt, run.resume_session) == (2, 2, "s1")
+
+
+def test_without_resume_self_every_round_starts_fresh():
+    flow = wf(LOOPED.replace(", resume: self", ""))
+    (run,) = advance(flow, [said("verify/review", 1, 1, "fail", "s1")]).runs
+    assert (run.round, run.resume_session) == (2, None)
+
+
+def test_a_restart_drops_the_old_sessions():
+    old = [
+        said("verify/review", 1, 1, "fail", "s1"),
+        said("verify/review", 2, 1, "fail", "s2"),
+    ]
+    artifacts = [*old, restart(2, "verify")]
+    (run,) = advance(wf(LOOPED), artifacts).runs
+    assert (run.round, run.resume_session) == (1, None)
+    fresh = said("verify/review", 1, 2, "fail", "s3").model_copy(update={"epoch": 2})
+    (run,) = advance(wf(LOOPED), [*artifacts, fresh]).runs
+    assert (run.round, run.resume_session) == (2, "s3")
+
+
+def test_a_session_of_another_agent_is_not_resumed():
+    flow = wf(LOOPED.replace("resume: self", "resume: self, agent: codex"))
+    artifacts = [said("verify/review", 1, 1, "fail", "s1", agent="claude")]
+    (run,) = advance(flow, artifacts).runs
+    assert (run.round, run.resume_session) == (2, None)
+    artifacts = [said("verify/review", 1, 1, "fail", "s1", agent="codex")]
+    (run,) = advance(flow, artifacts).runs
+    assert run.resume_session == "s1"

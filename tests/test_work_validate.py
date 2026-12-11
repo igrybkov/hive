@@ -52,6 +52,38 @@ def test_skill_resolves_from_agent_dir(tmp_path):
     assert loaded.issues == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # directly in a loop body, with step.resumed in the prompt
+        "steps:\n  - name: v\n    loop: {max: 2}\n    steps:\n"
+        "      - {name: r, prompt: '{{ step.resumed }}', resume: self}\n",
+        # nested in a parallel block inside a loop
+        "steps:\n  - name: v\n    loop: {max: 2}\n    steps:\n"
+        "      - name: p\n        parallel:\n"
+        "          - {name: r, prompt: x, resume: self}\n",
+        # a workflow-level loop
+        "loop: {max: 2}\nsteps:\n  - {name: r, prompt: x, resume: self}\n",
+    ],
+)
+def test_resume_self_inside_a_loop_is_valid(tmp_path, text):
+    wf = tmp_path / "wf.yml"
+    wf.write_text(text)
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=tmp_path)
+    assert loaded.issues == []
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["{name: s, shell: make, resume: self}", "{name: a, prompt: x, resume: other}"],
+)
+def test_resume_takes_only_self_and_only_on_agent_steps(tmp_path, step):
+    wf = tmp_path / "wf.yml"
+    wf.write_text(f"loop: {{max: 2}}\nsteps:\n  - {step}\n")
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=tmp_path)
+    assert loaded.issues
+
+
 def test_codex_does_not_see_claude_skills(tmp_path):
     (tmp_path / ".claude" / "skills" / "only-claude").mkdir(parents=True)
     (tmp_path / ".claude" / "skills" / "only-claude" / "SKILL.md").write_text("x")

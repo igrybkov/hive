@@ -97,6 +97,20 @@
           "description": "Path in the workflow folder; Jinja template",
           "title": "Prompt File"
         },
+        "resume": {
+          "anyOf": [
+            {
+              "const": "self",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "self: in a loop, continue this step's own session from the previous round instead of starting fresh",
+          "title": "Resume"
+        },
         "timeout": {
           "anyOf": [
             {

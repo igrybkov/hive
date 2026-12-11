@@ -32,7 +32,14 @@ from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.common import parse_duration
 from ..work.models import AgentStep, Workflow, agent_of, model_of
 from ..work.ports import Ticket, TicketStatus
-from . import work_commits, work_local, work_restart, work_steps, worktrees
+from . import (
+    work_checks,
+    work_commits,
+    work_local,
+    work_restart,
+    work_steps,
+    worktrees,
+)
 
 CLAIM_TTL = 15 * 60
 _FINAL_STATUS: dict[str, TicketStatus] = {
@@ -218,7 +225,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     wt = _worktree(branch, main_repo, opts.progress)
     agents = set(_step_agents(model).values())
     if not opts.runners:  # fakes in tests need no binaries
-        for line in work_steps.startup_checks(agents, os.environ):
+        for line in work_checks.startup_checks(agents, os.environ):
             opts.progress(f"warning: {line}")
     run_dir = root / "runs" / ticket.id
     store = work_local.LocalStore(run_dir)

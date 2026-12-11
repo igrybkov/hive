@@ -18,6 +18,9 @@ Rules:
   (FATAL_ERRORS) go to a human at once.
 - A shell step that fails retries up to `retry_flaky` times first.
 - `needs_input` waits for an answer; the answer comes back as attempt+1.
+- An agent step with `resume: self` in round 2+ gets the session of its
+  newest earlier round that counts and ran the same agent
+  (`RunStep.resume_session`); otherwise it starts fresh.
 - A restart record (step RESTART_STEP, kind `restart`) starts a new epoch
   at a top-level step: from there on, only artifacts of that epoch or later
   count, so loops get their rounds back and error counts start over. Steps
@@ -33,7 +36,17 @@ from typing import Any, Literal
 
 from .actions import ActionStepBase
 from .artifacts import FATAL_ERRORS, ArtifactMeta, Finding
-from .models import AgentStep, Fix, Loop, ParallelBlock, ShellStep, StepsBlock, Workflow
+from .models import (
+    AgentStep,
+    Defaults,
+    Fix,
+    Loop,
+    ParallelBlock,
+    ShellStep,
+    StepsBlock,
+    Workflow,
+    agent_of,
+)
 
 Finish = Literal["done", "failed", "needs-human"]
 
@@ -58,6 +71,7 @@ class RunStep:
     loop_max: int | None = None
     feedback: tuple[Feedback, ...] = ()
     resume: str | None = None  # fixer: path of the agent step to resume
+    resume_session: str | None = None  # `resume: self`: own earlier session id
 
 
 @dataclass(frozen=True)
@@ -151,6 +165,7 @@ class _Run:
     summaries: dict[tuple[str, int, int], str]
     error_retries: int
     agent_paths: dict[str, str]  # step name and path -> path, for fix.resume
+    defaults: Defaults
 
     def leaf(
         self,
@@ -206,7 +221,21 @@ class _Run:
             if step.loop:
                 return self.loop_block(step, path, step.loop)
             return self.body(step, path, round_, loop)
-        return self.leaf(step, path, round_, loop)
+        return self.leaf(step, path, round_, loop, self.own_session(step, path, round_))
+
+    def own_session(self, step: Any, path: str, round_: int) -> dict[str, Any] | None:
+        """`resume: self`: the session of the newest earlier round, from
+        artifacts that count. An earlier round always ended in pass or fail,
+        so a crashed attempt is never resumed. A session of another agent
+        (the workflow changed) is skipped."""
+        if not isinstance(step, AgentStep) or step.resume != "self":
+            return None
+        agent = agent_of(step, self.defaults)
+        for earlier in range(round_ - 1, 0, -1):
+            for meta in reversed(self.index.attempts(path, earlier)):
+                if meta.session_id and meta.agent in (None, agent):
+                    return {"resume_session": meta.session_id}
+        return None
 
     def body(self, block: Any, path: str, round_: int, loop: Loop | None) -> _State:
         prefix = f"{path}/" if path else ""
@@ -333,6 +362,7 @@ def advance(
         summaries or {},
         error_retries,
         agent_paths(workflow),
+        workflow.defaults,
     )
     if workflow.loop:
         state = run.loop_block(workflow, "", workflow.loop)
@@ -353,7 +383,13 @@ def frontier(
 ) -> str | None:
     """The top-level step where the run stands (the first one that has not
     passed), or None when every step passed."""
-    run = _Run(_Index(workflow, artifacts), {}, error_retries, agent_paths(workflow))
+    run = _Run(
+        _Index(workflow, artifacts),
+        {},
+        error_retries,
+        agent_paths(workflow),
+        workflow.defaults,
+    )
     if workflow.loop:
         state = run.loop_block(workflow, "", workflow.loop)
         return None if state.status == "passed" else workflow.steps[0].name

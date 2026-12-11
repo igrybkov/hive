@@ -71,7 +71,7 @@ def base_context(
         },
         "pr": {"url": "", "number": "", "head_sha": ""},
         "workflow": {"name": source.name, "path": str(source.path)},
-        "step": {"name": "", "agent": "", "model": "", "mode": ""},
+        "step": {"name": "", "agent": "", "model": "", "mode": "", "resumed": ""},
         "loop": {"round": "", "max": ""},
         "artifacts": {},
         "findings": [],
@@ -127,9 +127,10 @@ def _step_vars(step: Any, defaults: Defaults) -> dict[str, str]:
             "agent": step.agent or defaults.agent or "claude",
             "model": step.model or defaults.model or "",
             "mode": step.mode or defaults.mode or "headless",
+            "resumed": "",
         }
     name = getattr(step, "name", "fix")
-    return {"name": name, "agent": "", "model": "", "mode": ""}
+    return {"name": name, "agent": "", "model": "", "mode": "", "resumed": ""}
 
 
 def _settings_fields(step: Any) -> Iterator[tuple[str, str, bool]]:
