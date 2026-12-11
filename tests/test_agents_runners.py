@@ -104,7 +104,7 @@ class TestClaude:
         result = parse("claude", "claude_limit.jsonl")
         assert result.failed and result.error_kind == "usage_limit"
 
-    def test_init_reports_skills_and_mcp_servers(self):
+    def test_init_reports_skills(self):
         line = (
             '{"type":"system","subtype":"init","session_id":"s",'
             '"slash_commands":["plan-ticket","wf:review"],'
@@ -114,7 +114,6 @@ class TestClaude:
         (event,) = RUNNERS["claude"].parse_line(line)
         assert event.kind == "session" and event.session_id == "s"
         assert set(event.skills) == {"plan-ticket", "wf:review", "deep"}
-        assert event.mcp_servers == {"gh": "connected"}
 
     def test_init_without_skill_lists_cannot_be_checked(self):
         line = '{"type":"system","subtype":"init","session_id":"s"}'

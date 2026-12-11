@@ -99,9 +99,8 @@ class AgentEvent:
     premium_requests: float | None = None
     tokens: Mapping[str, int] = field(default_factory=dict)
     # "session" events from agents that report their setup (Claude's
-    # system/init): the skills and MCP servers (name -> status) it loaded.
+    # system/init): the skills it loaded. None: not reported.
     skills: tuple[str, ...] | None = None
-    mcp_servers: Mapping[str, str] | None = None
 
 
 class StopStep(Exception):
