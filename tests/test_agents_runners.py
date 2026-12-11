@@ -131,8 +131,9 @@ class TestCopilot:
             "copilot", "-p", "do it", "--output-format", "json", "--session-id", "s-1",
         ]  # fmt: skip
         assert "--no-ask-user" in argv
-        assert argv[argv.index("--allow-tool") + 1] == "shell(hive work:*)"
-        assert argv[argv.index("--deny-tool") + 1] == "shell(git push:*)"
+        assert "--allow-all-tools" in argv
+        assert argv[argv.index("--allow-tool") + 1] == "shell(hive:*)"
+        assert argv[argv.index("--deny-tool") + 1] == "shell(git push)"
         assert "--no-auto-update" not in argv
 
     def test_parse_final_answer_and_premium(self):

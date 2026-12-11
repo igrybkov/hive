@@ -365,11 +365,13 @@ def _launch(
     req: StepRequest,
     argv: list[str],
     check,
+    stderr_log: Path,
 ) -> StepResult:
     def on_event(event: AgentEvent) -> None:
         env.on_event(run.path, event)
         check(event)
 
+    stderr_log.parent.mkdir(parents=True, exist_ok=True)
     return env.launch(
         runner,
         argv,
@@ -377,7 +379,37 @@ def _launch(
         env=req.env,
         timeout=_timeout(env, run.step),
         on_event=on_event,
+        stderr_log=stderr_log,
     )
+
+
+STDERR_TAIL = 40
+
+
+def stderr_path(worktree: Path, step: str, round_: int, attempt: int, tag: str) -> Path:
+    name = step.replace("/", "__")
+    return worktree / ".work" / "logs" / f"{name}.{round_}-{attempt}.{tag}.stderr"
+
+
+def _read_logs(paths: list[Path]) -> str:
+    parts = []
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if text.strip():
+            parts.append(f"[{path.name}]\n{text.rstrip()}")
+    return "\n".join(parts)
+
+
+def _stderr_section(log: str) -> str:
+    """The tail of the agent's stderr, for a step that did not pass: the
+    only trace of a CLI that quits before its stream starts."""
+    if not log:
+        return ""
+    tail = "\n".join(log.splitlines()[-STDERR_TAIL:])
+    return f"\n## Agent stderr (last {STDERR_TAIL} lines)\n\n```\n{tail}\n```\n"
 
 
 def _merge(first: StepResult, second: StepResult) -> StepResult:
@@ -427,14 +459,19 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         if resume_id
         else runner.headless_argv(req)
     )
-    result = _launch(env, run, runner, req, argv, check)
+    logs = [stderr_path(env.worktree, run.path, run.round, run.attempt, "run")]
+    result = _launch(env, run, runner, req, argv, check, logs[0])
     session_id = result.session_id or resume_id or req.session_id
     outbox = Path(req.env["HIVE_WORK_OUTBOX"])
     note = read_outbox(outbox)
     if _needs_nudge(note, result, session_id):
         assert session_id  # _needs_nudge checked it
         again = runner.resume_argv(req, session_id, NUDGE, headless=True)
-        result = _merge(result, _launch(env, run, runner, req, again, lambda e: None))
+        logs.append(
+            stderr_path(env.worktree, run.path, run.round, run.attempt, "nudge")
+        )
+        second = _launch(env, run, runner, req, again, lambda e: None, logs[-1])
+        result = _merge(result, second)
         note = read_outbox(outbox)
     if session_id:
         env.sessions[run.path] = session_id
@@ -458,7 +495,10 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         options=(note or {}).get("options", []),
     )
     body = f"## Summary\n\n{got.summary.strip()}\n" if got.summary else ""
-    return Artifact(meta=meta, body=body), None
+    log = _read_logs(logs)
+    if got.outcome in ("fail", "error"):
+        body += _stderr_section(log)
+    return Artifact(meta=meta, body=body), log or None
 
 
 def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:

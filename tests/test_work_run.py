@@ -43,15 +43,20 @@ class FakeAgent:
     code, no result event, a usage limit...) and no note.
     """
 
-    def __init__(self, verdicts=None, skip_done=(), done_on_nudge=(), results=None):
+    def __init__(
+        self, verdicts=None, skip_done=(), done_on_nudge=(), results=None, stderr=None
+    ):
+        self.stderr = stderr or {}
         self.verdicts = verdicts or {}
         self.skip_done = set(skip_done)
         self.done_on_nudge = set(done_on_nudge)
         self.results = results or {}
         self.calls: list[dict] = []
 
-    def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, stderr_log=None):
         step = env["HIVE_WORK_STEP"]
+        if stderr_log and step in self.stderr:
+            stderr_log.write_text(self.stderr[step])
         self.calls.append({"step": step, "argv": argv, "env": dict(env), "cwd": cwd})
         if step == "verify/fix":
             (Path(cwd) / "fixed.txt").write_text("ok\n")
@@ -261,9 +266,15 @@ class TestCommands:
 
     def test_findings_gate_show_status(self, repo, monkeypatch):
         class ReviewAgent(FakeAgent):
-            def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+            def __call__(self, runner, argv, *, cwd, env, timeout, on_event, **kw):
                 result = super().__call__(
-                    runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event
+                    runner,
+                    argv,
+                    cwd=cwd,
+                    env=env,
+                    timeout=timeout,
+                    on_event=on_event,
+                    **kw,
                 )
                 if env["HIVE_WORK_STEP"] == "verify/review":
                     note = json.loads(Path(env["HIVE_WORK_OUTBOX"]).read_text())
@@ -289,7 +300,7 @@ class TestCommands:
 
 def test_stopped_run_resumes_from_artifacts(repo):
     class Interrupting(FakeAgent):
-        def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+        def __call__(self, runner, argv, *, cwd, env, timeout, on_event, **kw):
             if env["HIVE_WORK_STEP"] == "verify/review":
                 raise KeyboardInterrupt
             return super().__call__(
@@ -362,11 +373,11 @@ def _flow(repo, text):
 
 
 class EditingAgent(FakeAgent):
-    def __call__(self, runner, argv, *, cwd, env, timeout, on_event):
+    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, **kw):
         name = env["HIVE_WORK_STEP"].replace("/", "_")
         (Path(cwd) / f"{name}.txt").write_text("x\n")
         return super().__call__(
-            runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event
+            runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event, **kw
         )
 
 
@@ -528,3 +539,18 @@ def test_usage_limit_reset_in_the_past_counts_as_an_error(repo):
     assert report.finished == "needs-human"
     assert sleeps == list(work_run.BACKOFF)
     assert all(m.retry_at is None for m in report.artifacts)
+
+
+def test_agent_stderr_is_kept_and_shown_on_error(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    agent = FakeAgent(
+        results={"a": StepResult(exit_code=1)},
+        stderr={"a": "Error: unknown config key foo\n"},
+    )
+    report = _run(repo, agent)
+    store = work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
+    first = next(a for a in store.all() if a.meta.key == ("a", 1, 1))
+    assert "## Agent stderr" in first.body
+    assert "unknown config key foo" in first.body
+    assert "unknown config key foo" in store.log("a", 1, 1)
+    assert report.finished == "needs-human"

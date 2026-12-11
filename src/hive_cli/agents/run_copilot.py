@@ -15,8 +15,11 @@ from typing import Any
 
 from .runner import AgentEvent, StepRequest
 
-ALLOW = ("shell(hive work:*)",)
-DENY = ("shell(git push:*)",)
+# Headless Copilot denies whatever no rule allows, and matches shell rules by
+# the command's first word only (`hive`, not `hive work`). So: every tool is
+# allowed, and deny rules (which win over --allow-all-tools) block the push.
+ALLOW = ("shell(hive:*)",)
+DENY = ("shell(git push)",)
 
 
 TOKEN_VAR = "COPILOT_GITHUB_TOKEN"
@@ -62,7 +65,7 @@ class CopilotRunner:
         return env
 
     def _common(self, req: StepRequest) -> list[str]:
-        argv: list[str] = []
+        argv: list[str] = ["--allow-all-tools"]
         if req.model:
             argv += ["--model", req.model]
         for tool in (*ALLOW, *req.allow_tools):
