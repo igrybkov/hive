@@ -226,6 +226,10 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     )
     approved: list[str] = []
     try:
+        # Stores with a local mirror (s3) check it under the claim, so no
+        # other run writes to the folder meanwhile.
+        if check_mirror := getattr(store, "check_mirror", None):
+            check_mirror()
         sources.guard(beat.check)  # every forge write: only within the lease
         base = render.base_context(
             render.TicketVars(
@@ -266,6 +270,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             stops=CancelGroup(opts.cancel),
             forge=sources.forge,
             branch=branch,
+            shell_env_deny=getattr(store, "runner_only_env", ()),
         )
 
         def set_status(status: TicketStatus, **kw: str) -> None:
