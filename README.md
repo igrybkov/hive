@@ -554,6 +554,37 @@ agent, and the agent's environment comes from an allowlist, so it holds no
 forge token and no cloud credentials. Claude, Copilot and Codex run
 headless today.
 
+#### Artifacts in S3
+
+Set `work.artifacts.backend: s3` to keep artifacts in a bucket, under
+`<prefix>/<ticket-id>/<step>/<round>-<attempt>.md` (and `.log`). It needs
+boto3: install hive with `'hive-cli[s3]'` in place of `hive-cli`.
+hive reads the S3 keys only from `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and (optionally) `AWS_SESSION_TOKEN` in the shell
+that starts hive. It never reads `~/.aws`: agents run as your user and
+could read that file too. Agents get no `AWS_*` variables, and with this
+store shell steps get none either: they run code that agents may have
+edited. Use a key that can only reach this bucket.
+
+The run folder keeps a copy of the artifacts, so agents and
+`hive work show` read them there. If that folder already holds artifacts
+the bucket lacks (say, from the local store), hive refuses to start until
+you move the folder away.
+
+```yaml
+work:
+  artifacts:
+    backend: s3
+    s3: {bucket: agent-work, prefix: hive/, endpoint: https://s3.example.com}
+```
+
+Every write sends `If-None-Match: *`, so an artifact is never overwritten.
+Before a bucket is first used, hive checks that it honors that header: it
+writes a test key twice and needs the second write refused. AWS S3
+passes. Garage (overwrites) and Backblaze B2 (rejects the header) are
+refused. A passed check is remembered in
+`$XDG_STATE_HOME/hive/s3-probes.json`.
+
 #### Where workflows come from
 
 The first match wins, whole. Workflows never merge.

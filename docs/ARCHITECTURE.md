@@ -96,6 +96,7 @@ hive_cli/
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease
             work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror)
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
+            work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder), probe() refusing buckets that overwrite; boto3 imported lazily (extra hive-cli[s3])
             work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)

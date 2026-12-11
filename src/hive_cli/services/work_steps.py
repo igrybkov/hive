@@ -73,6 +73,7 @@ class StepEnv:
     stops: CancelGroup | None = None  # `hive work stop --step`: one step each
     forge: Forge | None = None  # None: actions record a skip
     branch: str = ""
+    shell_env_deny: tuple[str, ...] = ()  # env prefixes shell steps never get
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -547,11 +548,14 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     # Its own owner, so a stop of this step kills this command only.
     owner = proc.Detached() if env.cancel is not None else env.detached
     with env.cancel.on_set(owner.close) if env.cancel else nullcontext():
+        parent = {
+            k: v for k, v in os.environ.items() if not k.startswith(env.shell_env_deny)
+        }
         result = proc.run(
             ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
             cwd=env.worktree,
             timeout=_timeout(env, step),
-            env={**os.environ, **extra},
+            env={**parent, **extra},
             detach=True,  # no terminal: a test that reads keys fails, never waits
             owner=owner,
         )

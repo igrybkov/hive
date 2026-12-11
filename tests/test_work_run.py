@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import CycloptsTestRunner
@@ -832,3 +834,139 @@ def test_a_looped_reviewer_without_resume_starts_fresh_each_round(repo):
     first, second = _reviews(agent)
     assert "--resume" not in first and "--resume" not in second
     assert "review all" in _prompt(second)
+
+
+def _use_s3(repo, monkeypatch, s3):
+    from hive_cli.config import reset_settings
+    from hive_cli.services import work_s3
+
+    (repo / ".hive.yml").write_text(
+        "work:\n  artifacts:\n    backend: s3\n    s3: {bucket: b, prefix: hive/}\n"
+    )
+    reset_settings()
+    boto3 = SimpleNamespace(calls=[])
+
+    def client(service, **kw):
+        boto3.calls.append(sorted(kw))
+        return s3
+
+    boto3.client = client
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+    monkeypatch.setattr(work_s3, "probe_cache", lambda: repo / "probes.json")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    return boto3
+
+
+def test_s3_backend_stores_artifacts_in_the_bucket(repo, monkeypatch):
+    from fake_s3 import FakeS3
+
+    s3 = FakeS3()
+    boto3 = _use_s3(repo, monkeypatch, s3)
+    agent = FakeAgent()
+    report = _run(repo, agent)
+    assert report.finished == "done"
+    keys = s3.keys()
+    assert "hive/1/implement/1-1.md" in keys and "hive/1/verify/test/1-1.log" in keys
+    assert "hive/1/verify/test/2-1.md" in keys
+    assert not [k for k in keys if ".hive-probe" in k]
+    # The run folder mirrors the bucket, for agents and `hive work show`.
+    run_dir = work_local.work_root(repo) / "runs" / "1"
+    assert (run_dir / "implement" / "1-1.md").is_file()
+    # The runner's client gets the keys from its env, never from ~/.aws;
+    # agents never get them (names only).
+    assert "aws_access_key_id" in boto3.calls[0]
+    for call in agent.calls:
+        assert not [k for k in call["env"] if k.startswith("AWS_")]
+
+
+def test_s3_bucket_that_overwrites_is_refused_before_any_step(repo, monkeypatch):
+    from fake_s3 import FakeS3
+
+    from hive_cli.core.errors import HiveError
+
+    _use_s3(repo, monkeypatch, FakeS3("ignore"))
+    agent = FakeAgent()
+    with pytest.raises(HiveError, match="cannot hold hive work artifacts"):
+        _run(repo, agent)
+    assert agent.calls == []
+    tickets = work_local.LocalTickets(work_local.work_root(repo) / "tickets")
+    assert tickets.get("1").status == "ready"
+
+
+def test_s3_bad_object_in_the_next_slot_stops_before_any_step(repo, monkeypatch):
+    from fake_s3 import FakeS3
+
+    from hive_cli.core.errors import HiveError
+
+    s3 = FakeS3()
+    s3.put_object(Bucket="b", Key="hive/1/implement/1-1.md", Body=b"junk")
+    _use_s3(repo, monkeypatch, s3)
+    agent = FakeAgent()
+    with pytest.raises(HiveError, match="hive/1/implement/1-1.md"):
+        _run(repo, agent)
+    assert agent.calls == []
+    tickets = work_local.LocalTickets(work_local.work_root(repo) / "tickets")
+    assert tickets.get("1").status == "ready"
+
+
+def test_s3_mirror_is_checked_under_the_claim(repo, monkeypatch):
+    from fake_s3 import FakeS3
+
+    from hive_cli.core.errors import HiveError
+    from hive_cli.services import work_s3
+
+    _use_s3(repo, monkeypatch, FakeS3())
+    run_dir = work_local.work_root(repo) / "runs" / "1"
+    held = []
+
+    def check(self):
+        held.append(work_local.LocalClaims(run_dir).read() is not None)
+        raise HiveError("stale run folder")
+
+    monkeypatch.setattr(work_s3.S3Store, "check_mirror", check)
+    agent = FakeAgent()
+    with pytest.raises(HiveError, match="stale run folder"):
+        _run(repo, agent)
+    assert held == [True]
+    assert work_local.LocalClaims(run_dir).read() is None  # released
+    assert agent.calls == []
+    tickets = work_local.LocalTickets(work_local.work_root(repo) / "tickets")
+    assert tickets.get("1").status == "ready"
+
+
+def _shell_env_names(monkeypatch) -> list[set[str]]:
+    """Record the env NAMES each shell step gets (never values)."""
+    from hive_cli.core import proc
+
+    seen: list[set[str]] = []
+    real = proc.run
+
+    def spy(argv, *a, **kw):
+        if argv[:1] == ["bash"]:
+            seen.append(set(kw.get("env") or {}))
+        return real(argv, *a, **kw)
+
+    monkeypatch.setattr(proc, "run", spy)
+    return seen
+
+
+def test_s3_shell_steps_get_no_aws_names(repo, monkeypatch):
+    from fake_s3 import FakeS3
+
+    _use_s3(repo, monkeypatch, FakeS3())
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "x")
+    seen = _shell_env_names(monkeypatch)
+    assert _run(repo, FakeAgent()).finished == "done"
+    assert seen
+    for names in seen:
+        assert not [n for n in names if n.startswith("AWS_")]
+        assert "PATH" in names
+
+
+def test_local_shell_steps_keep_aws_names(repo, monkeypatch):
+    # Nothing configured, nothing changes: the local store filters nothing.
+    monkeypatch.setenv("AWS_REGION", "x")
+    seen = _shell_env_names(monkeypatch)
+    assert _run(repo, FakeAgent()).finished == "done"
+    assert seen and all("AWS_REGION" in names for names in seen)

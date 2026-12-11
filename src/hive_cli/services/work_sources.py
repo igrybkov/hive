@@ -13,6 +13,7 @@ inside a step) without any forge credentials.
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +26,7 @@ from ..git import github
 from ..work import artifacts as art
 from ..work import render
 from ..work.ports import ClaimStore, Forge, Ticket, TicketSource
-from . import handoffs, work_github, work_github_claims, work_local
+from . import handoffs, work_github, work_github_claims, work_local, work_s3
 from . import tickets as ticket_refs
 
 MIRROR = ".work/artifacts"
@@ -96,11 +97,6 @@ class Sources:
 def _backend(main_repo: Path) -> tuple[str, Path]:
     cfg = get_settings().work.checked()
     root = work_local.work_root(main_repo, cfg.artifacts.local_dir)
-    if cfg.artifacts.backend == "s3":
-        raise HiveError(
-            "the s3 artifact store is not built yet",
-            hint="use backend: local or forge under work.artifacts",
-        )
     return cfg.artifacts.backend, root
 
 
@@ -122,10 +118,10 @@ def parse_local_ref(ref: str) -> str:
 
 def _local(ticket_id: str, main_repo: Path) -> Sources:
     backend, root = _backend(main_repo)
-    if backend != "local":
+    if backend == "forge":
         raise HiveError(
-            f"the {backend} artifact store needs a forge ticket (gh:owner/repo#N)",
-            hint="use backend: local for local tickets",
+            "the forge artifact store needs a forge ticket (gh:owner/repo#N)",
+            hint="use backend: local or s3 for local tickets",
         )
     tickets = work_local.LocalTickets(root / "tickets")
     run_dir = root / "runs" / ticket_id
@@ -134,8 +130,17 @@ def _local(ticket_id: str, main_repo: Path) -> Sources:
         tickets=tickets,
         claims=work_local.LocalClaims(run_dir),
         forge=None,
-        store=lambda wt, branch: (work_local.LocalStore(run_dir), run_dir),
+        store=lambda wt, branch: (_local_store(ticket_id, run_dir), run_dir),
     )
+
+
+def _local_store(ticket_id: str, run_dir: Path):
+    """The local folder, or s3 (probed here, before any step runs, so a bad
+    bucket costs nothing; its mirror is checked later, under the claim)."""
+    artifacts = get_settings().work.checked().artifacts
+    if artifacts.backend == "s3" and artifacts.s3 is not None:
+        return work_s3.open_store(artifacts.s3, ticket_id, run_dir, os.environ)
+    return work_local.LocalStore(run_dir)
 
 
 def origin_repo(main_repo: Path) -> str | None:
@@ -178,6 +183,11 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
     forge = work_github.GitHubForge(gh, origin or repo)
 
     def store(wt: Path, branch: str):
+        if backend == "s3":
+            raise HiveError(
+                "the s3 artifact store takes local tickets for now",
+                hint="use backend: local or forge for GitHub tickets",
+            )
         if backend == "local":
             run_dir = root / "runs" / f"gh-{repo_key(repo)}-{ref.number}"
             return work_local.LocalStore(run_dir), run_dir

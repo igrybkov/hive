@@ -36,7 +36,7 @@ def work_root(main_repo: Path, override: str | None = None) -> Path:
     return paths.xdg_data_home() / "hive" / "work" / main_repo.name
 
 
-def _write_new(path: Path, text: str) -> None:
+def write_new(path: Path, text: str) -> None:
     """Create `path` with `text`; FileExistsError when it already exists."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -113,7 +113,7 @@ class LocalTickets:
         if labels:
             front["labels"] = list(labels)
         head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
-        _write_new(self._path(ticket_id), f"---\n{head}---\n{body}\n")
+        write_new(self._path(ticket_id), f"---\n{head}---\n{body}\n")
         return self.get(ticket_id)
 
 
@@ -139,9 +139,9 @@ class LocalStore:
     def put(self, artifact: art.Artifact, log: str | None = None) -> str:
         m = artifact.meta
         base = self._base(m.step, m.round, m.attempt)
-        _write_new(base.with_suffix(".md"), art.dump(artifact))
+        write_new(base.with_suffix(".md"), art.dump(artifact))
         if log is not None:
-            _write_new(base.with_suffix(".log"), log)
+            write_new(base.with_suffix(".log"), log)
         return str(base.with_suffix(".md"))
 
     def all(self) -> list[art.Artifact]:
@@ -161,7 +161,7 @@ class LocalStore:
 
     def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
         """The answer to a `needs_input` artifact; written once."""
-        _write_new(self._answer_path(step, round_, attempt), text)
+        write_new(self._answer_path(step, round_, attempt), text)
 
     def answers(self) -> dict[tuple[str, int, int], str]:
         if not self.run_dir.is_dir():
@@ -181,6 +181,9 @@ class LocalStore:
 
     def path_of(self, step: str, round_: int, attempt: int) -> Path:
         return self._base(step, round_, attempt).with_suffix(".md")
+
+    def log_path_of(self, step: str, round_: int, attempt: int) -> Path:
+        return self._base(step, round_, attempt).with_suffix(".log")
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +294,7 @@ class LocalClaims:
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
         claim = new_claim(owner, step, self.clock() + ttl, self.started)
         try:
-            _write_new(self.path, self._text(claim))
+            write_new(self.path, self._text(claim))
             return claim
         except FileExistsError:
             pass
