@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.5.0 (2026-12-11)
+
+### Bug Fixes
+
+- **work**: Keep open questions and old errors out of a restart
+  ([`7c4abbf`](https://github.com/igrybkov/hive/commit/7c4abbfb9ac295c3214c4244b065cb14797c4922))
+
+### Features
+
+- **work**: Retry a stopped run, and restart a block when its workflow or repo changed
+  ([`9f257c7`](https://github.com/igrybkov/hive/commit/9f257c7400b54deb5ecb7f30e33ccae757fe5246))
+
+
 ## v0.4.0 (2026-12-11)
 
 ### Bug Fixes
