@@ -2,6 +2,17 @@
 
 <!-- version list -->
 
+## v0.5.1 (2026-12-11)
+
+### Bug Fixes
+
+- **work**: Isolate shell steps, keep models per agent, keep agent errors, retry interrupted blocks
+  ([`c3bce28`](https://github.com/igrybkov/hive/commit/c3bce28c1ece36b1477a75af4cb33b2209549d54))
+
+- **work**: Kill only a run's own shell steps
+  ([`19350c3`](https://github.com/igrybkov/hive/commit/19350c39af5974b9057fa93f6f8e940f4ea63926))
+
+
 ## v0.5.0 (2026-12-11)
 
 ### Bug Fixes
