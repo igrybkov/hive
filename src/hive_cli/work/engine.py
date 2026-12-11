@@ -419,3 +419,22 @@ def frontier(
         if run.node(step, "", 1, None).status != "passed":
             return step.name
     return None
+
+
+def open_questions(
+    workflow: Workflow,
+    artifacts: Iterable[ArtifactMeta],
+    *,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
+    error_retries: int = 3,
+) -> list[ArtifactMeta]:
+    """The questions the run waits on now: the counted `needs_input`
+    attempt of each step in `advance(...).waiting`. A question a restart
+    dropped, or one that is answered, is not open."""
+    metas = list(artifacts)
+    nxt = advance(workflow, metas, answers=answers, error_retries=error_retries)
+    latest: dict[str, ArtifactMeta] = {}
+    # Within the counted epoch, rounds only grow: the newest is the current.
+    for meta in sorted(current(workflow, metas), key=lambda m: (m.round, m.attempt)):
+        latest[meta.step] = meta
+    return [latest[path] for path in nxt.waiting if path in latest]

@@ -17,7 +17,8 @@ the run stands if:
 block's old results no more (fresh loop rounds, fresh error counts). A
 changed step that already passed before that block is only reported:
 rerunning it is the user's call (`--from STEP`). Old artifacts without a
-fingerprint or tree count as unchanged. A finished run never restarts.
+fingerprint or tree count as unchanged. A finished run never restarts, and
+neither does an open or just-answered question (only `--from` drops it).
 """
 
 from __future__ import annotations
@@ -85,6 +86,16 @@ def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) 
     )
 
 
+def _held_by_a_question(now: engine.Next) -> Plan | None:
+    """No restart while a question is open (answer it, or --from) or just
+    answered (the answer resumes that session): a rerun drops both."""
+    if now.waiting:
+        return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
+    if any(r.answer is not None for r in now.runs):
+        return Plan()
+    return None
+
+
 def _last_trees(metas: Sequence[ArtifactMeta]) -> set[str]:
     """Repo states after the newest steps. `created` has whole seconds, so
     every artifact of the newest second counts."""
@@ -129,9 +140,9 @@ def plan(
     now = engine.advance(
         workflow, artifacts, error_retries=error_retries, answers=answers
     )
-    if now.waiting:
-        # A question is open: restarting would drop it. Answer it, or --from.
-        return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
+    held = _held_by_a_question(now)
+    if held:
+        return held
     if now.finished in ("needs-human", "failed"):
         reasons.append(f"retrying, it stopped ({now.reason})")
     elif _failed_in(counted, stands, workflow):

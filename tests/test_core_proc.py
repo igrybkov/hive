@@ -125,3 +125,19 @@ def test_an_owner_kills_only_its_own_commands():
         worker.join(15)
     assert out["mine"].returncode != 0
     assert (out["theirs"].returncode, out["theirs"].stdout) == (0, "ok\n")
+
+
+def test_a_closed_owner_kills_a_command_that_starts_after_it_closed():
+    # A stop that lands while a shell step is still being spawned: the
+    # command must not run to its end (F7).
+    import time
+
+    from hive_cli.core import proc
+
+    owner = proc.Detached()
+    owner.close()
+    started = time.monotonic()
+    result = proc.run(["sleep", "30"], detach=True, timeout=20, owner=owner)
+    assert result.returncode != 0
+    assert time.monotonic() - started < 5
+    assert not owner

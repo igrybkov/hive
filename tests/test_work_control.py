@@ -11,6 +11,7 @@ import os
 import signal
 import socket
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -195,9 +196,43 @@ class TestAnswer:
         work_run.run("local:1", repo, _opts(AskingAgent({"implement"}), workflow="t"))
         claims = work_local.LocalClaims(_root(repo) / "runs" / "1")
         claims.acquire(work_local.owner_id("other"), "implement", ttl=600)
-        with pytest.raises(HiveError, match="is running"):
+        with pytest.raises(HiveError, match="claimed by"):
             work_control.answer("local:1", "x", repo, _opts(FakeAgent()))
         assert _store(repo).answers() == {}
+
+    def test_a_question_a_restart_dropped_cannot_be_answered(self, repo):
+        _flow(
+            repo,
+            "steps:\n  - name: b\n    steps:\n"
+            "      - {name: plan, agent: claude, mode: interactive, prompt: p}\n"
+            "      - {name: implement, agent: claude, prompt: i}\n",
+        )
+        fake = AskingAgent({"b/implement"})
+        work_run.run("local:1", repo, _opts(fake, workflow="t", headless=True))
+        # Rerun b: it pauses at plan again, and the old question is gone.
+        paused = work_run.run("local:1", repo, _opts(fake, restart_from="b"))
+        assert paused.waiting == ("b/plan",)
+        with pytest.raises(HiveError, match="no question is waiting"):
+            work_control.answer("local:1", "x", repo, _opts(fake))
+        assert _store(repo).answers() == {}
+        assert _ticket(repo).status == "needs-input"  # a refusal changes nothing
+
+    def test_an_answer_after_an_error_resumes_instead_of_restarting(self, repo):
+        _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
+
+        class ErrThenAsk(AskingAgent):
+            def __call__(self, runner, argv, **kw):
+                if not self.calls:
+                    self.calls.append({"step": "implement", "argv": argv})
+                    return StepResult(exit_code=1, got_result=True)
+                return super().__call__(runner, argv, **kw)
+
+        fake = ErrThenAsk({"implement"})
+        work_run.run("local:1", repo, _opts(fake, workflow="t"))
+        report = work_control.answer("local:1", "yes", repo, _opts(fake))
+        assert report.finished == "done"
+        assert fake.calls[-1]["argv"][:3] == ["claude", "--resume", "sess-implement"]
+        assert not [m for m in report.artifacts if m.kind == "restart"]
 
     def test_an_interactive_step_answered_resumes_headless(self, repo):
         _flow(
@@ -226,10 +261,23 @@ class TestStop:
         self._claim(repo, work_local.owner_id("r1"), step="p/a, p/b")
         sent = []
         stopped = work_control.stop(
-            "local:1", repo, step="p/b", kill=lambda pid, sig: sent.append((pid, sig))
+            "local:1", repo, kill=lambda pid, sig: sent.append((pid, sig))
         )
         assert sent == [(os.getpid(), signal.SIGUSR1)]
         assert stopped.steps == ("p/a", "p/b")
+
+    def test_a_named_step_must_run_alone(self, repo):
+        # The signal stops the whole batch: never kill p/a to stop p/b.
+        self._claim(repo, work_local.owner_id("r1"), step="p/a, p/b")
+        sent = []
+        with pytest.raises(HiveError, match="runs together with p/a"):
+            work_control.stop(
+                "local:1", repo, step="p/b", kill=lambda *a: sent.append(a)
+            )
+        assert sent == []
+        self._claim(repo, work_local.owner_id("r1"), step="p/b")
+        work_control.stop("local:1", repo, step="p/b", kill=lambda *a: sent.append(a))
+        assert len(sent) == 1
 
     def test_not_running(self, repo):
         with pytest.raises(HiveError, match="local:1 is not running"):
@@ -284,6 +332,43 @@ class TestStop:
         again = work_run.run("local:1", repo, _opts(FakeAgent(), error_retries=0))
         assert again.finished == "done"
 
+    def test_a_stopped_batch_commits_what_finished(self, repo):
+        _flow(
+            repo,
+            "steps:\n  - name: p\n    parallel:\n"
+            "      - {name: a, agent: claude, prompt: x}\n"
+            "      - {name: b, agent: claude, prompt: y}\n",
+        )
+        cancel = Cancel()
+        b_started = threading.Event()
+
+        def agent(runner, argv, *, cwd, env, **kw):
+            if env["HIVE_WORK_STEP"] == "p/b":
+                b_started.set()
+                cancel.set()
+                return StepResult(exit_code=-9, failed=True, error_kind="stopped")
+            b_started.wait(5)
+            (Path(cwd) / "a.txt").write_text("done\n")
+            Path(env["HIVE_WORK_OUTBOX"]).parent.mkdir(parents=True, exist_ok=True)
+            Path(env["HIVE_WORK_OUTBOX"]).write_text(
+                json.dumps({"verdict": "pass", "summary": "did a"})
+            )
+            return StepResult(exit_code=0, session_id="s-a", got_result=True)
+
+        report = work_run.run(
+            "local:1", repo, _opts(agent, workflow="t", cancel=cancel)
+        )
+        outcomes = {m.step: m.outcome for m in report.artifacts}
+        assert outcomes == {"p/a": "pass", "p/b": "error"}
+        # p/a's pass is final, so its work must be in a commit.
+        tracked = subprocess.run(
+            ["git", "ls-files", "a.txt"],
+            cwd=report.worktree,
+            capture_output=True,
+            text=True,
+        )
+        assert tracked.stdout.strip() == "a.txt"
+
     def test_stop_ends_a_running_shell_step(self, repo):
         import threading
         import time
@@ -335,10 +420,35 @@ class TestApprove:
         assert plan.meta.outcome == "pass"
         assert "approved by a human" in plan.body.lower()
 
-    def test_nothing_paused(self, repo):
+    def test_paused_at_a_question_only(self, repo):
         _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
+        work_run.run("local:1", repo, _opts(AskingAgent({"implement"}), workflow="t"))
         with pytest.raises(HiveError, match="no interactive step is paused"):
-            work_control.approve("local:1", repo, _opts(FakeAgent(), workflow="t"))
+            work_control.approve("local:1", repo, _opts(FakeAgent()))
+
+    @pytest.mark.parametrize("status", ["ready", "in-progress", "failed"])
+    def test_only_a_run_that_paused_can_be_approved(self, repo, status):
+        # A fresh ticket whose first step is interactive, or a stopped run,
+        # has not paused there: approving would skip a step nobody saw.
+        _flow(repo, PLAN_FLOW)
+        tickets = work_local.LocalTickets(_root(repo) / "tickets")
+        tickets.set_status("1", status, workflow="t")
+        fake = FakeAgent()
+        with pytest.raises(HiveError, match=f"not paused \\(it is {status}\\)"):
+            work_control.approve("local:1", repo, _opts(fake))
+        assert _store(repo).all() == [] and fake.calls == []
+
+    def test_an_approval_counts_after_a_restart(self, repo):
+        _flow(repo, PLAN_FLOW)
+        fake = FakeAgent()
+        work_run.run("local:1", repo, _opts(fake, workflow="t", headless=True))
+        paused = work_run.run("local:1", repo, _opts(fake, restart_from="plan"))
+        assert paused.waiting == ("plan",)
+        approved, report = work_control.approve("local:1", repo, _opts(fake))
+        assert approved == ["plan"]
+        assert report.finished == "done"
+        plan = [m for m in report.artifacts if m.step == "plan"][-1]
+        assert plan.epoch == 2  # stamped like any step, so the engine counts it
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +460,7 @@ class TestResume:
     def test_continues_runs_in_flight_only(self, repo):
         _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
         tickets = work_local.LocalTickets(_root(repo) / "tickets")
-        for title in ("Live", "Asked", "Finished", "Fresh"):
+        for title in ("Live", "Asked", "Finished", "Fresh", "Human", "Failed"):
             tickets.create(title, "x")
         # 1: a runner crashed mid-run (in-progress, its pid is gone).
         work_run.run("local:1", repo, _opts(AskingAgent({"implement"}), workflow="t"))
@@ -364,6 +474,10 @@ class TestResume:
         live.acquire(work_local.owner_id("live"), "implement", 600)
         tickets.set_status("3", "needs-input")
         tickets.set_status("4", "done")
+        # Rerunning these retries their stopped block, a paid retry: that
+        # stays an explicit `hive work <ticket>`.
+        tickets.set_status("6", "needs-human")
+        tickets.set_status("7", "failed")
         fake = FakeAgent()
         results = work_control.resume_all(repo, lambda: _opts(fake))
         by_ref = {r.ref: r for r in results}

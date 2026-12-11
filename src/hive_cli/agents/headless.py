@@ -13,6 +13,7 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from ..core import proc as core_proc
 from ..core import trace
 from ..core.cancel import Cancel
 from .runner import AgentEvent, AgentRunner, StepResult, StopStep
@@ -32,6 +33,9 @@ def _start(argv, cwd, env, err) -> subprocess.Popen | StepResult:
             stderr=err,
             text=True,
             bufsize=1,
+            # Its own group: a stop or a timeout kills the agent's tools with
+            # it (they would edit on, and hold the stdout pipe open).
+            start_new_session=True,
         )
     except OSError as exc:
         return StepResult(
@@ -49,11 +53,16 @@ def _pump(proc, runner, result, on_event) -> StopStep | None:
                 result.absorb(event)
                 on_event(event)
     except StopStep as stop:
-        proc.kill()
+        _kill(proc)
         proc.wait()
         return stop
     proc.wait()
     return None
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """The agent and every process it started (they share its group)."""
+    core_proc.kill_group(proc.pid)
 
 
 def _kill_on_cancel(
@@ -61,7 +70,7 @@ def _kill_on_cancel(
 ) -> contextlib.AbstractContextManager[None]:
     def stop() -> None:
         cancelled.set()
-        proc.kill()
+        _kill(proc)
 
     return cancel.on_set(stop)
 
@@ -101,11 +110,11 @@ def run(
         result = StepResult(exit_code=0)
         timed_out = threading.Event()
 
-        def _kill() -> None:
+        def _expire() -> None:
             timed_out.set()
-            proc.kill()
+            _kill(proc)
 
-        timer = threading.Timer(timeout, _kill) if timeout else None
+        timer = threading.Timer(timeout, _expire) if timeout else None
         if timer:
             timer.daemon = True
             timer.start()

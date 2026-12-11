@@ -1,8 +1,11 @@
 """Run control for `hive work`: answer, approve, stop, resume, attach, new.
 
 Each command records what the user decided (an answer, an approval) next to
-the run's artifacts, then continues the run through `work_run.run`. Nothing
-else holds state: the engine reads the record on its next `advance`.
+the run's artifacts, then continues the run through `work_run.run`. Both are
+recorded by that run while it holds the ticket's claim, so no other runner
+can start the same attempt meanwhile; an approval is stamped with the run's
+epoch like any step. Nothing else holds state: the engine reads the record
+on its next `advance`.
 
 `stop` signals the runner that owns the ticket's claim (host, pid) with
 SIGUSR1. SIGTERM stays a crash: a shutdown leaves the ticket `in-progress`
@@ -18,7 +21,7 @@ import os
 import signal
 import socket
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..agents import runners as agent_runners
@@ -27,10 +30,9 @@ from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.models import Workflow
 from ..work.ports import Ticket
 from . import work_local, work_run
-
-APPROVED = "## Summary\n\nApproved by a human: the step was skipped.\n"
 
 
 @dataclass(frozen=True)
@@ -58,32 +60,9 @@ def _live_claim(run: _Run):
     return claim if claim and not run.claims.stale(claim) else None
 
 
-def _ensure_idle(run: _Run) -> None:
-    claim = _live_claim(run)
-    if claim:
-        raise HiveError(
-            f"{run.ticket.ref} is running ({claim.owner}, step {claim.step})",
-            hint="wait until it pauses, or stop it with `hive work stop`",
-        )
-
-
 # ---------------------------------------------------------------------------
 # Questions and answers
 # ---------------------------------------------------------------------------
-
-
-def open_questions(
-    found: list[Artifact], answers: Mapping[tuple[str, int, int], str]
-) -> list[ArtifactMeta]:
-    """Steps whose latest attempt asked a question nobody answered yet."""
-    latest: dict[str, ArtifactMeta] = {}
-    for item in sorted(found, key=lambda a: (a.meta.round, a.meta.attempt)):
-        latest[item.meta.step] = item.meta
-    return [
-        m
-        for m in latest.values()
-        if m.outcome == "needs_input" and m.key not in answers
-    ]
 
 
 def _pick_question(asked: list[ArtifactMeta], step: str | None) -> ArtifactMeta:
@@ -115,14 +94,25 @@ def answer(
     step resumes its own session with the answer as the next message."""
     if not text.strip():
         raise HiveError("the answer is empty")
-    run = _open(ref, main_repo)
-    _ensure_idle(run)
-    asked = _pick_question(open_questions(run.store.all(), run.store.answers()), step)
-    try:
-        run.store.put_answer(asked.step, asked.round, asked.attempt, text)
-    except FileExistsError as exc:
-        raise HiveError(f"step {asked.step} was answered already") from exc
-    return work_run.run(run.ticket.ref, main_repo, opts)
+
+    def record(store: work_local.LocalStore, model: Workflow) -> None:
+        # Under the run's claim: only a question the run waits on now (not
+        # one a restart dropped) gets the answer.
+        asked = _pick_question(
+            engine.open_questions(
+                model,
+                [a.meta for a in store.all()],
+                answers=store.answers(),
+                error_retries=opts.error_retries,
+            ),
+            step,
+        )
+        try:
+            store.put_answer(asked.step, asked.round, asked.attempt, text)
+        except FileExistsError as exc:
+            raise HiveError(f"step {asked.step} was answered already") from exc
+
+    return work_run.run(ref, main_repo, replace(opts, record=record))
 
 
 # ---------------------------------------------------------------------------
@@ -133,10 +123,15 @@ def answer(
 def approve(
     ref: str, main_repo: Path, opts: work_run.Options
 ) -> tuple[list[str], work_run.RunReport]:
-    """Skip every paused interactive step (stored as `pass`, approved by a
-    human), then continue the run."""
+    """Skip every interactive step the run paused at (stored as `pass`,
+    approved by a human), then continue the run. Only a run that paused
+    (`needs-input`) qualifies: a fresh or stopped one never showed the step."""
     run = _open(ref, main_repo)
-    _ensure_idle(run)
+    if run.ticket.status != "needs-input":
+        raise HiveError(
+            f"{run.ticket.ref} is not paused (it is {run.ticket.status})",
+            hint=f"start or continue it with `hive work {run.ticket.ref}` first",
+        )
     found = run.store.all()
     source, model = work_run.load_workflow(run.ticket, main_repo, opts, found)
     nxt = engine.advance(
@@ -148,19 +143,9 @@ def approve(
     paused = work_run.interactive_pending(nxt.runs, model.defaults, headless=False)
     if not paused:
         raise HiveError(f"no interactive step is paused in {run.ticket.ref}")
-    for step in paused:
-        meta = ArtifactMeta(
-            ticket=run.ticket.ref,
-            workflow=source.name,
-            step=step.path,
-            kind=step.kind,
-            round=step.round,
-            attempt=step.attempt,
-            outcome="pass",
-        )
-        run.store.put(Artifact(meta=meta, body=APPROVED))
-    report = work_run.run(run.ticket.ref, main_repo, opts)
-    return [r.path for r in paused], report
+    names = frozenset(r.path for r in paused)
+    report = work_run.run(run.ticket.ref, main_repo, replace(opts, approve=names))
+    return list(report.approved), report
 
 
 # ---------------------------------------------------------------------------
@@ -199,6 +184,13 @@ def stop(
     steps = tuple(s for s in claim.step.split(", ") if s)
     if step and step not in steps:
         raise HiveError(f"step {step} is not running (running: {', '.join(steps)})")
+    others = [s for s in steps if s != step]
+    if step and others:
+        raise HiveError(
+            f"step {step} runs together with {', '.join(others)}, and a stop "
+            "ends the whole batch",
+            hint="stop without --step to stop them all",
+        )
     kill(pid, signal.SIGUSR1)
     return Stopped(run.ticket.ref, claim.owner, pid, steps)
 
@@ -221,7 +213,8 @@ def resume_all(
 ) -> list[Resumed]:
     """Continue every `in-progress` run whose runner is gone (a crash, a
     closed terminal, a reboot), one after another. Paused and stopped runs
-    wait for the user (answer, approve, or `hive work <ticket>`)."""
+    wait for the user (answer, approve, or `hive work <ticket>`), and so do
+    needs-human and failed ones: rerunning them is a paid retry."""
     _, tickets = work_run.local_sources(main_repo)
     out = []
     for ticket in tickets.list("in-progress"):
@@ -258,7 +251,7 @@ class Attach:
 
 
 def _session_meta(
-    found: list[Artifact], answers: Mapping[tuple[str, int, int], str], step: str | None
+    found: list[Artifact], asked: list[ArtifactMeta], step: str | None
 ) -> ArtifactMeta:
     """`step`'s latest session; else the open question; else the latest."""
     with_session = sorted(
@@ -270,7 +263,7 @@ def _session_meta(
         if not match:
             raise HiveError(f"no agent session for step {step} yet")
         return match[-1]
-    asked = [m for m in open_questions(found, answers) if m.session_id and m.agent]
+    asked = [m for m in asked if m.session_id and m.agent]
     if asked:
         return asked[0]
     if not with_session:
@@ -286,7 +279,15 @@ def attach(
 ) -> Attach:
     """The argv that reopens a step's agent session as an interactive chat."""
     run = _open(ref, main_repo)
-    meta = _session_meta(run.store.all(), run.store.answers(), step)
+    found = run.store.all()
+    asked: list[ArtifactMeta] = []
+    if step is None:
+        _, model = work_run.load_workflow(
+            run.ticket, main_repo, work_run.Options(), found
+        )
+        metas = [a.meta for a in found]
+        asked = engine.open_questions(model, metas, answers=run.store.answers())
+    meta = _session_meta(found, asked, step)
     assert meta.session_id and meta.agent  # _session_meta filtered on them
     runner = (runners or agent_runners.RUNNERS)[meta.agent]
     branch = work_run.branch_for(run.ticket)

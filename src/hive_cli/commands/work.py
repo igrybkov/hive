@@ -428,7 +428,8 @@ def approve(ticket: str) -> None:
             approved, report = work_control.approve(ticket, root, opts)
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(f"Approved: {', '.join(approved)}\n")
+    done = ", ".join(approved) or "nothing (the run moved on meanwhile)"
+    sys.stdout.write(f"Approved: {done}\n")
     _report(report)
 
 

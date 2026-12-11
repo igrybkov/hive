@@ -7,6 +7,8 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
     runs/<id>/<step path>/<round>-<attempt>.log  full step log
     runs/<id>/<step path>/<round>-<attempt>.answer.txt  the user's answer
     runs/<id>/claim.json                    who runs this ticket now
+
+`Heartbeat` keeps a running ticket's claim alive.
 """
 
 from __future__ import annotations
@@ -14,11 +16,13 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 
 import yaml
 
+from ..agents.runner import AgentEvent
 from ..core import paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
@@ -305,3 +309,45 @@ class LocalClaims:
         current = self.read()
         if current and current.owner == claim.owner:
             self.path.unlink(missing_ok=True)
+
+
+CLAIM_TTL = 15 * 60
+
+
+class Heartbeat:
+    """Keeps the claim alive while steps run (a step can outlast the TTL),
+    and records each agent's session id in it as soon as it is known."""
+
+    def __init__(self, claims: LocalClaims, claim, ttl: float = CLAIM_TTL):
+        self.claims = claims
+        self.claim = claim
+        self.ttl = ttl
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def renew(self, **changes: str | None) -> None:
+        with self._lock:
+            self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+
+    def on_event(self, step: str, event: AgentEvent) -> None:
+        if event.kind == "session" and event.session_id:
+            self.renew(session_id=event.session_id)
+
+    def _beat(self) -> None:
+        while not self._stop.wait(self.ttl / 3):
+            try:
+                self.renew()
+            except HiveError:
+                return  # taken over: the next renew() between steps raises
+
+    def __enter__(self) -> Heartbeat:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()

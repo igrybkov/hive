@@ -342,7 +342,7 @@ def test_failed_commit_is_an_error_not_silent(repo):
 def test_heartbeat_renews_and_records_session(tmp_path):
     claims = work_local.LocalClaims(tmp_path)
     claim = claims.acquire("me:1:r", "implement", ttl=0.3)
-    beat = work_run.Heartbeat(claims, claim, ttl=0.3)
+    beat = work_local.Heartbeat(claims, claim, ttl=0.3)
     first = claims.read().expires
     with beat:
         import time

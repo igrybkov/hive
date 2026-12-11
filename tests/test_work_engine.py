@@ -11,7 +11,14 @@ from collections.abc import Callable
 import yaml
 
 from hive_cli.work.artifacts import ArtifactMeta, Finding
-from hive_cli.work.engine import RESTART_STEP, Next, advance, current, frontier
+from hive_cli.work.engine import (
+    RESTART_STEP,
+    Next,
+    advance,
+    current,
+    frontier,
+    open_questions,
+)
 from hive_cli.work.models import Workflow
 
 Script = Callable[[str, int, int], str]  # (path, round, attempt) -> outcome
@@ -535,3 +542,47 @@ def test_stopped_attempts_do_not_count_as_errors():
     _with(found, "a", "error")
     _with(found, "a", "error")
     assert advance(workflow, found, error_retries=1).finished == "needs-human"
+
+
+# --- open questions: what `hive work answer` and `attach` may pick
+
+B_STEPS = "      - {name: plan, prompt: p}\n      - {name: implement, prompt: i}\n"
+LOOPED = (
+    "steps:\n  - name: v\n    loop: {max: 3}\n    steps:\n"
+    "      - {name: check, prompt: c}\n"
+)
+
+
+def test_open_questions_are_the_waiting_attempts():
+    arts = [meta("plan", 1, 1, "pass"), meta("plan", 1, 2, "needs_input")]
+    (asked,) = open_questions(wf(TWO), arts)
+    assert asked.key == ("plan", 1, 2)
+    assert open_questions(wf(TWO), arts, answers={("plan", 1, 2): "x"}) == []
+
+
+def test_a_question_a_restart_dropped_is_not_open():
+    flow = wf("steps:\n  - name: b\n    steps:\n" + B_STEPS)
+    arts = [meta("b/plan", 1, 1, "pass"), meta("b/implement", 1, 1, "needs_input")]
+    assert [m.step for m in open_questions(flow, arts)] == ["b/implement"]
+    # Rerun from b: plan is pending again, the old question no longer counts.
+    assert open_questions(flow, [*arts, restart(2, "b")]) == []
+
+
+def test_an_old_epochs_higher_round_does_not_hide_a_new_question():
+    flow = wf(LOOPED)
+    old = meta("v/check", 3, 1, "fail", "shell")
+    new = meta("v/check", 1, 2, "needs_input").model_copy(update={"epoch": 2})
+    (asked,) = open_questions(flow, [old, restart(2, "v"), new])
+    assert asked.key == ("v/check", 1, 2)
+
+
+def test_the_open_question_is_in_the_current_round():
+    flow = wf(LOOPED.replace("loop: {max: 3}", "loop: {max: 3, fix: {prompt: f}}"))
+    arts = [
+        meta("v/check", 1, 1, "fail"),
+        meta("v/check", 1, 2, "fail"),
+        meta("v/fix", 1, 1, "pass", "fix"),
+        meta("v/check", 2, 1, "needs_input"),
+    ]
+    (asked,) = open_questions(flow, arts, answers={})
+    assert asked.key == ("v/check", 2, 1)

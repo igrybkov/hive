@@ -130,3 +130,22 @@ def test_an_answered_question_is_not_waiting():
     asked = [STOPPED[0], meta("verify/lint", "needs_input", "l1", "t1")]
     chosen = plan(FLOW, asked, PRINTS, "t1", answers={("verify/lint", 1, 1): "yes"})
     assert chosen == plan(FLOW, [], {}, "")
+
+
+def test_an_answered_question_is_never_restarted_away():
+    # The agent errored once, then asked on its retry. Answering it must
+    # resume that session, not rerun the block as "interrupted after a
+    # failure" or for a changed repo.
+    errored = meta("verify/lint", "error", "l1", "t1")
+    asked = meta("verify/lint", "needs_input", "l1", "t1").model_copy(
+        update={"attempt": 2}
+    )
+    chosen = plan(
+        FLOW,
+        [STOPPED[0], errored, asked],
+        PRINTS,
+        "t2",
+        answers={("verify/lint", 1, 2): "yes"},
+    )
+    assert chosen.restart_from is None
+    assert chosen.warnings == []
