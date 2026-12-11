@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.7.0 (2026-12-11)
+
+### Features
+
+- **work**: Ask, answer, stop, approve, resume, attach and new
+  ([#25](https://github.com/igrybkov/hive/pull/25),
+  [`f059df3`](https://github.com/igrybkov/hive/commit/f059df3ed9a6c7700dd38a66b7fd3727dc515137))
+
+
 ## v0.6.0 (2026-12-11)
 
 ### Features
