@@ -71,7 +71,8 @@ hive_cli/
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
-           ports.py (TicketSource / ArtifactStore protocols, Ticket, Claim)
+           ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest)
+           comments.py (forge comment codec: hidden `hive:<kind>` markers, <details> bodies, split over 65,536 chars, status table)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
            zellij/       backend.py (CLI calls), kdl.py (render TabSpec/SessionSpec), keybinds.py (render keybind block)
@@ -91,6 +92,10 @@ hive_cli/
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file), Heartbeat (keeps a claim alive)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
+            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only), GitHubForge (push, draft PR, ready, PR history)
+            work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease
+            work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror)
+            work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
             work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)

@@ -499,7 +499,8 @@ Drive tickets through agent workflows.
 │ workflows  List workflow names and the file each resolves to (first match wins).                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder).        │
+│ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder), or a   │
+│                  GitHub issue: gh:owner/repo#N, #N or N.                                         │
 │ --workflow -w    Workflow name.                                                                  │
 │ --headless       Run interactive steps headless too. [default: False]                            │
 │ --from           Rerun from this top-level step.                                                 │

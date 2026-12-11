@@ -37,6 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Literal
 
 from .actions import ActionStepBase
@@ -333,6 +334,18 @@ def backoff(runs: Iterable[tuple[str, int]], metas: Iterable[ArtifactMeta]) -> f
     if not counted:
         return 0.0
     return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
+
+
+def agent_pauses(metas: Iterable[ArtifactMeta], now: float) -> dict[str, float]:
+    """Agents waiting for a usage limit to reset: agent -> reset (epoch s).
+    The limit belongs to the account, so it pauses every step of that agent."""
+    out: dict[str, float] = {}
+    for m in metas:
+        if m.outcome == "error" and m.retry_at and m.agent:
+            at = datetime.fromisoformat(m.retry_at.replace("Z", "+00:00")).timestamp()
+            if at > now:
+                out[m.agent] = max(out.get(m.agent, 0.0), at)
+    return out
 
 
 def _merge_parallel(states: Sequence[_State]) -> _State:

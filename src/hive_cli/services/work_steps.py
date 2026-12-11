@@ -35,8 +35,9 @@ from ..work.artifacts import STOPPED, Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
 from ..work.engine import RunStep
 from ..work.models import Defaults, agent_of, effort_of, model_of
+from ..work.ports import Forge
 from ..work.preamble import DEFAULT_PREAMBLE
-from . import handoffs
+from . import handoffs, work_actions
 
 OUTBOX = ".work/outbox"
 DEFAULT_TIMEOUT = 30 * 60
@@ -70,6 +71,8 @@ class StepEnv:
     clock: Callable[[], float] = time.time
     cancel: Cancel | None = None  # `hive work stop`: kills running agents
     stops: CancelGroup | None = None  # `hive work stop --step`: one step each
+    forge: Forge | None = None  # None: actions record a skip
+    branch: str = ""
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -98,6 +101,9 @@ def _context(env: StepEnv, run: RunStep, step_vars: dict[str, str]) -> dict:
         for f in run.feedback
     ]
     ctx["findings"] = [x.model_dump() for f in run.feedback for x in f.findings]
+    pr = work_actions.pr_context(env.forge, env.branch)
+    if pr:
+        ctx["pr"] = pr
     return ctx
 
 
@@ -117,20 +123,6 @@ def _prompt_text(env: StepEnv, step: Any) -> str:
     return (env.workflow_folder / step.prompt_file).read_text(encoding="utf-8")
 
 
-def translate_slash(prompt: str, agent: str, skill_dirs: list[Path]) -> str:
-    """`/name args` in the form each agent understands."""
-    name = skills.slash_name(prompt)
-    if not name:
-        return prompt
-    rest = prompt.strip()[len(name) + 1 :]
-    if agent == "codex":
-        return f"${name}{rest}"
-    if agent == "copilot":
-        body = skills.skill_body(name, skill_dirs)
-        return f"{body}\n{rest.strip()}" if body else prompt
-    return prompt
-
-
 def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
     preamble = _render(env, _preamble(env), ctx)
     prompt = _render(env, _prompt_text(env, run.step), ctx)
@@ -142,7 +134,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
             home=Path.home(),
         )
         # A slash command only expands at the very start of the prompt.
-        return f"{translate_slash(prompt, agent, dirs).rstrip()}\n\n{preamble}"
+        return f"{skills.translate_slash(prompt, agent, dirs).rstrip()}\n\n{preamble}"
     return f"{preamble}\n{prompt}"
 
 
@@ -578,10 +570,18 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
 
 
 def run_action(env: StepEnv, run: RunStep) -> tuple[Artifact, None]:
-    """Actions need a forge. With none, record a skip so a local run can end
-    at a branch plus a report."""
-    body = f"## Summary\n\nSkipped `{run.step.action}`: no forge is configured.\n"
-    return Artifact(meta=_meta(env, run, "pass"), body=body), None
+    """Actions run through the forge (work_actions); with none, a skip."""
+    ctx = _context(env, run, step_vars(env, run))
+    got = work_actions.execute(
+        env.forge,
+        run.step,
+        worktree=env.worktree,
+        branch=env.branch,
+        base=env.base_ctx["repo"]["default_branch"],
+        render=lambda text: _render(env, text, ctx),
+    )
+    body = f"## Summary\n\n{got.summary}\n"
+    return Artifact(meta=_meta(env, run, got.outcome), body=body), None
 
 
 def execute(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:

@@ -50,6 +50,21 @@ def slugify(text: str, limit: int = 48) -> str:
     return slug[:limit].rstrip("-") or "ticket"
 
 
+BRANCH_PREFIX = {"github": "gh"}  # matches the issue picker's gh-<n>-...
+
+
+def branch_prefix(source: str, ticket_id: str, scope: str = "") -> str:
+    """What every branch of a ticket starts with: `<source>-[<scope>-]<id>-`
+    (`gh-` for GitHub; scope names an issue's repo when it is not origin)."""
+    prefix = BRANCH_PREFIX.get(source, source)
+    return f"{prefix}-{scope}-{ticket_id}-" if scope else f"{prefix}-{ticket_id}-"
+
+
+def branch_name(source: str, ticket_id: str, title: str, scope: str = "") -> str:
+    """A new branch for a ticket: its prefix plus a slug of the title."""
+    return branch_prefix(source, ticket_id, scope) + slugify(title, 32)
+
+
 @dataclass(frozen=True)
 class RepoVars:
     root: str

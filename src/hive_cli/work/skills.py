@@ -87,3 +87,17 @@ def skill_body(name: str, dirs: list[Path]) -> str | None:
                 text = text[4:].partition("\n---\n")[2]
             return text.strip()
     return None
+
+
+def translate_slash(prompt: str, agent: str, skill_dirs: list[Path]) -> str:
+    """`/name args` in the form each agent understands."""
+    name = slash_name(prompt)
+    if not name:
+        return prompt
+    rest = prompt.strip()[len(name) + 1 :]
+    if agent == "codex":
+        return f"${name}{rest}"
+    if agent == "copilot":
+        body = skill_body(name, skill_dirs)
+        return f"{body}\n{rest.strip()}" if body else prompt
+    return prompt

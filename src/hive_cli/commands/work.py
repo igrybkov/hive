@@ -184,13 +184,14 @@ def start(
 
     Each step writes an artifact, so a stopped run continues where it left
     off. If the workflow or the repo changed since then, the block where the
-    run stopped starts over. Without a forge the run ends at a local branch
-    plus this report.
+    run stopped starts over. GitHub tickets push the branch and open a draft
+    PR; without a forge the run ends at a local branch plus this report.
 
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID (a markdown file in the work tickets folder).
+        Ticket reference: local:ID (a markdown file in the work tickets
+        folder), or a GitHub issue: gh:owner/repo#N, #N or N.
     """
     from ..services import work_run
 

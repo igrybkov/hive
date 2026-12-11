@@ -13,6 +13,7 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -26,7 +27,7 @@ from ..agents.runner import AgentEvent
 from ..core import paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
-from ..work.ports import Claim, StoreCapabilities, Ticket, TicketStatus
+from ..work.ports import Claim, ClaimStore, StoreCapabilities, Ticket, TicketStatus
 
 
 def work_root(main_repo: Path, override: str | None = None) -> Path:
@@ -218,6 +219,35 @@ def owner_parts(owner: str) -> tuple[str, int] | None:
     return host, int(pid)
 
 
+def claim_stale(claim: Claim, *, now: float, host: str, alive, started) -> bool:
+    """May this claim be taken over? Past its expiry, or, on this host, when
+    its process is gone: the pid is dead, or alive with another start time."""
+    if claim.expires <= now:
+        return True
+    parts = owner_parts(claim.owner)
+    if not parts or parts[0] != host:
+        return False  # another host: only expiry counts
+    pid = parts[1]
+    if not alive(pid):
+        return True
+    if claim.started is None:
+        return False
+    current = started(pid)
+    # Unknown now (ps failed): not proof of anything, so not stale.
+    return current is not None and current != claim.started
+
+
+def new_claim(owner: str, step: str, expires: float, started) -> Claim:
+    """A claim with the owner's process start time (read through `started`)."""
+    parts = owner_parts(owner)
+    return Claim(
+        owner=owner,
+        step=step,
+        expires=expires,
+        started=started(parts[1]) if parts else None,
+    )
+
+
 class LocalClaims:
     """A lock file created with O_EXCL. A claim may be taken over when it is
     past its expiry, or, on this host, when its process is gone: the pid is
@@ -250,26 +280,16 @@ class LocalClaims:
         return json.dumps(claim.__dict__)
 
     def stale(self, claim: Claim) -> bool:
-        if claim.expires <= self.clock():
-            return True
-        parts = owner_parts(claim.owner)
-        if not parts or parts[0] != self.host:
-            return False  # another host: only expiry counts
-        pid = parts[1]
-        if not self.alive(pid):
-            return True
-        if claim.started is None:
-            return False
-        now = self.started(pid)
-        # Unknown now (ps failed): not proof of anything, so not stale.
-        return now is not None and now != claim.started
+        return claim_stale(
+            claim,
+            now=self.clock(),
+            host=self.host,
+            alive=self.alive,
+            started=self.started,
+        )
 
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
-        parts = owner_parts(owner)
-        started = self.started(parts[1]) if parts else None
-        claim = Claim(
-            owner=owner, step=step, expires=self.clock() + ttl, started=started
-        )
+        claim = new_claim(owner, step, self.clock() + ttl, self.started)
         try:
             _write_new(self.path, self._text(claim))
             return claim
@@ -316,38 +336,63 @@ CLAIM_TTL = 15 * 60
 
 class Heartbeat:
     """Keeps the claim alive while steps run (a step can outlast the TTL),
-    and records each agent's session id in it as soon as it is known."""
+    and records each agent's session id in it as soon as it is known. A
+    claim lost while steps run is kept in `lost`. `check()` raises it, or
+    the end of the last confirmed lease (a renewal that failed for a while),
+    before every commit and every write to the store."""
 
-    def __init__(self, claims: LocalClaims, claim, ttl: float = CLAIM_TTL):
+    def __init__(self, claims: ClaimStore, claim: Claim, ttl: float = CLAIM_TTL):
         self.claims = claims
         self.claim = claim
         self.ttl = ttl
+        self.clock = getattr(claims, "clock", time.time)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.lost: HiveError | None = None
+        self._depth = 0
 
     def renew(self, **changes: str | None) -> None:
         with self._lock:
-            self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+            self.check()
+            try:
+                self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+            except HiveError as exc:
+                self.lost = exc
+                raise
+
+    def check(self) -> None:
+        if self.lost is None and self.claim.expires <= self.clock():
+            self.lost = HiveError(
+                "this ticket's claim expired: it could not be renewed"
+            )
+        if self.lost is not None:
+            raise HiveError(f"stopped: {self.lost}")
 
     def on_event(self, step: str, event: AgentEvent) -> None:
         if event.kind == "session" and event.session_id:
-            self.renew(session_id=event.session_id)
+            with contextlib.suppress(HiveError):  # kept in `lost`
+                self.renew(session_id=event.session_id)
 
     def _beat(self) -> None:
         while not self._stop.wait(self.ttl / 3):
             try:
                 self.renew()
             except HiveError:
-                return  # taken over: the next renew() between steps raises
+                return  # kept in `lost`; check() raises it
 
     def __enter__(self) -> Heartbeat:
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._beat, daemon=True)
-        self._thread.start()
+        """Start renewing; nested `with beat:` blocks share one thread."""
+        self._depth += 1
+        if self._depth == 1:
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._beat, daemon=True)
+            self._thread.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join()
+        self._depth -= 1
+        if self._depth == 0:
+            self._stop.set()
+            if self._thread:
+                self._thread.join()

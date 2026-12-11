@@ -20,7 +20,7 @@ from ..work import validate as wf_validate
 from ..work.lookup import WorkflowSource
 from ..work.render import Rendered, RepoVars, TicketVars
 from ..work.validate import LoadedWorkflow
-from . import tickets
+from . import tickets, work_sources
 
 _REPO_IN_URL = re.compile(r"github\.com/(?P<repo>[^/]+/[^/]+)/issues/")
 
@@ -43,9 +43,11 @@ def validate(path: Path | None, repo_root: Path | None) -> list[LoadedWorkflow]:
     return [wf_validate.load_workflow(s, repo_root=repo_root) for s in winners]
 
 
-def ticket_branch(ticket: TicketVars) -> str:
-    """The branch the issue picker would suggest: gh-<n>-<slug>."""
-    return f"gh-{ticket.id}-{ticket.slug}"
+def ticket_branch(ticket: TicketVars, main_repo: Path) -> str:
+    """The branch a run of this ticket uses (see work_sources.ticket_branch)."""
+    return work_sources.ticket_branch(
+        ticket.source, ticket.ref, ticket.id, ticket.title, main_repo
+    )
 
 
 def ticket_vars(view: tickets.TicketView) -> TicketVars:
@@ -53,7 +55,7 @@ def ticket_vars(view: tickets.TicketView) -> TicketVars:
     if not repo:
         match = _REPO_IN_URL.search(view.url)
         repo = match["repo"] if match else None
-    ref = f"gh:{repo}#{view.ref.number}" if repo else f"#{view.ref.number}"
+    ref = f"gh:{repo.lower()}#{view.ref.number}" if repo else f"#{view.ref.number}"
     return TicketVars(
         id=str(view.ref.number),
         ref=ref,
@@ -100,7 +102,9 @@ def preview(ref: str, main_repo: Path, workflow: str | None = None) -> Preview:
         root=str(main_repo),
         default_branch=git.get_default_branch(main_repo),
         worktree=str(
-            worktree_paths.compute_worktree_path(ticket_branch(ticket), main_repo)
+            worktree_paths.compute_worktree_path(
+                ticket_branch(ticket, main_repo), main_repo
+            )
         ),
     )
     base = render.base_context(ticket, repo, sources[0])
