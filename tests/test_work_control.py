@@ -234,6 +234,25 @@ class TestAnswer:
         assert fake.calls[-1]["argv"][:3] == ["claude", "--resume", "sess-implement"]
         assert not [m for m in report.artifacts if m.kind == "restart"]
 
+    def test_an_interactive_sibling_does_not_hold_back_the_answer(self, repo):
+        _flow(
+            repo,
+            "steps:\n  - name: p\n    parallel:\n"
+            "      - {name: a, agent: claude, prompt: x}\n"
+            "      - {name: b, agent: claude, mode: interactive, prompt: y}\n",
+        )
+        fake = AskingAgent({"p/a"}, results={"p/b": StepResult(exit_code=1)})
+        # Headless: a asks, b errors (no retries left in this run).
+        work_run.run(
+            "local:1", repo, _opts(fake, workflow="t", headless=True, error_retries=0)
+        )
+        report = work_control.answer("local:1", "go", repo, _opts(fake))
+        resumed = fake.calls[-1]
+        assert resumed["step"] == "p/a"
+        assert resumed["argv"][:3] == ["claude", "--resume", "sess-p/a"]
+        # Then only b's pane is left: the run pauses there.
+        assert report.waiting == ("p/b",)
+
     def test_an_interactive_step_answered_resumes_headless(self, repo):
         _flow(
             repo,
@@ -344,6 +363,7 @@ class TestStop:
 
         def agent(runner, argv, *, cwd, env, **kw):
             if env["HIVE_WORK_STEP"] == "p/b":
+                (Path(cwd) / "b_half.txt").write_text("half\n")  # before the stop
                 b_started.set()
                 cancel.set()
                 return StepResult(exit_code=-9, failed=True, error_kind="stopped")
@@ -368,6 +388,21 @@ class TestStop:
             text=True,
         )
         assert tracked.stdout.strip() == "a.txt"
+        # b's half-done edits ride along, and the commit says so.
+        body = subprocess.run(
+            ["git", "log", "-1", "--format=%B"],
+            cwd=report.worktree,
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert body.startswith("p/a: did a")
+        assert "unfinished work of p/b (stopped)" in body
+        # Continue: a's pass stands (no restart), only b runs again.
+        fake = FakeAgent()
+        again = work_run.run("local:1", repo, _opts(fake))
+        assert again.finished == "done"
+        assert [c["step"] for c in fake.calls] == ["p/b"]
+        assert not [m for m in again.artifacts if m.kind == "restart"]
 
     def test_stop_ends_a_running_shell_step(self, repo):
         import threading
@@ -506,6 +541,13 @@ class TestAttach:
         assert result.output.startswith("cd ")
         assert "claude --resume sess-implement" in result.output
 
+    def test_works_when_the_workflow_is_gone(self, repo):
+        _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
+        work_run.run("local:1", repo, _opts(FakeAgent(), workflow="t"))
+        (repo / ".hive" / "workflows" / "t.yml").unlink()
+        plan = work_control.attach("local:1", repo)
+        assert plan.argv[:3] == ["claude", "--resume", "sess-implement"]
+
     def test_codex_and_a_named_step(self, repo):
         _flow(repo, ASK_FLOW.replace("AGENT", "codex"))
         work_run.run("local:1", repo, _opts(FakeAgent(), workflow="t"))
@@ -564,3 +606,21 @@ def test_stop_and_resume_commands(repo):
     assert stopped.exit_code == 1 and "local:1 is not running" in stopped.output
     resumed = runner.invoke(app, ["work", "resume"])
     assert resumed.exit_code == 0 and resumed.output == "No runs in flight.\n"
+
+
+def test_resume_command_recovers_a_run_headless(repo, monkeypatch):
+    # The runner died at an interactive step: `hive work resume` runs it
+    # headless rather than pausing it out of in-progress.
+    from hive_cli.agents import headless
+    from hive_cli.services import work_checks
+
+    _flow(repo, PLAN_FLOW)
+    tickets = work_local.LocalTickets(_root(repo) / "tickets")
+    tickets.set_status("1", "in-progress", workflow="t")
+    fake = FakeAgent()
+    monkeypatch.setattr(headless, "run", fake)
+    monkeypatch.setattr(work_checks, "startup_checks", lambda *a, **k: [])
+    result = CycloptsTestRunner().invoke(app, ["work", "resume"])
+    assert result.exit_code == 0, result.output
+    assert [c["step"] for c in fake.calls] == ["plan", "implement"]
+    assert _ticket(repo).status == "done"

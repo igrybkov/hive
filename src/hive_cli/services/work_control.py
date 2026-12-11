@@ -271,6 +271,19 @@ def _session_meta(
     return with_session[-1]
 
 
+def _asked(run: _Run, main_repo: Path, found: list[Artifact]) -> list[ArtifactMeta]:
+    """The open questions; none when the workflow no longer loads (attach
+    then falls back to the latest stored session)."""
+    try:
+        _, model = work_run.load_workflow(
+            run.ticket, main_repo, work_run.Options(), found
+        )
+    except HiveError:
+        return []
+    metas = [a.meta for a in found]
+    return engine.open_questions(model, metas, answers=run.store.answers())
+
+
 def attach(
     ref: str,
     main_repo: Path,
@@ -280,13 +293,7 @@ def attach(
     """The argv that reopens a step's agent session as an interactive chat."""
     run = _open(ref, main_repo)
     found = run.store.all()
-    asked: list[ArtifactMeta] = []
-    if step is None:
-        _, model = work_run.load_workflow(
-            run.ticket, main_repo, work_run.Options(), found
-        )
-        metas = [a.meta for a in found]
-        asked = engine.open_questions(model, metas, answers=run.store.answers())
+    asked = _asked(run, main_repo, found) if step is None else []
     meta = _session_meta(found, asked, step)
     assert meta.session_id and meta.agent  # _session_meta filtered on them
     runner = (runners or agent_runners.RUNNERS)[meta.agent]

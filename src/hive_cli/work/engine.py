@@ -18,7 +18,9 @@ Rules:
   (FATAL_ERRORS) go to a human at once.
 - A shell step that fails retries up to `retry_flaky` times first.
 - `needs_input` waits for an answer; the answer comes back as attempt+1,
-  which resumes the step's own session with the answer as the message.
+  which resumes the step's own session with the answer as the message. An
+  attempt that carried it and errored (or was stopped) passes it on to the
+  retry, so an answer is never lost on the way.
 - A step stopped by `hive work stop` (error_kind STOPPED) runs again as
   attempt+1 when the run continues; stops never count as error retries.
 - An agent step with `resume: self` in round 2+ gets the session of its
@@ -210,7 +212,8 @@ class _Run:
             # A usage limit with a known reset time is a wait, not a failure.
             errors = sum(1 for m in tries if counts_as_error(m))
             if errors <= self.error_retries:
-                return _State("pending", runs=[run])
+                answer = _undelivered(tries, self.answers)
+                return _State("pending", runs=[replace(run, answer=answer)])
             return _State(
                 "stop",
                 stop="needs-human",
@@ -290,6 +293,19 @@ class _Run:
         # A fixer that reports `fail` still hands over to the next round:
         # the checks decide.
         return _State("passed") if state.status == "failed" else state
+
+
+def _undelivered(
+    tries: Sequence[ArtifactMeta], answers: Mapping[tuple[str, int, int], str]
+) -> str | None:
+    """An answer whose delivery never ended normally: every attempt since
+    the question errored or was stopped. It goes with the next retry."""
+    for meta in reversed(tries):
+        if meta.outcome == "needs_input":
+            return answers.get(meta.key)
+        if meta.outcome != "error":
+            return None
+    return None
 
 
 def counts_as_error(meta: ArtifactMeta) -> bool:

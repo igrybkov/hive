@@ -31,7 +31,7 @@ from pathlib import Path
 from ..core import proc
 from ..core.errors import HiveError
 from ..work import engine
-from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
 from ..work.models import Workflow
 
 GIT_TIMEOUT = 30.0
@@ -79,9 +79,12 @@ def _changed(metas: Sequence[ArtifactMeta], prints: Mapping[str, str]) -> list[s
 
 
 def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) -> bool:
-    """Whether the block already holds a failure or an error."""
+    """Whether the block already holds a failure or an error. A stop is the
+    user's call, not a failure: continuing keeps what passed beside it."""
     return any(
-        m.outcome in ("fail", "error") and (workflow.loop or _top(m.step) == block)
+        m.outcome in ("fail", "error")
+        and m.error_kind != STOPPED
+        and (workflow.loop or _top(m.step) == block)
         for m in counted
     )
 

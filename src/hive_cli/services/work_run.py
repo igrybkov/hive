@@ -407,16 +407,22 @@ def _sleep(opts: Options, seconds: float) -> None:
 
 
 def _stop_for(nxt: engine.Next, model, opts: Options) -> engine.Next | None:
-    """The run ends or pauses here: finished, waiting, or an interactive step."""
+    """The run ends or pauses here: finished, waiting, or only interactive
+    steps left (a step that needs a pane never holds back its siblings)."""
     if nxt.finished or not nxt.runs:
         return nxt
     paused = interactive_pending(nxt.runs, model.defaults, opts.headless)
-    if paused:
+    if paused and len(paused) == len(nxt.runs):
         return engine.Next(
             waiting=tuple(r.path for r in paused),
             reason="interactive steps need a pane; rerun with --headless",
         )
     return None
+
+
+def _headless_runs(nxt: engine.Next, model, opts: Options) -> list:
+    paused = interactive_pending(nxt.runs, model.defaults, opts.headless)
+    return [r for r in nxt.runs if r not in paused]
 
 
 def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
@@ -457,11 +463,13 @@ def _run_batch(
             opts.cancel.set()
             raise
     # A step that finished is final, so its work gets a commit, even when a
-    # stop cut its siblings short (their half-done work goes in with it).
-    # A stop that finished nothing leaves the work uncommitted for takeover.
+    # stop cut its siblings short (their half-done work goes in with it, and
+    # the message names them). A stop that finished nothing leaves the work
+    # uncommitted for takeover.
     finished = [a for a, _ in results if a.meta.error_kind != STOPPED]
+    stopped = [a.meta.step for a, _ in results if a.meta.error_kind == STOPPED]
     if finished:
-        work_commits.commit_batch(env.worktree, finished)
+        work_commits.commit_batch(env.worktree, finished, stopped)
     tree = work_restart.tree_stamp(env.worktree)
     results = [(_stamped(a, marks, tree), log) for a, log in results]
     for run, (artifact, log) in zip(runs, results):
@@ -515,7 +523,7 @@ def _loop(
             continue
         if stop:
             return stop
-        runs, wait = _runnable(env, nxt.runs, found, opts)
+        runs, wait = _runnable(env, _headless_runs(nxt, model, opts), found, opts)
         if runs:
             # Back off on errors that still count: a restart drops the rest.
             keys = {m.key for m in engine.current(model, [a.meta for a in found])}

@@ -149,3 +149,12 @@ def test_an_answered_question_is_never_restarted_away():
     )
     assert chosen.restart_from is None
     assert chosen.warnings == []
+
+
+def test_a_stop_is_not_a_failure_to_retry():
+    # Stopped mid-block after lint passed: continuing keeps lint's pass.
+    stopped = meta("verify/test", "error", "p1", "t1").model_copy(
+        update={"error_kind": "stopped"}
+    )
+    chosen = plan(FLOW, [*MIDWAY, stopped], PRINTS, "t1")
+    assert chosen.restart_from is None

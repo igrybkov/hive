@@ -623,8 +623,8 @@ Usage: hive work resume
 
 Continue every run in flight on this machine, one after another.                                    
 
-Picks in-progress tickets whose runner is gone (a crash or a reboot). Paused and stopped runs wait  
-for you.
+Picks in-progress tickets whose runner is gone (a crash or a reboot) and runs them headless,        
+interactive steps too. Paused, stopped, failed and needs-human runs wait for you.
 === hive work attach --help ===
 Usage: hive work attach [OPTIONS] TICKET
 

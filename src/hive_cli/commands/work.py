@@ -437,13 +437,16 @@ def approve(ticket: str) -> None:
 def resume() -> None:
     """Continue every run in flight on this machine, one after another.
 
-    Picks in-progress tickets whose runner is gone (a crash or a reboot).
-    Paused and stopped runs wait for you.
+    Picks in-progress tickets whose runner is gone (a crash or a reboot) and
+    runs them headless, interactive steps too. Paused, stopped, failed and
+    needs-human runs wait for you.
     """
     from ..services import work_control
 
     root = _need_repo("hive work resume")
-    shared = _options()
+    # Headless until Phase 3b reopens tabs: nobody watches a recovered run,
+    # so an interactive step must not pause it out of in-progress.
+    shared = _options(headless=True)
     with _stoppable(shared):
         items = work_control.resume_all(root, lambda: shared)
     sys.stdout.write(work_views.resumed(items, cwd=Path.cwd()))

@@ -586,3 +586,41 @@ def test_the_open_question_is_in_the_current_round():
     ]
     (asked,) = open_questions(flow, arts, answers={})
     assert asked.key == ("v/check", 2, 1)
+
+
+# --- an answer is delivered until an attempt after it ends normally
+
+
+def _answered_then(*later):
+    arts = [meta("plan", 1, 1, "needs_input")]
+    for n, (outcome, kind) in enumerate(later, start=2):
+        arts.append(meta("plan", 1, n, outcome).model_copy(update={"error_kind": kind}))
+    return arts
+
+
+def test_an_answer_whose_delivery_was_stopped_is_sent_again():
+    arts = _answered_then(("error", "stopped"))
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "use sqlite"}).runs
+    assert (run.attempt, run.answer) == (3, "use sqlite")
+
+
+def test_an_answer_whose_delivery_crashed_is_sent_again():
+    arts = _answered_then(("error", None), ("error", "timeout"))
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"}).runs
+    assert (run.attempt, run.answer) == (4, "go")
+
+
+def test_errors_after_an_answer_still_count_as_retries():
+    arts = _answered_then(("error", None), ("error", None))
+    nxt = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"}, error_retries=1)
+    assert nxt.finished == "needs-human"
+
+
+def test_a_delivered_answer_is_not_sent_again():
+    arts = _answered_then(("fail", None))
+    nxt = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"})
+    assert nxt.finished == "failed"
+    # Asked again after the answer: the new question waits for its own.
+    again = _answered_then(("needs_input", None), ("error", None))
+    (run,) = advance(wf(TWO), again, answers={("plan", 1, 1): "go"}).runs
+    assert run.answer is None
