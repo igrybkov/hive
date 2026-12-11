@@ -110,8 +110,10 @@ def done(
 
 def latest_per_step(found: list[Artifact]) -> dict[str, Artifact]:
     latest: dict[str, Artifact] = {}
-    for item in sorted(found, key=lambda a: (a.meta.round, a.meta.attempt)):
-        latest[item.meta.step] = item
+    order = sorted(found, key=lambda a: (a.meta.epoch, a.meta.round, a.meta.attempt))
+    for item in order:
+        if item.meta.kind != "restart":
+            latest[item.meta.step] = item
     return latest
 
 
@@ -185,7 +187,7 @@ def status(main_repo: Path) -> list[RunRow]:
         run_dir = root / "runs" / ticket.id
         if not run_dir.is_dir():
             continue
-        found = artifacts(run_dir)
+        found = [a for a in artifacts(run_dir) if a.meta.kind != "restart"]
         last = max(found, key=lambda a: a.meta.created, default=None)
         claim = work_local.LocalClaims(run_dir).read()
         rows.append(

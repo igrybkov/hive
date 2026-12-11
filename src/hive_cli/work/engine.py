@@ -18,6 +18,11 @@ Rules:
   (FATAL_ERRORS) go to a human at once.
 - A shell step that fails retries up to `retry_flaky` times first.
 - `needs_input` waits for an answer; the answer comes back as attempt+1.
+- A restart record (step RESTART_STEP, kind `restart`) starts a new epoch
+  at a top-level step: from there on, only artifacts of that epoch or later
+  count, so loops get their rounds back and error counts start over. Steps
+  before it keep their results. A workflow-level loop restarts whole.
+  Attempts keep counting across epochs, so no artifact key is reused.
 """
 
 from __future__ import annotations
@@ -73,16 +78,55 @@ class _State:
     reason: str = ""
 
 
-class _Index:
-    """Artifacts by (step, round), attempts in order."""
+RESTART_STEP = "@restart"  # not a valid step name, so it never collides
 
-    def __init__(self, metas: Iterable[ArtifactMeta]):
+
+def _valid_from(workflow: Workflow, metas: Sequence[ArtifactMeta]) -> dict[str, int]:
+    """Top-level step name -> the first epoch whose artifacts count."""
+    names = [step.name for step in workflow.steps]
+    valid = dict.fromkeys(names, 1)
+    marks = sorted((m for m in metas if m.kind == "restart"), key=lambda m: m.epoch)
+    for mark in marks:
+        start = mark.restart_from
+        known = start in names and not workflow.loop
+        for name in names[names.index(start) if known else 0 :]:
+            valid[name] = mark.epoch
+    return valid
+
+
+def current(
+    workflow: Workflow, artifacts: Iterable[ArtifactMeta]
+) -> list[ArtifactMeta]:
+    """The artifacts that count: no restart records, nothing a restart dropped."""
+    metas = list(artifacts)
+    valid = _valid_from(workflow, metas)
+    latest = max((m.epoch for m in metas if m.kind == "restart"), default=1)
+    return [
+        m
+        for m in metas
+        if m.kind != "restart" and m.epoch >= valid.get(m.step.split("/", 1)[0], latest)
+    ]
+
+
+class _Index:
+    """Artifacts that count by (step, round), attempts in order; attempt
+    numbers continue after every artifact, counted or not."""
+
+    def __init__(self, workflow: Workflow, metas: Iterable[ArtifactMeta]):
+        metas = list(metas)
         self.by_key: dict[tuple[str, int], list[ArtifactMeta]] = {}
-        for meta in sorted(metas, key=lambda m: m.attempt):
+        for meta in sorted(current(workflow, metas), key=lambda m: m.attempt):
             self.by_key.setdefault((meta.step, meta.round), []).append(meta)
+        self.used: dict[tuple[str, int], int] = {}
+        for meta in metas:
+            key = (meta.step, meta.round)
+            self.used[key] = max(self.used.get(key, 0), meta.attempt)
 
     def attempts(self, path: str, round_: int) -> list[ArtifactMeta]:
         return self.by_key.get((path, round_), [])
+
+    def next_attempt(self, path: str, round_: int) -> int:
+        return self.used.get((path, round_), 0) + 1
 
 
 def _kind(step: Any) -> str:
@@ -122,7 +166,7 @@ class _Run:
             _kind(step),
             step,
             round_,
-            len(tries) + 1,
+            self.index.next_attempt(path, round_),
             loop.max if loop else None,
             **(extra or {}),
         )
@@ -284,7 +328,12 @@ def advance(
 ) -> Next:
     """What to do next. `summaries` maps artifact keys to the feedback text a
     fixer gets (the artifact body's summary); missing keys mean ""."""
-    run = _Run(_Index(artifacts), summaries or {}, error_retries, agent_paths(workflow))
+    run = _Run(
+        _Index(workflow, artifacts),
+        summaries or {},
+        error_retries,
+        agent_paths(workflow),
+    )
     if workflow.loop:
         state = run.loop_block(workflow, "", workflow.loop)
     else:
@@ -297,3 +346,18 @@ def advance(
     if state.status == "stop":
         return Next(finished=state.stop, reason=state.reason)
     return Next(runs=tuple(state.runs), waiting=tuple(state.waiting))
+
+
+def frontier(
+    workflow: Workflow, artifacts: Iterable[ArtifactMeta], *, error_retries: int = 3
+) -> str | None:
+    """The top-level step where the run stands (the first one that has not
+    passed), or None when every step passed."""
+    run = _Run(_Index(workflow, artifacts), {}, error_retries, agent_paths(workflow))
+    if workflow.loop:
+        state = run.loop_block(workflow, "", workflow.loop)
+        return None if state.status == "passed" else workflow.steps[0].name
+    for step in workflow.steps:
+        if run.node(step, "", 1, None).status != "passed":
+            return step.name
+    return None

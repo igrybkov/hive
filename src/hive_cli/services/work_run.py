@@ -2,7 +2,9 @@
 
 The loop: read the artifacts, ask `engine.advance` what to run, run it,
 store one artifact per step, repeat. Nothing else holds state, so a run that
-stops (crash, Ctrl+C, reboot) continues from its artifacts next time.
+stops (crash, Ctrl+C, reboot) continues from its artifacts next time. When
+the workflow or the repo changed meanwhile, the block where the run stands
+starts over (`work_restart`).
 """
 
 from __future__ import annotations
@@ -24,13 +26,13 @@ from ..agents.runner import AgentEvent, AgentRunner
 from ..config import get_settings
 from ..core.errors import HiveError
 from ..git import worktree_paths
-from ..work import engine, lookup, render
+from ..work import engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.common import parse_duration
 from ..work.models import AgentStep, Workflow
 from ..work.ports import Ticket, TicketStatus
-from . import work_commits, work_local, work_steps, worktrees
+from . import work_commits, work_local, work_restart, work_steps, worktrees
 
 CLAIM_TTL = 15 * 60
 _FINAL_STATUS: dict[str, TicketStatus] = {
@@ -39,6 +41,37 @@ _FINAL_STATUS: dict[str, TicketStatus] = {
     "needs-human": "needs-human",
 }
 BACKOFF = (30.0, 120.0, 300.0)
+
+
+@dataclass
+class Marks:
+    """What every new artifact records for restarts (see work_restart)."""
+
+    epoch: int
+    prints: Mapping[str, str]
+
+
+def _restart(env: work_steps.StepEnv, model: Workflow, store, opts: Options) -> Marks:
+    """Restart the block where the run stands if the workflow or repo changed."""
+    prints = fingerprint.fingerprints(model, env.workflow_folder)
+    found = [a.meta for a in store.all()]
+    stamp = work_restart.tree_stamp(env.worktree)
+    chosen = work_restart.plan(
+        model,
+        found,
+        prints,
+        stamp,
+        from_step=opts.restart_from,
+        error_retries=opts.error_retries,
+    )
+    for line in chosen.warnings:
+        opts.progress(f"warning: {line}")
+    if not chosen.restart_from:
+        return Marks(work_restart.current_epoch(found), prints)
+    epoch = work_restart.epoch_after(found)
+    store.put(work_restart.record(env.ticket_ref, env.workflow, epoch, chosen, stamp))
+    opts.progress(f"↻ restart at {chosen.restart_from}: {chosen.reason}")
+    return Marks(epoch, prints)
 
 
 @dataclass
@@ -71,6 +104,7 @@ class Options:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.time
     max_limit_wait: float | None = None  # None: work.usage_limit_max_wait
+    restart_from: str | None = None  # `--from STEP`: rerun from that step
     progress: Callable[[str], None] = lambda line: None
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
 
@@ -133,13 +167,17 @@ def _step_agents(model: Workflow) -> dict[str, str]:
     return out
 
 
-def _refresh(env: work_steps.StepEnv, found: list[Artifact], store) -> None:
-    """Template `artifacts` and resumable sessions, from the store."""
+def _refresh(env: work_steps.StepEnv, model, found: list[Artifact], store) -> None:
+    """Template `artifacts` and resumable sessions, from the artifacts that
+    count (a restart drops the rest)."""
+    counted = {m.key for m in engine.current(model, [a.meta for a in found])}
     latest: dict[str, Artifact] = {}
-    for item in sorted(found, key=lambda a: (a.meta.round, a.meta.attempt)):
-        latest[item.meta.step] = item
+    order = sorted(found, key=lambda a: (a.meta.epoch, a.meta.round, a.meta.attempt))
+    for item in order:
         if item.meta.session_id:
             env.sessions[item.meta.step] = item.meta.session_id
+        if item.meta.key in counted:
+            latest[item.meta.step] = item
     env.artifacts_ctx = {
         path.rsplit("/", 1)[-1]: {
             "meta": a.meta.model_dump(by_alias=True),
@@ -216,7 +254,8 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         clock=opts.clock,
     )
     try:
-        nxt = _loop(env, model, store, beat, opts)
+        marks = _restart(env, model, store, opts)
+        nxt = _loop(env, model, store, beat, opts, marks)
     except BaseException:
         # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
         # ticket is ready to continue.
@@ -356,7 +395,20 @@ def _stop_for(nxt: engine.Next, model, opts: Options) -> engine.Next | None:
     return None
 
 
-def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
+def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
+    meta = artifact.meta.model_copy(
+        update={
+            "epoch": marks.epoch,
+            "fingerprint": marks.prints.get(artifact.meta.step),
+            "tree": tree,
+        }
+    )
+    return artifact.model_copy(update={"meta": meta})
+
+
+def _run_batch(
+    env, store, beat: Heartbeat, runs, found, opts: Options, marks: Marks
+) -> None:
     """Run steps at once, commit their changes once, store one artifact each."""
     backoff = backoff_for(runs, found)
     if backoff:
@@ -368,6 +420,8 @@ def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
     with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
         results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
     work_commits.commit_batch(env.worktree, [a for a, _ in results])
+    tree = work_restart.tree_stamp(env.worktree)
+    results = [(_stamped(a, marks, tree), log) for a, log in results]
     for run, (artifact, log) in zip(runs, results):
         _store(store, artifact, log, opts)
         opts.progress(f"  {run.path}: {artifact.meta.outcome}")
@@ -376,10 +430,12 @@ def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
             opts.progress(f"  warning: {run.path} was billed to an {auth}")
 
 
-def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:
+def _loop(
+    env, model, store, beat: Heartbeat, opts: Options, marks: Marks
+) -> engine.Next:
     while True:
         found = store.all()
-        _refresh(env, found, store)
+        _refresh(env, model, found, store)
         nxt = engine.advance(
             model,
             [a.meta for a in found],
@@ -391,7 +447,10 @@ def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:
             return stop
         runs, wait = _runnable(env, nxt.runs, found, opts)
         if runs:
-            _run_batch(env, store, beat, runs, found, opts)
+            # Back off on errors that still count: a restart drops the rest.
+            keys = {m.key for m in engine.current(model, [a.meta for a in found])}
+            counted = [a for a in found if a.meta.key in keys]
+            _run_batch(env, store, beat, runs, counted, opts, marks)
             continue
         stop = _wait_for_limit(wait or 0.0, beat, opts)
         if stop:

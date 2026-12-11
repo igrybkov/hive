@@ -489,6 +489,7 @@ hive work schema               # JSON Schema for workflow files
 hive config schema             # JSON Schema for hive.yml
 
 hive work local:1 --headless   # run local ticket 1 to the end, or continue it
+hive work local:1 --from verify  # rerun from a top-level step
 hive work status               # this repo's runs
 hive work show local:1         # every step's artifact
 hive work findings local:1     # current findings; --none exits 1 if any match
@@ -515,6 +516,20 @@ next to it. A stopped run continues from its artifacts. Without a forge,
 `open_pr` and `mark_pr_ready` record a skip, so the run ends at a local
 branch plus the report. Interactive steps pause the run until panes land;
 `--headless` runs them headless.
+
+Running a stopped ticket again (needs-human or failed) retries the block
+where it stopped: its loop gets all its rounds back, and its error count
+starts at zero. Steps before that block keep their results.
+
+A run also notices change. Each artifact records a fingerprint of its step
+(the command or prompt, inherited defaults, prompt file, preamble, included
+partials, skill files) and the repo state after the step. When you continue
+an interrupted run, the block where it stands starts over if one of its
+steps changed in the workflow, or if the repo changed (a commit, or
+uncommitted edits such as a new linter config). When a step that already
+passed changed, the run says so, and `--from STEP` reruns from there.
+`--from` also covers what hive cannot see, such as an upgraded tool outside
+the repo. A finished run never restarts by itself.
 
 Agents finish a step with `hive work done --verdict pass|fail [--summary F]
 [--findings F]`. A step that exits without it fails. Agents never commit:
