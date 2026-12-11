@@ -24,7 +24,6 @@ from .. import git
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentEvent, AgentRunner
 from ..config import get_settings
-from ..core import proc
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine, fingerprint, lookup, render
@@ -433,8 +432,8 @@ def _run_batch(
             results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
         except BaseException:
             # Shell steps lead their own sessions, so Ctrl+C never reached
-            # them: end them now, or the pool would wait for them.
-            proc.kill_detached()
+            # them: end this run's now, or the pool would wait for them.
+            env.detached.kill()
             raise
     work_commits.commit_batch(env.worktree, [a for a, _ in results])
     tree = work_restart.tree_stamp(env.worktree)

@@ -28,11 +28,6 @@ class Result:
         return self.returncode == 0
 
 
-# Process groups of detached commands still running (pid == pgid).
-_DETACHED: set[int] = set()
-_LOCK = threading.Lock()
-
-
 def _kill_group(pgid: int) -> None:
     """SIGKILL the group, twice: a child forked while the first signal was
     sent can miss it, and it would keep the output pipe open."""
@@ -42,16 +37,44 @@ def _kill_group(pgid: int) -> None:
         time.sleep(pause)
 
 
+class Detached:
+    """Process groups of detached commands still running (pid == pgid), so
+    one owner (a run) can end its own commands and no one else's."""
+
+    def __init__(self) -> None:
+        self._groups: set[int] = set()
+        self._lock = threading.Lock()
+
+    def add(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.add(pgid)
+
+    def discard(self, pgid: int) -> None:
+        with self._lock:
+            self._groups.discard(pgid)
+
+    def __bool__(self) -> bool:
+        with self._lock:
+            return bool(self._groups)
+
+    def kill(self) -> None:
+        """Kill each command with its children. They lead their own
+        sessions, so Ctrl+C in the terminal never reaches them."""
+        with self._lock:
+            groups = list(self._groups)
+        for pgid in groups:
+            _kill_group(pgid)
+
+
+EVERY_DETACHED = Detached()  # every detached command of this process
+
+
 def kill_detached() -> None:
-    """Kill every detached command still running, with its children. They
-    lead their own sessions, so Ctrl+C in the terminal never reaches them."""
-    with _LOCK:
-        groups = list(_DETACHED)
-    for pgid in groups:
-        _kill_group(pgid)
+    """Kill every detached command of this process (it is about to exit)."""
+    EVERY_DETACHED.kill()
 
 
-def _run_detached(args, cwd, env, input, timeout) -> Result:
+def _run_detached(args, cwd, env, input, timeout, owner: Detached | None) -> Result:
     """No terminal: stdin is /dev/null (or `input`), and the command leads a
     new session, so it can neither read the user's keys nor open /dev/tty.
     A timeout ends the whole process group, not just the first process."""
@@ -65,8 +88,9 @@ def _run_detached(args, cwd, env, input, timeout) -> Result:
         text=True,
         start_new_session=True,
     )
-    with _LOCK:
-        _DETACHED.add(child.pid)
+    owners = [EVERY_DETACHED, *([owner] if owner is not None else [])]
+    for group in owners:
+        group.add(child.pid)
     try:
         out, err = child.communicate(input, timeout=timeout)
         return Result(args, child.returncode, out, err)
@@ -75,14 +99,14 @@ def _run_detached(args, cwd, env, input, timeout) -> Result:
         out, _ = child.communicate()
         return Result(args, 124, out or "", f"timed out after {timeout}s")
     finally:
-        with _LOCK:
-            _DETACHED.discard(child.pid)
+        for group in owners:
+            group.discard(child.pid)
         if child.poll() is None:
             _kill_group(child.pid)
             child.wait()
 
 
-def _run_attached(args, cwd, env, input, timeout) -> Result:
+def _run_attached(args, cwd, env, input, timeout, owner: Detached | None) -> Result:
     cp = subprocess.run(
         args,
         cwd=cwd,
@@ -104,16 +128,18 @@ def run(
     input: str | None = None,
     check: bool = False,
     detach: bool = False,
+    owner: Detached | None = None,
 ) -> Result:
     """Run argv without a shell, capture text output; raise only if ``check``
     fails. ``detach``: no terminal and a session of its own (see
-    _run_detached); for long commands such as a workflow's shell steps."""
+    _run_detached); for long commands such as a workflow's shell steps.
+    ``owner`` also tracks a detached command, so its caller can kill it."""
     args = tuple(str(a) for a in argv)
     trace.count_spawn()
     started = time.perf_counter()
     spawn = _run_detached if detach else _run_attached
     try:
-        result = spawn(args, cwd, env, input, timeout)
+        result = spawn(args, cwd, env, input, timeout, owner)
     except FileNotFoundError:
         result = Result(args, 127, "", f"{args[0]}: command not found")
     except subprocess.TimeoutExpired as exc:

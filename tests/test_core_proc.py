@@ -88,10 +88,40 @@ def test_kill_detached_ends_running_commands():
     )
     worker.start()
     deadline = time.monotonic() + 5
-    while not proc._DETACHED and time.monotonic() < deadline:
+    while not proc.EVERY_DETACHED and time.monotonic() < deadline:
         time.sleep(0.01)
     proc.kill_detached()
     worker.join(10)
     assert not worker.is_alive()
     assert out["r"].returncode != 0
-    assert not proc._DETACHED
+    assert not proc.EVERY_DETACHED
+
+
+def test_an_owner_kills_only_its_own_commands():
+    import threading
+    import time
+
+    from hive_cli.core import proc
+
+    mine, theirs = proc.Detached(), proc.Detached()
+    out = {}
+
+    def start(key, owner, script):
+        out[key] = proc.run(
+            ["bash", "-c", script], detach=True, timeout=20, owner=owner
+        )
+
+    workers = [
+        threading.Thread(target=start, args=("mine", mine, "sleep 30")),
+        threading.Thread(target=start, args=("theirs", theirs, "sleep 1; echo ok")),
+    ]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + 5
+    while not (mine and theirs) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    mine.kill()
+    for worker in workers:
+        worker.join(15)
+    assert out["mine"].returncode != 0
+    assert (out["theirs"].returncode, out["theirs"].stdout) == (0, "ok\n")

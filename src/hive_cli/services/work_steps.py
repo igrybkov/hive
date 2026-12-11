@@ -66,6 +66,7 @@ class StepEnv:
     artifacts_ctx: dict[str, Any] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)  # step path -> id
     step_models: dict[str, str] = field(default_factory=dict)  # agent step path
+    detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
     clock: Callable[[], float] = time.time
 
 
@@ -520,6 +521,7 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
         timeout=_timeout(env, step),
         env={**os.environ, **extra},
         detach=True,  # no terminal: a test that reads keys fails, never waits
+        owner=env.detached,
     )
     log = result.stdout
     tail = "\n".join(log.splitlines()[-TAIL_LINES:])
