@@ -48,6 +48,7 @@ hive_cli/
   core/    paths.py      XDG dirs, runtime dir, socket paths, layouts dir
            proc.py       run(argv, *, cwd, timeout, env) → Result; the only subprocess wrapper for captured commands; traced
            trace.py      HIVE_TRACE=1 phase/spawn timings (stderr)
+           sigint.py     deferred(): hold Ctrl+C back until a claim is handed to its run
            errors.py     HiveError, ProcError
            cancel.py     Cancel: a stop request shared by a run's threads (`hive work stop` → SIGUSR1 → kill agents)
            models.py     shared dataclasses
@@ -90,7 +91,7 @@ hive_cli/
             tasks.py handoffs.py editors.py
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
             workflows.py list/validate/preview for `hive work workflows|validate|config`
-            work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file), Heartbeat (keeps a claim alive)
+            work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only), GitHubForge (push, draft PR, ready, PR history)
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease
@@ -102,9 +103,13 @@ hive_cli/
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
-            work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store)
+            work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
+                         status sums cost, premium requests, tokens, rounds and outcomes per workflow)
             work_control.py `hive work answer|approve|stop|resume|attach|new`: record the decision, then continue via work_run
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
+            work_backlog.py `hive work next|loop`: claim + read back on the BacklogSource/ClaimStore protocols,
+                         keep N runs in flight (counted and claimed under the source's admission lock); each
+                         run goes through work_run.run with the claim's run id, its Cancel under the loop's
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*

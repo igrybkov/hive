@@ -31,7 +31,7 @@ from typing import Any
 
 from ..core.errors import HiveError
 from ..work import comments
-from ..work.ports import Claim
+from ..work.ports import Claim, ClaimTaken
 from . import work_github, work_local
 from .work_github import Comments, Gh, GhError
 
@@ -122,7 +122,7 @@ class GitHubClaims:
         live = self._live(before)
         if live and live[0][1].owner != owner:
             held = live[0][1]
-            raise HiveError(
+            raise ClaimTaken(
                 f"ticket is claimed by {held.owner} (step {held.step})",
                 hint="wait for it, or stop that run first",
             )
@@ -135,7 +135,7 @@ class GitHubClaims:
         live = self._live(found, mine)
         if live[0][0] != mine:
             self.comments.delete(mine)
-            raise HiveError(
+            raise ClaimTaken(
                 f"lost the race for this ticket's claim to {live[0][1].owner}"
             )
         self._id = mine

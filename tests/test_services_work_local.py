@@ -186,3 +186,42 @@ def test_ticket_keeps_its_workflow_across_status_changes(tmp_path):
     src.set_status("1", "in-progress", workflow="t")
     src.set_status("1", "needs-input")
     assert (src.get("1").status, src.get("1").workflow) == ("needs-input", "t")
+
+
+def test_claim_changes_are_serialized(tmp_path, monkeypatch):
+    """B's acquire waits while A writes, then sees A's claim. Without the
+    lock, B reads a missing or half-written file and takes the ticket too."""
+    import threading
+
+    a = _claims(tmp_path, procs={1: "t", 2: "t"})
+    b = _claims(tmp_path, procs={1: "t", 2: "t"})
+    writing, finish = threading.Event(), threading.Event()
+    real_write = LocalClaims._write
+
+    def slow_write(self, claim):
+        if claim.owner.startswith("here:1:"):
+            writing.set()
+            finish.wait(10)
+        real_write(self, claim)
+
+    monkeypatch.setattr(LocalClaims, "_write", slow_write)
+    out = {}
+
+    def take(claims, owner):
+        try:
+            out[owner] = claims.acquire(owner, "start", ttl=600).owner
+        except HiveError as exc:
+            out[owner] = str(exc)
+
+    first = threading.Thread(target=take, args=(a, "here:1:a"))
+    first.start()
+    assert writing.wait(10)
+    second = threading.Thread(target=take, args=(b, "here:2:b"))
+    second.start()
+    second.join(0.3)
+    assert second.is_alive()  # blocked on A's lock
+    finish.set()
+    first.join(10)
+    second.join(10)
+    assert out["here:1:a"] == "here:1:a"
+    assert "claimed by here:1:a" in out["here:2:b"]

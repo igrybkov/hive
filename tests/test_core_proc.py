@@ -141,3 +141,18 @@ def test_a_closed_owner_kills_a_command_that_starts_after_it_closed():
     assert result.returncode != 0
     assert time.monotonic() - started < 5
     assert not owner
+
+
+def test_deferred_sigint_lands_after_the_block():
+    import os
+    import signal
+
+    from hive_cli.core import sigint
+
+    steps = []
+    with pytest.raises(KeyboardInterrupt):
+        with sigint.deferred():
+            os.kill(os.getpid(), signal.SIGINT)
+            steps.append("still running")
+    assert steps == ["still running"]
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler

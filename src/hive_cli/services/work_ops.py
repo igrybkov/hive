@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -209,20 +209,75 @@ class RunRow:
     claimed_by: str | None
 
 
-def status(main_repo: Path) -> list[RunRow]:
+@dataclass
+class WorkflowSummary:
+    """What one workflow cost and how its runs ended, to compare workflows.
+
+    rounds: the highest round each run reached, summed (rounds / runs is the
+    average). outcomes: how many runs are in each ticket status; a run that
+    moved on to another workflow counts as "switched" here, since the
+    ticket's status belongs to the workflow it moved to.
+    """
+
+    workflow: str
+    runs: int = 0
+    rounds: int = 0
+    steps: int = 0
+    outcomes: dict[str, int] = field(default_factory=dict)
+    cost_usd: float = 0.0
+    premium_requests: float = 0.0
+    tokens: dict[str, int] = field(default_factory=dict)
+
+    def add(self, ticket_status: str, found: list[Artifact]) -> None:
+        self.runs += 1
+        self.rounds += max(a.meta.round for a in found)
+        self.steps += len(found)
+        self.outcomes[ticket_status] = self.outcomes.get(ticket_status, 0) + 1
+        for a in found:
+            self.cost_usd += a.meta.cost_usd or 0.0
+            self.premium_requests += a.meta.premium_requests or 0.0
+            for key, value in a.meta.tokens.items():
+                self.tokens[key] = self.tokens.get(key, 0) + value
+
+
+def workflow_summaries(
+    runs: list[tuple[str, list[Artifact]]],
+) -> list[WorkflowSummary]:
+    """Per workflow, from each run's (ticket status, artifacts). A run that
+    switched workflows counts once under each, with that workflow's steps."""
+    out: dict[str, WorkflowSummary] = {}
+    for ticket_status, found in runs:
+        by_workflow: dict[str, list[Artifact]] = {}
+        for a in found:
+            by_workflow.setdefault(a.meta.workflow, []).append(a)
+        latest = max(found, key=lambda a: a.meta.created).meta.workflow if found else ""
+        for name, items in by_workflow.items():
+            ended = ticket_status if name == latest else "switched"
+            out.setdefault(name, WorkflowSummary(name)).add(ended, items)
+    return [out[name] for name in sorted(out)]
+
+
+@dataclass(frozen=True)
+class WorkStatus:
+    runs: list[RunRow]
+    workflows: list[WorkflowSummary]
+
+
+def status(main_repo: Path) -> WorkStatus:
     from ..config import get_settings
 
     cfg = get_settings().work.checked()
     root = work_local.work_root(main_repo, cfg.artifacts.local_dir)
     tickets = work_local.LocalTickets(root / "tickets")
-    rows = []
+    rows, runs = [], []
     for ticket in tickets.list():
         run_dir = root / "runs" / ticket.id
         if not run_dir.is_dir():
             continue
         found = [a for a in artifacts(run_dir) if a.meta.kind != "restart"]
+        runs.append((ticket.status, found))
         last = max(found, key=lambda a: a.meta.created, default=None)
-        claim = work_local.LocalClaims(run_dir).read()
+        claim = tickets.claims(ticket.id).read()
         rows.append(
             RunRow(
                 ticket=ticket.ref,
@@ -235,4 +290,4 @@ def status(main_repo: Path) -> list[RunRow]:
                 claimed_by=claim.owner if claim else None,
             )
         )
-    return rows
+    return WorkStatus(rows, workflow_summaries(runs))

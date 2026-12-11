@@ -128,7 +128,7 @@ def _local(ticket_id: str, main_repo: Path) -> Sources:
     return Sources(
         ticket=tickets.get(ticket_id),
         tickets=tickets,
-        claims=work_local.LocalClaims(run_dir),
+        claims=tickets.claims(ticket_id),
         forge=None,
         store=lambda wt, branch: (_local_store(ticket_id, run_dir), run_dir),
     )

@@ -1,8 +1,9 @@
 """`hive work`: drive a ticket through a workflow of agent steps.
 
 Workflow tooling (list, validate, schema, config), headless runs of local
-tickets, run control (new, answer, approve, stop, resume, attach), and the
-commands agents and gate steps call (done, ask, findings).
+tickets, run control (new, answer, approve, stop, resume, attach), backlog
+mode (next, loop), and the commands agents and gate steps call (done, ask,
+findings).
 """
 
 from __future__ import annotations
@@ -304,10 +305,10 @@ def status() -> None:
     if root is None:
         _fail(HiveError("hive work status needs a git repository"))
     try:
-        rows = work_ops.status(root)
+        report = work_ops.status(root)
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(work_views.status(rows))
+    sys.stdout.write(work_views.status(report))
 
 
 @work_app.command(name="ask")
@@ -506,3 +507,71 @@ def attach(
         return
     os.chdir(plan.worktree)
     os.execvp(plan.argv[0], plan.argv)
+
+
+_Source = Annotated[str | None, Parameter(help="Ticket source (default: local).")]
+_Query = Annotated[
+    str | None,
+    Parameter(help="Only matching tickets. Local: words, and label:NAME."),
+]
+
+
+@work_app.command(name="next")
+def next_ticket(
+    *, source: _Source = None, query: _Query = None, headless: HeadlessOpt = False
+) -> None:
+    """Claim the next ready ticket and run it.
+
+    The claim is read back, so two runners never take the same ticket: the
+    one that lost moves on to the next ready ticket.
+    """
+    from ..services import work_backlog
+
+    root = _need_repo("hive work next")
+    try:
+        with _stoppable(_options(headless=headless)) as opts:
+            report = work_backlog.run_next(root, opts, source=source, query=query)
+    except HiveError as exc:
+        _fail(exc)
+    if report is None:
+        sys.stdout.write("No ready tickets.\n")
+        return
+    _report(report)
+
+
+@work_app.command(name="loop")
+def loop(
+    *,
+    max_runs: Annotated[
+        int, Parameter(name="--max", help="How many runs to keep in flight.")
+    ],
+    source: _Source = None,
+    query: _Query = None,
+    headless: HeadlessOpt = False,
+) -> None:
+    """Keep N tickets in flight; start the next ready one when one ends.
+
+    Runs counted at the ticket source take slots too, wherever they run.
+    Stops when no ready ticket is left. Ctrl+C (or `hive work stop` on any
+    of its tickets) stops every run: the tickets go back to ready.
+    """
+    from ..services import work_backlog
+
+    root = _need_repo("hive work loop")
+    progress = _options().progress
+    try:
+        with _stoppable(_options(headless=headless)) as opts:
+            report = work_backlog.run_loop(
+                root,
+                max_runs,
+                opts,
+                source=source,
+                query=query,
+                on_start=lambda t: progress(f"started {t.ref}: {t.title}"),
+                on_finish=lambda f: progress(f"{f.ticket}: {f.result}"),
+            )
+    except HiveError as exc:
+        _fail(exc)
+    sys.stdout.write(work_views.loop_report(report))
+    if report.interrupted:
+        sys.exit(130)
