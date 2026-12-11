@@ -465,3 +465,73 @@ def test_a_session_of_another_agent_is_not_resumed():
     artifacts = [said("verify/review", 1, 1, "fail", "s1", agent="codex")]
     (run,) = advance(flow, artifacts).runs
     assert run.resume_session == "s1"
+
+
+# ---------------------------------------------------------------------------
+# Answers (needs_input) and stopped steps
+# ---------------------------------------------------------------------------
+
+TWO = "steps:\n  - {name: plan, prompt: x}\n  - {name: b, shell: y}\n"
+
+
+def test_answered_question_runs_the_next_attempt_with_the_answer():
+    arts = [meta("plan", 1, 1, "needs_input")]
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "use sqlite"}).runs
+    assert (run.path, run.attempt, run.answer) == ("plan", 2, "use sqlite")
+    assert run.resume is None  # resume is the fixer's link to another step
+
+
+def test_unanswered_question_keeps_waiting():
+    arts = [meta("plan", 1, 1, "needs_input")]
+    assert advance(wf(TWO), arts, answers={}) == Next(waiting=("plan",))
+
+
+def test_asked_again_waits_on_the_new_attempt():
+    arts = [meta("plan", 1, 1, "needs_input"), meta("plan", 1, 2, "needs_input")]
+    old = {("plan", 1, 1): "first answer"}
+    assert advance(wf(TWO), arts, answers=old) == Next(waiting=("plan",))
+    both = {**old, ("plan", 1, 2): "second answer"}
+    (run,) = advance(wf(TWO), arts, answers=both).runs
+    assert (run.attempt, run.answer) == (3, "second answer")
+
+
+def test_answers_do_not_count_as_error_retries():
+    arts = [meta("plan", 1, a, "needs_input") for a in range(1, 6)]
+    answers = {("plan", 1, a): "go" for a in range(1, 6)}
+    (run,) = advance(wf(TWO), arts, answers=answers, error_retries=1).runs
+    assert run.attempt == 6
+
+
+def test_a_fixer_that_asks_gets_its_answer_not_the_resume_target():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "fail", "shell"),
+        meta("verify/checks/review", 1, 1, "pass"),
+        meta("verify/fix", 1, 1, "needs_input", "fix"),
+    ]
+    (run,) = advance(wf(VERIFY), arts, answers={("verify/fix", 1, 1): "yes"}).runs
+    assert (run.path, run.attempt, run.answer) == ("verify/fix", 2, "yes")
+    assert run.resume == "implement"  # unchanged: the executor picks the session
+
+
+def test_parallel_sibling_runs_while_one_step_waits():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/review", 1, 1, "needs_input"),
+    ]
+    nxt = advance(wf(VERIFY), arts)
+    assert [r.path for r in nxt.runs] == ["verify/checks/test"]
+    assert nxt.waiting == ("verify/checks/review",)
+
+
+def test_stopped_attempts_do_not_count_as_errors():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    found: list[ArtifactMeta] = []
+    for _ in range(5):
+        _with(found, "a", "error", error_kind="stopped")
+    nxt = advance(workflow, found, error_retries=1)
+    assert [(r.path, r.attempt, r.answer) for r in nxt.runs] == [("a", 6, None)]
+    # Real errors after stops still count, and only they do.
+    _with(found, "a", "error")
+    _with(found, "a", "error")
+    assert advance(workflow, found, error_retries=1).finished == "needs-human"

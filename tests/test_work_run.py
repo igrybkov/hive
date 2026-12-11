@@ -55,7 +55,9 @@ class FakeAgent:
         self.results = results or {}
         self.calls: list[dict] = []
 
-    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, stderr_log=None):
+    def __call__(
+        self, runner, argv, *, cwd, env, timeout, on_event, stderr_log=None, **kw
+    ):
         step = env["HIVE_WORK_STEP"]
         if stderr_log and step in self.stderr:
             stderr_log.write_text(self.stderr[step])

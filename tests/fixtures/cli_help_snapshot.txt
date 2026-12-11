@@ -482,12 +482,19 @@ Usage: hive work COMMAND [OPTIONS] [ARGS]
 Drive tickets through agent workflows.
 
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+│ answer     Answer a waiting question, then continue the run.                                     │
+│ approve    Skip a paused interactive step (recorded as passed), then continue.                   │
+│ ask        Ask the user a question (agents call this). Then stop working.                        │
+│ attach     Print the command that reopens a step's agent session as a chat.                      │
 │ config     Show the workflow a ticket gets and why, and render every template.                   │
 │ done       End the current step (agents call this). Then stop working.                           │
 │ findings   List the run's current findings (each step's latest artifact).                        │
+│ new        Create a ticket from an idea, then start it.                                          │
+│ resume     Continue every run in flight on this machine, one after another.                      │
 │ schema     Print the workflow JSON Schema.                                                       │
 │ show       Show every artifact of a ticket's run, oldest first.                                  │
 │ status     List this repo's runs: status, last step, cost, and who runs them.                    │
+│ stop       Stop a running ticket's steps. Continue it later, or attach to a step.                │
 │ validate   Validate a workflow file or folder; with no path, every visible workflow.             │
 │ workflows  List workflow names and the file each resolves to (first match wins).                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -558,6 +565,76 @@ Show every artifact of a ticket's run, oldest first.
 Usage: hive work status
 
 List this repo's runs: status, last step, cost, and who runs them.
+=== hive work ask --help ===
+Usage: hive work ask [OPTIONS] QUESTION
+
+Ask the user a question (agents call this). Then stop working.                                      
+
+The run pauses until hive work answer; the answer comes back to this session as the next message.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  QUESTION --question  What you need to know. [required]                                        │
+│    --options            Comma-separated choices, e.g. a,b.                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work answer --help ===
+Usage: hive work answer [OPTIONS] TICKET TEXT
+
+Answer a waiting question, then continue the run.                                                   
+
+The step resumes its agent session with the answer as the next message.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TEXT --text      The answer. [required]                                                       │
+│    --step           The asking step, when several wait.                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work new --help ===
+Usage: hive work new [OPTIONS] IDEA
+
+Create a ticket from an idea, then start it.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  IDEA --idea    The first line is the title; the rest is the body. [required]                  │
+│    --source       Where to create the ticket. [choices: local] [default: local]                  │
+│    --workflow -w  Workflow name.                                                                 │
+│    --headless     Run interactive steps headless too. [default: False]                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work stop --help ===
+Usage: hive work stop [OPTIONS] TICKET
+
+Stop a running ticket's steps. Continue it later, or attach to a step.                              
+
+The runner gets SIGUSR1, kills its agents, records each stopped step, and leaves the ticket ready.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│    --step           Stop only if this step is running.                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work approve --help ===
+Usage: hive work approve TICKET
+
+Skip a paused interactive step (recorded as passed), then continue.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work resume --help ===
+Usage: hive work resume
+
+Continue every run in flight on this machine, one after another.                                    
+
+Picks in-progress tickets whose runner is gone (a crash or a reboot). Paused and stopped runs wait  
+for you.
+=== hive work attach --help ===
+Usage: hive work attach [OPTIONS] TICKET
+
+Print the command that reopens a step's agent session as a chat.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│    --step           The step (default: the waiting one).                                         │
+│    --exec           Open it now. [default: False]                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND
 

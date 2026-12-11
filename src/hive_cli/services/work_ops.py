@@ -1,6 +1,6 @@
-"""The small `hive work` commands: done, findings, show, status.
+"""The small `hive work` commands: done, ask, findings, show, status.
 
-`done` runs inside an agent step. It never touches the store: it checks its
+`done` and `ask` run inside an agent step. It never touches the store: it checks its
 input and leaves a note in the worktree outbox (`HIVE_WORK_OUTBOX`). The
 runner reads the note after the agent exits and builds the artifact. So the
 call works the same inside Codex's sandbox, and agents never write
@@ -91,6 +91,28 @@ def done(
         "verdict": verdict,
         "summary": summary,
         "findings": [f.model_dump(exclude_none=True) for f in findings],
+    }
+    out = _write_note(rt, note)
+    return DoneNote(out, verdict, len(findings))
+
+
+def ask(question: str, options: list[str] | None = None) -> Path:
+    """End the step as `needs_input`: the run pauses until
+    `hive work answer` resumes this session with the answer."""
+    rt = _need_step()
+    if not question.strip():
+        raise HiveError("the question is empty")
+    note = {
+        "verdict": "ask",
+        "question": question.strip(),
+        "options": [o.strip() for o in options or [] if o.strip()],
+    }
+    return _write_note(rt, note)
+
+
+def _write_note(rt: runtime.RuntimeSettings, note: dict) -> Path:
+    note = {
+        **note,
         "step": rt.work_step,
         "round": rt.work_round,
         "attempt": rt.work_attempt,
@@ -100,7 +122,7 @@ def done(
     tmp = out.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(note, indent=2), encoding="utf-8")
     tmp.replace(out)  # a second call replaces the first: the agent may retry
-    return DoneNote(out, verdict, len(findings))
+    return out
 
 
 # ---------------------------------------------------------------------------

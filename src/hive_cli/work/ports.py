@@ -27,6 +27,7 @@ class Ticket:
     labels: tuple[str, ...] = ()
     url: str = ""
     source: str = ""
+    workflow: str | None = None  # the workflow its run uses, once started
 
 
 class TicketSource(Protocol):
@@ -34,7 +35,12 @@ class TicketSource(Protocol):
 
     def get(self, ticket_id: str) -> Ticket: ...
 
-    def set_status(self, ticket_id: str, status: TicketStatus) -> None: ...
+    def set_status(
+        self, ticket_id: str, status: TicketStatus, *, workflow: str | None = None
+    ) -> None:
+        """Set the status; `workflow` records the run's workflow (kept when
+        None), so a paused run continues with the same one."""
+        ...
 
     def list(self, status: TicketStatus | None = None) -> list[Ticket]: ...
 
@@ -55,6 +61,15 @@ class ArtifactStore(Protocol):
     def all(self) -> list[Artifact]: ...
 
     def log(self, step: str, round_: int, attempt: int) -> str | None: ...
+
+    def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
+        """Record the user's answer to a `needs_input` artifact. Raises
+        FileExistsError when that artifact was answered already."""
+        ...
+
+    def answers(self) -> dict[tuple[str, int, int], str]:
+        """Answers by the key of the artifact they answer."""
+        ...
 
 
 @dataclass(frozen=True)

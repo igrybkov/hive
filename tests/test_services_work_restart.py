@@ -124,3 +124,9 @@ def test_an_open_question_is_never_restarted_away():
     chosen = plan(FLOW, asked, {**PRINTS, "verify/lint": "l2"}, "t2")
     assert chosen.restart_from is None
     assert chosen.warnings == ["waiting for an answer at verify/lint"]
+
+
+def test_an_answered_question_is_not_waiting():
+    asked = [STOPPED[0], meta("verify/lint", "needs_input", "l1", "t1")]
+    chosen = plan(FLOW, asked, PRINTS, "t1", answers={("verify/lint", 1, 1): "yes"})
+    assert chosen == plan(FLOW, [], {}, "")

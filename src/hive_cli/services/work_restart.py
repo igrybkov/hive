@@ -112,18 +112,23 @@ def plan(
     *,
     from_step: str | None = None,
     error_retries: int = 3,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
 ) -> Plan:
     """Whether to restart, where, and why; `from_step` forces it."""
     if from_step:
         return _forced(workflow, from_step)
     counted = engine.current(workflow, artifacts)
-    stands = engine.frontier(workflow, artifacts, error_retries=error_retries)
+    stands = engine.frontier(
+        workflow, artifacts, error_retries=error_retries, answers=answers
+    )
     if not counted or stands is None:
         return Plan()  # nothing ran yet, or the run is done
     names = [s.name for s in workflow.steps]
     start = 0 if workflow.loop else names.index(stands)
     reasons, warnings = [], []
-    now = engine.advance(workflow, artifacts, error_retries=error_retries)
+    now = engine.advance(
+        workflow, artifacts, error_retries=error_retries, answers=answers
+    )
     if now.waiting:
         # A question is open: restarting would drop it. Answer it, or --from.
         return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])

@@ -21,6 +21,8 @@ StepKind = Literal["agent", "shell", "action", "fix", "restart"]
 BLOCKING = frozenset({"critical", "major"})
 # Errors that fail the same way every time: retrying only burns time.
 FATAL_ERRORS = frozenset({"startup", "bad_flag"})
+# error_kind of a step that `hive work stop` ended: retried, never counted.
+STOPPED = "stopped"
 
 
 class FindingInput(BaseModel):
@@ -80,7 +82,7 @@ class ArtifactMeta(BaseModel):
     session_id: str | None = None
     exit_code: int | None = None
     # error only: why (usage_limit, rate_limit, timeout, startup, bad_flag,
-    # commit), and when an agent's usage limit resets (ISO 8601, UTC).
+    # commit, stopped), and when an agent's usage limit resets (ISO 8601, UTC).
     error_kind: str | None = None
     retry_at: str | None = None
     # Claude reports the API price of every run, even on a subscription, so

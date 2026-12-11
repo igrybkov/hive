@@ -13,7 +13,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,8 +28,9 @@ from ..agents.runner import (
     clean_env,
 )
 from ..core import proc
+from ..core.cancel import Cancel
 from ..work import skills, templates
-from ..work.artifacts import Artifact, ArtifactMeta, Finding, Outcome
+from ..work.artifacts import STOPPED, Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
 from ..work.engine import RunStep
 from ..work.models import Defaults, agent_of, effort_of, model_of
@@ -66,6 +67,7 @@ class StepEnv:
     step_models: dict[str, str] = field(default_factory=dict)  # agent step path
     detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
     clock: Callable[[], float] = time.time
+    cancel: Cancel | None = None  # `hive work stop`: kills running agents
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -269,6 +271,13 @@ def read_outbox(path: Path) -> dict | None:
 
 
 NUDGE = "You stopped without calling `hive work done`. Call it now."
+ANSWER = """\
+The user answered your question:
+
+{answer}
+
+Continue the step. End it with `hive work done` (or `hive work ask` again).
+"""
 
 
 @dataclass(frozen=True)
@@ -403,6 +412,7 @@ def _launch(
         timeout=_timeout(env, run.step),
         on_event=on_event,
         stderr_log=stderr_log,
+        cancel=env.cancel,
     )
 
 
@@ -461,6 +471,28 @@ def _iso(epoch: float | None, now: float) -> str | None:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
+def _agent_argv(
+    env: StepEnv, run: RunStep, runner: AgentRunner, req: StepRequest
+) -> tuple[list[str], str | None]:
+    """The launch argv, and the session it resumes (None: a new session).
+
+    An answer resumes the step's own session with the answer as the message
+    (a step that never reported its session starts over, answer included).
+    Otherwise `resume_id` picks the session: `resume: self` or a fixer's
+    `fix.resume`."""
+    if run.answer is not None:
+        message = ANSWER.format(answer=run.answer)
+        own = env.sessions.get(run.path)
+        if own:
+            return runner.resume_argv(req, own, message, headless=True), own
+        fresh = replace(req, prompt=f"{req.prompt}\n\n{message}")
+        return runner.headless_argv(fresh), None
+    session = resume_id(env, run)
+    if session:
+        return runner.resume_argv(req, session, req.prompt, headless=True), session
+    return runner.headless_argv(req), None
+
+
 def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     """An agent step or a fixer: launch, wait, ingest the outbox. The runner
     commits afterwards (work_run), once per batch of parallel steps."""
@@ -476,12 +508,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     req = _request(env, run, runner, prompt, ctx, vars_)
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
-    resumed = resume_id(env, run)
-    argv = (
-        runner.resume_argv(req, resumed, prompt, headless=True)
-        if resumed
-        else runner.headless_argv(req)
-    )
+    argv, resumed = _agent_argv(env, run, runner, req)
     logs = [stderr_path(env.worktree, run.path, run.round, run.attempt, "run")]
     result = _launch(env, run, runner, req, argv, check, logs[0])
     session_id = result.session_id or resumed or req.session_id
@@ -543,6 +570,9 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     log = result.stdout
     tail = "\n".join(log.splitlines()[-TAIL_LINES:])
     code = result.returncode
+    if env.cancel is not None and env.cancel.is_set():  # killed by a stop
+        meta = _meta(env, run, "error", exit_code=code, error_kind=STOPPED)
+        return Artifact(meta=meta, body="## Summary\n\nStopped.\n"), log
     if code == 124:
         outcome: Outcome = "error"
     else:
