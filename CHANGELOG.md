@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.9.0 (2026-12-11)
+
+### Features
+
+- **work**: Add backlog mode with `hive work next` and `hive work loop --max N`
+  ([#28](https://github.com/igrybkov/hive/pull/28),
+  [`81c008a`](https://github.com/igrybkov/hive/commit/81c008ae3a481eb7b082638aff4be1b349f1eeb4))
+
+
 ## v0.8.0 (2026-12-11)
 
 ### Features
