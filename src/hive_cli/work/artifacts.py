@@ -83,6 +83,9 @@ class ArtifactMeta(BaseModel):
     # commit), and when an agent's usage limit resets (ISO 8601, UTC).
     error_kind: str | None = None
     retry_at: str | None = None
+    # Claude reports the API price of every run, even on a subscription, so
+    # cost_usd is an estimate unless auth names an API key.
+    auth: str | None = None
     cost_usd: float | None = None
     premium_requests: float | None = None
     tokens: dict[str, int] = Field(default_factory=dict)

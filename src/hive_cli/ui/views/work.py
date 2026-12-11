@@ -110,7 +110,8 @@ def run_report(report: RunReport, cwd: Path) -> str:
         lines += [f"  waiting on: {step}" for step in report.waiting]
     lines.append(f"steps:    {len(report.artifacts)}")
     if report.cost_usd:
-        lines.append(f"cost:     ${report.cost_usd:.2f}")
+        auth = ", ".join(report.auths) or "unknown"
+        lines.append(f"cost:     ${report.cost_usd:.2f} at API prices (auth: {auth})")
     return "\n".join(lines) + "\n"
 
 
@@ -143,7 +144,8 @@ def show(found: list[Artifact]) -> str:
             f"## {m.step}  round {m.round}, attempt {m.attempt}: {m.outcome}{extra}"
         )
         if m.agent:
-            out.append(f"agent: {m.agent}" + (f" ({m.model})" if m.model else ""))
+            agent = f"agent: {m.agent}" + (f" ({m.model})" if m.model else "")
+            out.append(agent + (f", auth: {m.auth}" if m.auth else ""))
         body = art.body.strip()
         if body:
             out += ["", body]

@@ -485,6 +485,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         model=vars_["model"] or None,
         session_id=session_id,
         exit_code=result.exit_code,
+        auth=result.auth,
         error_kind=got.error_kind if got.outcome == "error" else None,
         retry_at=_iso(result.retry_at, env.clock()) if got.outcome == "error" else None,
         cost_usd=result.cost_usd,

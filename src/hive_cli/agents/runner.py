@@ -101,6 +101,8 @@ class AgentEvent:
     # "session" events from agents that report their setup (Claude's
     # system/init): the skills it loaded. None: not reported.
     skills: tuple[str, ...] | None = None
+    # Who pays: "subscription", or "api key (<source>)". None: not reported.
+    auth: str | None = None
 
 
 class StopStep(Exception):
@@ -121,6 +123,7 @@ class StepResult:
     premium_requests: float | None = None
     tokens: dict[str, int] = field(default_factory=dict)
     got_result: bool = False  # the agent's final result event arrived
+    auth: str | None = None
 
     def absorb(self, event: AgentEvent) -> None:
         self.session_id = event.session_id or self.session_id
@@ -128,6 +131,7 @@ class StepResult:
         self.error_kind = event.error_kind or self.error_kind
         self.retry_at = event.retry_at or self.retry_at
         self.got_result = self.got_result or event.kind == "result"
+        self.auth = event.auth or self.auth
         if event.kind in ("message", "result") and event.text:
             self.final_text = event.text
         if event.cost_usd is not None:

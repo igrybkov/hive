@@ -120,6 +120,20 @@ class TestClaude:
         (event,) = RUNNERS["claude"].parse_line(line)
         assert event.skills is None
 
+    @pytest.mark.parametrize(
+        ("source", "auth"),
+        [
+            ('"none"', "subscription"),
+            ('"ANTHROPIC_API_KEY"', "api key (ANTHROPIC_API_KEY)"),
+            (None, None),
+        ],
+    )
+    def test_init_reports_who_pays(self, source, auth):
+        extra = f',"apiKeySource":{source}' if source else ""
+        line = '{"type":"system","subtype":"init","session_id":"s"' + extra + "}"
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.auth == auth
+
     def test_result_event_is_recorded(self):
         assert parse("claude", "claude_pass.jsonl").got_result
 

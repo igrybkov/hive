@@ -99,7 +99,16 @@ def _init(event: dict) -> AgentEvent:
         "session started",
         event.get("session_id"),
         skills=tuple(names) if listed else None,  # None: cannot check
+        auth=_auth(event.get("apiKeySource")),
     )
+
+
+def _auth(source: object) -> str | None:
+    """`apiKeySource` from init: "none" means the subscription login;
+    anything else names the API key that pays for the run."""
+    if not isinstance(source, str) or not source:
+        return None
+    return "subscription" if source == "none" else f"api key ({source})"
 
 
 def _assistant(event: dict) -> list[AgentEvent]:

@@ -56,6 +56,10 @@ class RunReport:
     def cost_usd(self) -> float:
         return sum(m.cost_usd or 0.0 for m in self.artifacts)
 
+    @property
+    def auths(self) -> list[str]:
+        return sorted({m.auth for m in self.artifacts if m.auth})
+
 
 @dataclass
 class Options:
@@ -367,6 +371,9 @@ def _run_batch(env, store, beat: Heartbeat, runs, found, opts: Options) -> None:
     for run, (artifact, log) in zip(runs, results):
         _store(store, artifact, log, opts)
         opts.progress(f"  {run.path}: {artifact.meta.outcome}")
+        auth = artifact.meta.auth
+        if auth and auth != "subscription":
+            opts.progress(f"  warning: {run.path} was billed to an {auth}")
 
 
 def _loop(env, model, store, beat: Heartbeat, opts: Options) -> engine.Next:

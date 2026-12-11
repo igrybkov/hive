@@ -554,3 +554,35 @@ def test_agent_stderr_is_kept_and_shown_on_error(repo):
     assert "unknown config key foo" in first.body
     assert "unknown config key foo" in store.log("a", 1, 1)
     assert report.finished == "needs-human"
+
+
+class PayingAgent(FakeAgent):
+    def __init__(self, auth):
+        super().__init__()
+        self.auth = auth
+
+    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, **kw):
+        on_event(AgentEvent("session", auth=self.auth))
+        result = super().__call__(
+            runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event, **kw
+        )
+        result.auth = self.auth
+        return result
+
+
+def test_auth_is_recorded_and_shown(repo):
+    from hive_cli.ui.views import work as views
+
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    report = _run(repo, PayingAgent("subscription"))
+    (a,) = report.artifacts
+    assert a.auth == "subscription"
+    text = views.run_report(report, cwd=repo)
+    assert "cost:     $0.50 at API prices (auth: subscription)" in text
+
+
+def test_api_key_billing_warns(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    lines: list[str] = []
+    _run(repo, PayingAgent("api key (ANTHROPIC_API_KEY)"), progress=lines.append)
+    assert "  warning: a was billed to an api key (ANTHROPIC_API_KEY)" in lines
