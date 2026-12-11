@@ -124,6 +124,7 @@ class StepResult:
     tokens: dict[str, int] = field(default_factory=dict)
     got_result: bool = False  # the agent's final result event arrived
     auth: str | None = None
+    error_text: str = ""  # the last failure the stream reported, verbatim
 
     def absorb(self, event: AgentEvent) -> None:
         self.session_id = event.session_id or self.session_id
@@ -134,6 +135,8 @@ class StepResult:
         self.auth = event.auth or self.auth
         if event.kind in ("message", "result") and event.text:
             self.final_text = event.text
+        if event.failed and event.text:
+            self.error_text = event.text
         if event.cost_usd is not None:
             self.cost_usd = event.cost_usd
         if event.premium_requests is not None:

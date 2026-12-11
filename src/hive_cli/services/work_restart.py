@@ -4,8 +4,9 @@ is would only repeat a stale or final answer.
 When a run starts or continues, `plan` restarts the top-level block where
 the run stands if:
 
-- the run had stopped (needs-human or failed): starting it again is the
-  request to retry what stopped it;
+- the run had stopped (needs-human or failed), or was interrupted after a
+  step in that block failed: starting it again is the request to retry it,
+  on fresh rounds, rather than to hand the failure to a fixer;
 - a step in that block, or after it, changed in the workflow (its command,
   prompt, partials, model ...): its old results describe another step;
 - the repo state (HEAD plus uncommitted changes) differs from the state
@@ -76,6 +77,14 @@ def _changed(metas: Sequence[ArtifactMeta], prints: Mapping[str, str]) -> list[s
     ]
 
 
+def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) -> bool:
+    """Whether the block already holds a failure or an error."""
+    return any(
+        m.outcome in ("fail", "error") and (workflow.loop or _top(m.step) == block)
+        for m in counted
+    )
+
+
 def _last_trees(metas: Sequence[ArtifactMeta]) -> set[str]:
     """Repo states after the newest steps. `created` has whole seconds, so
     every artifact of the newest second counts."""
@@ -120,6 +129,8 @@ def plan(
         return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
     if now.finished in ("needs-human", "failed"):
         reasons.append(f"retrying, it stopped ({now.reason})")
+    elif _failed_in(counted, stands, workflow):
+        reasons.append("retrying, it was interrupted after a failure")
     for path in _changed(counted, prints):
         top = _top(path)
         if top in names and names.index(top) < start:

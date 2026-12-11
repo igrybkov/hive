@@ -519,7 +519,12 @@ branch plus the report. Interactive steps pause the run until panes land;
 
 Running a stopped ticket again (needs-human or failed) retries the block
 where it stopped: its loop gets all its rounds back, and its error count
-starts at zero. Steps before that block keep their results.
+starts at zero. So does continuing a run interrupted (Ctrl+C, a crash) after
+a step of that block failed. Steps before that block keep their results.
+
+Shell steps run without a terminal: stdin is empty and they lead their own
+session, so a command that waits for a key fails instead of hanging, and a
+timeout or Ctrl+C ends all of its child processes.
 
 A run also notices change. Each artifact records a fingerprint of its step
 (the command or prompt, inherited defaults, prompt file, preamble, included
@@ -601,6 +606,12 @@ steps:
   - name: ready
     action: mark_pr_ready
 ```
+
+`defaults.model` applies only to steps that run the default agent: a model
+name means nothing to another agent's CLI. Above, `plan` runs opus and the
+Claude reviewers run sonnet. The Copilot steps get no model, so Copilot
+uses its own default; give them `model:` to choose one. A fixer that
+resumes a step uses that step's agent and model.
 
 Validation is strict and reports every problem at once, with a position, the
 YAML path, what is allowed and a hint:

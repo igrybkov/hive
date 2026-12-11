@@ -44,3 +44,84 @@ def test_argv_is_stringified():
 
     result = proc.run([Path(sys.executable), "-c", "print('ok')"])
     assert all(isinstance(a, str) for a in result.argv)
+
+
+def test_detached_has_no_stdin_and_no_terminal():
+    from hive_cli.core import proc
+
+    script = (
+        "import os, sys\n"
+        "print(repr(sys.stdin.read()))\n"
+        "try:\n"
+        "    os.open('/dev/tty', os.O_RDONLY)\n"
+        "    print('tty')\n"
+        "except OSError:\n"
+        "    print('no tty')\n"
+    )
+    result = proc.run([sys.executable, "-c", script], detach=True, timeout=10)
+    assert result.stdout == "''\nno tty\n"
+
+
+def test_detached_timeout_kills_the_whole_group():
+    import time
+
+    from hive_cli.core import proc
+
+    started = time.monotonic()
+    # The background sleep holds stdout open: killing only bash would hang.
+    result = proc.run(["bash", "-c", "sleep 30 & sleep 30"], detach=True, timeout=0.5)
+    assert result.returncode == 124
+    assert time.monotonic() - started < 10
+
+
+def test_kill_detached_ends_running_commands():
+    import threading
+    import time
+
+    from hive_cli.core import proc
+
+    out = {}
+    worker = threading.Thread(
+        target=lambda: out.update(
+            r=proc.run(["bash", "-c", "sleep 30 & sleep 30"], detach=True, timeout=60)
+        )
+    )
+    worker.start()
+    deadline = time.monotonic() + 5
+    while not proc.EVERY_DETACHED and time.monotonic() < deadline:
+        time.sleep(0.01)
+    proc.kill_detached()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert out["r"].returncode != 0
+    assert not proc.EVERY_DETACHED
+
+
+def test_an_owner_kills_only_its_own_commands():
+    import threading
+    import time
+
+    from hive_cli.core import proc
+
+    mine, theirs = proc.Detached(), proc.Detached()
+    out = {}
+
+    def start(key, owner, script):
+        out[key] = proc.run(
+            ["bash", "-c", script], detach=True, timeout=20, owner=owner
+        )
+
+    workers = [
+        threading.Thread(target=start, args=("mine", mine, "sleep 30")),
+        threading.Thread(target=start, args=("theirs", theirs, "sleep 1; echo ok")),
+    ]
+    for worker in workers:
+        worker.start()
+    deadline = time.monotonic() + 5
+    while not (mine and theirs) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    mine.kill()
+    for worker in workers:
+        worker.join(15)
+    assert out["mine"].returncode != 0
+    assert (out["theirs"].returncode, out["theirs"].stdout) == (0, "ok\n")

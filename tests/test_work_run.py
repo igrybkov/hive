@@ -691,3 +691,41 @@ def test_a_restart_backs_off_only_on_errors_that_still_count(repo):
     report = _run(repo, FakeAgent(), sleep=slept.append)
     assert report.finished == "done"
     assert slept == []
+
+
+def test_default_model_reaches_only_the_default_agent(repo):
+    flow = repo / ".hive" / "workflows" / "t.yml"
+    flow.write_text("defaults: {model: opus}\n" + WORKFLOW)
+    agent = FakeAgent()
+    _run(repo, agent)
+    argv = {c["step"]: c["argv"] for c in agent.calls}
+    assert argv["implement"][argv["implement"].index("--model") + 1] == "opus"
+    # Codex would reject "opus": it gets no model and uses its own default.
+    assert "opus" not in argv["verify/review"]
+    # The fixer resumes implement's session with implement's model.
+    assert argv["verify/fix"][argv["verify/fix"].index("--model") + 1] == "opus"
+
+
+def test_a_step_model_wins_for_any_agent(repo):
+    flow = repo / ".hive" / "workflows" / "t.yml"
+    flow.write_text(WORKFLOW.replace("agent: codex,", "agent: codex, model: gpt-x,"))
+    agent = FakeAgent()
+    _run(repo, agent)
+    review = next(c["argv"] for c in agent.calls if c["step"] == "verify/review")
+    assert "gpt-x" in review
+
+
+def test_a_run_interrupted_after_a_failure_retries_its_block(repo):
+    def interrupt(count):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(repo, FakeAgent(results={"verify/fix": interrupt}))
+    lines: list[str] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "done"
+    # The fixer wrote fixed.txt before the interrupt: the repo changed too.
+    restart = "↻ restart at verify: retrying, it was interrupted after a failure"
+    assert any(line.startswith(restart) for line in lines)
+    assert _steps(agent)[0] == "verify/review"  # round 1 again, not the fixer

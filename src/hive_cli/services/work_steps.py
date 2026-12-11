@@ -34,7 +34,7 @@ from ..work import skills, templates
 from ..work.artifacts import Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
 from ..work.engine import RunStep
-from ..work.models import Defaults
+from ..work.models import Defaults, agent_of, model_of
 from ..work.preamble import DEFAULT_PREAMBLE
 from . import handoffs
 
@@ -65,6 +65,8 @@ class StepEnv:
     step_agents: dict[str, str] = field(default_factory=dict)  # path -> agent
     artifacts_ctx: dict[str, Any] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)  # step path -> id
+    step_models: dict[str, str] = field(default_factory=dict)  # agent step path
+    detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
     clock: Callable[[], float] = time.time
 
 
@@ -144,10 +146,11 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
 
 def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     step = run.step
-    agent = getattr(step, "agent", None) or env.defaults.agent or "claude"
-    model = getattr(step, "model", None) or env.defaults.model or ""
-    if run.kind == "fix" and run.resume:
+    agent = agent_of(step, env.defaults)
+    model = model_of(step, env.defaults)
+    if run.kind == "fix" and run.resume:  # the resumed session's agent and model
         agent = env.step_agents.get(run.resume, agent)
+        model = env.step_models.get(run.resume, model)
     mode = getattr(step, "mode", None) or env.defaults.mode or "headless"
     name = run.path.rsplit("/", 1)[-1]
     return {"name": name, "agent": agent, "model": model, "mode": mode}
@@ -285,7 +288,10 @@ def agent_outcome(
         why = result.error_kind or (
             f"exit {result.exit_code}" if result.exit_code else "no result event"
         )
-        return AgentOutcome("error", f"Agent stopped ({why}).{last}", result.error_kind)
+        said = f": {result.error_text}" if result.error_text else "."
+        return AgentOutcome(
+            "error", f"Agent stopped ({why}){said}{last}", result.error_kind
+        )
     return AgentOutcome(
         "fail", f"The agent exited without running `hive work done`.{last}"
     )
@@ -514,6 +520,8 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
         cwd=env.worktree,
         timeout=_timeout(env, step),
         env={**os.environ, **extra},
+        detach=True,  # no terminal: a test that reads keys fails, never waits
+        owner=env.detached,
     )
     log = result.stdout
     tail = "\n".join(log.splitlines()[-TAIL_LINES:])

@@ -19,10 +19,11 @@ steps:
     loop: {max: 2}
     steps:
       - {name: lint, shell: ruff check .}
+      - {name: test, shell: pytest}
 """
     )
 )
-PRINTS = {"implement": "i1", "verify/lint": "l1"}
+PRINTS = {"implement": "i1", "verify/lint": "l1", "verify/test": "p1"}
 
 
 def meta(
@@ -48,6 +49,9 @@ STOPPED = [
     meta("implement", "pass", "i1", "t1", "2026-12-10T10:00:00Z"),
     meta("verify/lint", "fail", "l1", "t1", "2026-12-10T10:01:00Z"),
 ]
+# Interrupted with lint passed, before the next check of the block ran.
+PASSED_LINT = [meta("verify/lint", "pass", "l1", "t1", "2026-12-10T10:01:00Z")]
+MIDWAY = [*STOPPED[:1], *PASSED_LINT]
 # Stopped for a human: lint failed both rounds.
 EXHAUSTED = [
     *STOPPED,
@@ -55,8 +59,14 @@ EXHAUSTED = [
 ]
 
 
-def test_nothing_changed():
-    assert plan(FLOW, STOPPED, PRINTS, "t1").restart_from is None
+def test_nothing_changed_and_nothing_failed():
+    assert plan(FLOW, STOPPED[:1], PRINTS, "t1").restart_from is None
+
+
+def test_an_interrupted_run_with_a_failure_retries_its_block():
+    chosen = plan(FLOW, STOPPED, PRINTS, "t1")
+    assert chosen.restart_from == "verify"
+    assert chosen.reason == "retrying, it was interrupted after a failure"
 
 
 def test_a_stopped_run_retries_where_it_stopped():
@@ -66,18 +76,20 @@ def test_a_stopped_run_retries_where_it_stopped():
 
 
 def test_changed_check_restarts_its_block():
-    chosen = plan(FLOW, STOPPED, {**PRINTS, "verify/lint": "l2"}, "t1")
+    chosen = plan(
+        FLOW, STOPPED[:1] + PASSED_LINT, {**PRINTS, "verify/lint": "l2"}, "t1"
+    )
     assert (chosen.restart_from, chosen.reason) == ("verify", "verify/lint changed")
 
 
 def test_repo_change_restarts_where_the_run_stands():
-    chosen = plan(FLOW, STOPPED, PRINTS, "t2")
+    chosen = plan(FLOW, MIDWAY, PRINTS, "t2")
     assert chosen.restart_from == "verify"
     assert chosen.reason == "the repo changed since the last step"
 
 
 def test_changed_passed_step_only_warns():
-    chosen = plan(FLOW, STOPPED, {**PRINTS, "implement": "i2"}, "t1")
+    chosen = plan(FLOW, MIDWAY, {**PRINTS, "implement": "i2"}, "t1")
     assert chosen.restart_from is None
     assert chosen.warnings == [
         "implement changed since it passed; rerun it with --from implement"
@@ -85,14 +97,14 @@ def test_changed_passed_step_only_warns():
 
 
 def test_old_artifacts_without_marks_count_as_unchanged():
-    old = [meta("implement", "pass"), meta("verify/lint", "fail")]
+    old = [meta("implement", "pass"), meta("verify/lint", "pass")]
     assert plan(FLOW, old, {"implement": "x", "verify/lint": "y"}, "t9") == plan(
         FLOW, [], {}, ""
     )
 
 
 def test_a_done_run_never_restarts_by_itself():
-    done = [STOPPED[0], meta("verify/lint", "pass", "l1", "t1", "2026-12-10T10:02:00Z")]
+    done = [*MIDWAY, meta("verify/test", "pass", "p1", "t1", "2026-12-10T10:02:00Z")]
     assert plan(FLOW, done, {**PRINTS, "verify/lint": "l2"}, "t2").restart_from is None
 
 
