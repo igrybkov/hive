@@ -16,7 +16,15 @@ from typing import Any
 from . import templates
 from .actions import TEMPLATED_FIELDS, ActionStepBase
 from .lookup import WorkflowSource
-from .models import AgentStep, Defaults, Loop, ParallelBlock, ShellStep, StepsBlock
+from .models import (
+    AgentStep,
+    Defaults,
+    Loop,
+    ParallelBlock,
+    ShellStep,
+    StepsBlock,
+    effort_of,
+)
 from .models import Workflow as WorkflowModel
 from .preamble import DEFAULT_PREAMBLE
 from .validate import PREAMBLE_FILE
@@ -126,11 +134,19 @@ def _step_vars(step: Any, defaults: Defaults) -> dict[str, str]:
             "name": step.name,
             "agent": step.agent or defaults.agent or "claude",
             "model": step.model or defaults.model or "",
+            "effort": effort_of(step, defaults, 1),
             "mode": step.mode or defaults.mode or "headless",
             "resumed": "",
         }
     name = getattr(step, "name", "fix")
-    return {"name": name, "agent": "", "model": "", "mode": "", "resumed": ""}
+    return {
+        "name": name,
+        "agent": "",
+        "model": "",
+        "effort": "",
+        "mode": "",
+        "resumed": "",
+    }
 
 
 def _settings_fields(step: Any) -> Iterator[tuple[str, str, bool]]:

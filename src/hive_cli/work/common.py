@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field
 
 AgentName = Literal["claude", "copilot", "codex"]
 Mode = Literal["headless", "interactive"]
@@ -52,3 +52,27 @@ StepName = Annotated[
     ),
 ]
 ExitCode = Annotated[int, Field(ge=0, le=255)]
+
+EffortLevel = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+def _effort_rounds(value: object) -> object:
+    """`high` -> `[high]`: one level is a list of one round."""
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list):
+        raise ValueError("effort must be a level or a list of levels by loop round")
+    if not value:
+        raise ValueError("effort needs at least one level")
+    return value
+
+
+Effort = Annotated[
+    list[EffortLevel],
+    BeforeValidator(
+        _effort_rounds,
+        json_schema_input_type=EffortLevel
+        | Annotated[list[EffortLevel], Field(min_length=1)],
+    ),
+    Field(description="Reasoning effort; or a list by loop round, the last repeats"),
+]

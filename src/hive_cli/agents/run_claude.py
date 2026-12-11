@@ -25,6 +25,8 @@ class ClaudeRunner:
         argv: list[str] = []
         if req.model:
             argv += ["--model", req.model]
+        if req.effort:  # `--effort <level>`: low, medium, high, xhigh, max
+            argv += ["--effort", req.effort]
         for folder in req.plugin_dirs:
             argv += ["--plugin-dir", str(folder)]
         argv += ["--allowedTools", ",".join((*ALLOW, *req.allow_tools))]

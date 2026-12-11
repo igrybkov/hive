@@ -716,6 +716,48 @@ def test_a_step_model_wins_for_any_agent(repo):
     assert "gpt-x" in review
 
 
+EFFORT_FLOW = """
+defaults: {effort: high}
+steps:
+  - {name: implement, agent: claude, prompt: "Do {{ ticket.title }}"}
+  - name: verify
+    loop:
+      max: 3
+      fix: {resume: implement, effort: [low, max], prompt: fix it}
+    steps:
+      - name: review
+        agent: codex
+        effort: [xhigh, medium]
+        prompt: "Review at {{ step.effort }}"
+"""
+
+
+def test_a_looped_reviewer_lowers_its_effort_by_round(repo):
+    (repo / ".hive" / "workflows" / "t.yml").write_text(EFFORT_FLOW)
+    agent = FakeAgent(verdicts={"verify/review": "fail"})
+    report = _run(repo, agent)
+    assert report.finished == "needs-human"
+    reviews = [c for c in agent.calls if c["step"] == "verify/review"]
+    sent = {
+        c["env"]["HIVE_WORK_ROUND"]: [a for a in c["argv"] if "effort" in a]
+        for c in reviews
+    }
+    assert sent == {
+        "1": ['model_reasoning_effort="xhigh"'],
+        "2": ['model_reasoning_effort="medium"'],
+        "3": ['model_reasoning_effort="medium"'],  # the last level repeats
+    }
+    # Templates see the level of this round.
+    assert "Review at xhigh" in reviews[0]["argv"][-1]
+    assert "Review at medium" in reviews[1]["argv"][-1]
+    # defaults.effort reaches the other steps.
+    implement = next(c["argv"] for c in agent.calls if c["step"] == "implement")
+    assert implement[implement.index("--effort") + 1] == "high"
+    # The resumed fixer has its own levels, by the round that failed.
+    fixes = [c["argv"] for c in agent.calls if c["step"] == "verify/fix"]
+    assert [a[a.index("--effort") + 1] for a in fixes] == ["low", "max"]
+
+
 def test_a_run_interrupted_after_a_failure_retries_its_block(repo):
     def interrupt(count):
         raise KeyboardInterrupt

@@ -68,6 +68,8 @@ class CopilotRunner:
         argv: list[str] = ["--allow-all-tools"]
         if req.model:
             argv += ["--model", req.model]
+        if req.effort:  # takes none, minimal, low, medium, high, xhigh, max
+            argv += ["--reasoning-effort", req.effort]
         for tool in (*ALLOW, *req.allow_tools):
             argv += ["--allow-tool", tool]
         for tool in DENY:

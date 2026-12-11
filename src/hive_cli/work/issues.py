@@ -124,6 +124,10 @@ def clean_loc(loc: tuple[Any, ...], raw: Any) -> Path_:
         out.append(part)
         is_step = isinstance(part, int) and parent in ("steps", "parallel")
         skip = STEP_TAGS if is_step else frozenset()
+    # A scalar the model wraps as a one-item list (`effort: high`) has no
+    # index in the file: point at the scalar itself.
+    if out and isinstance(out[-1], int) and isinstance(_value_at(out[:-1], raw), str):
+        out.pop()
     return tuple(out)
 
 
@@ -192,7 +196,8 @@ def _action(d: _Draft, err: dict, located: Located) -> None:
 def _literal(d: _Draft, err: dict, located: Located) -> None:
     value = _value_at(d.path, located.data)
     d.allowed = tuple(_QUOTED.findall((err.get("ctx") or {}).get("expected", "")))
-    field = str(d.path[-1]) if d.path else "value"
+    # A list item is named after its list: `unknown effort "x"`.
+    field = next((p for p in reversed(d.path) if isinstance(p, str)), "value")
     d.message = f'unknown {field} "{value}"'
     d.hint = did_you_mean(str(value), d.allowed)
 

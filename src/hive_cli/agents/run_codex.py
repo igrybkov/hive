@@ -32,6 +32,21 @@ def _trust(worktree: str) -> str:
     return f'projects={{"{worktree}"={{trust_level="trusted"}}}}'
 
 
+# Codex has no dedicated flag: the effort goes through `-c`. Its documented
+# levels stop at xhigh. The 0.175 binary also seems to know "max", but
+# --strict-config makes an unknown value fatal on older versions and not
+# every model takes it, so "max" is sent as "xhigh". Keep in step with
+# work.models.EFFORT_FALLBACK (tests compare them).
+EFFORT_FALLBACK = {"max": "xhigh"}
+
+
+def _effort(req: StepRequest) -> list[str]:
+    if not req.effort:
+        return []
+    level = EFFORT_FALLBACK.get(req.effort, req.effort)
+    return ["-c", f'model_reasoning_effort="{level}"']
+
+
 class CodexRunner:
     name = "codex"
     presets_session_id = False
@@ -45,6 +60,7 @@ class CodexRunner:
         argv = ["--json", "--ignore-user-config", "--strict-config"]
         if req.model:
             argv += ["-m", req.model]
+        argv += _effort(req)
         argv += ["-c", 'approval_policy="never"', "-c", _trust(str(req.worktree))]
         if not req.subagents:
             argv += ["-c", "agents.enabled=false"]
@@ -60,7 +76,7 @@ class CodexRunner:
         argv = ["codex", "-c", _trust(str(req.worktree))]
         if req.model:
             argv += ["-m", req.model]
-        return [*argv, req.prompt]
+        return [*argv, *_effort(req), req.prompt]
 
     def resume_argv(
         self, req: StepRequest, session_id: str, message: str | None, *, headless: bool

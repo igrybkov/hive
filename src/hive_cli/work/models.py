@@ -8,12 +8,21 @@ no `type:` field. Every model forbids unknown keys.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal, Union, get_args
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
 from .actions import ACTIONS
-from .common import AgentName, Duration, ExitCode, Mode, OnExhausted, StepName
+from .common import (
+    AgentName,
+    Duration,
+    Effort,
+    EffortLevel,
+    ExitCode,
+    Mode,
+    OnExhausted,
+    StepName,
+)
 
 # Keys that decide a step's kind, in the order errors list them.
 KIND_KEYS: tuple[str, ...] = (
@@ -57,6 +66,7 @@ class AgentSettings(CommonSettings):
 
     agent: AgentName | None = None
     model: str | None = None
+    effort: Effort | None = None
     mode: Mode | None = None
 
 
@@ -73,6 +83,8 @@ class Fix(_Strict):
     )
     agent: AgentName | None = None
     model: str | None = None
+    # Allowed with `resume`: effort is set per run, not kept in the session.
+    effort: Effort | None = None
     prompt: str | None = None
     prompt_file: str | None = None
 
@@ -190,6 +202,30 @@ def model_of(step: Any, defaults: Defaults) -> str:
     if agent_of(step, defaults) == (defaults.agent or "claude"):
         return defaults.model or ""
     return ""
+
+
+EFFORT_LEVELS: tuple[str, ...] = get_args(EffortLevel)
+# Levels an agent's CLI lacks -> the level hive sends instead. The runners
+# keep the same table (agents/ cannot import work/); a test pins the two.
+EFFORT_FALLBACK: dict[str, dict[str, str]] = {"codex": {"max": "xhigh"}}
+
+
+def effort_of(step: Any, defaults: Defaults, round_: int | None) -> str:
+    """The effort level a step (or fixer) runs at in loop round `round_`
+    (None: not in a loop, so the first level). Its own `effort`, else
+    `defaults.effort` for every agent: unlike a model name, the levels mean
+    the same to each CLI. A resumed fixer uses its own or the default, not
+    the resumed step's. A list holds one level per round; the last repeats.
+    "" leaves the choice to the agent."""
+    levels = getattr(step, "effort", None) or defaults.effort
+    if not levels:
+        return ""
+    return levels[min((round_ or 1) - 1, len(levels) - 1)]
+
+
+def effort_sent(agent: str, level: str) -> str:
+    """The level hive passes to `agent`'s CLI for `level`."""
+    return EFFORT_FALLBACK.get(agent, {}).get(level, level)
 
 
 StepsBlock.model_rebuild()

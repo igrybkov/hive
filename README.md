@@ -630,6 +630,24 @@ inside a loop body.
         prompt_file: prompts/review-code.md
 ```
 
+`effort:` sets the reasoning effort: `low`, `medium`, `high`, `xhigh` or
+`max`. It may also be a list by loop round. The last item repeats, and
+outside a loop the first item applies. A step's own `effort` wins. Unlike
+`model`, `defaults.effort` applies to every agent, because the levels mean
+the same to each CLI. A fixer may set `effort` even with `resume`; it does
+not take the resumed step's effort. Claude gets `--effort`, Copilot gets
+`--reasoning-effort`, and Codex gets `-c model_reasoning_effort=...`. Codex
+gets `xhigh` for `max`, because not every Codex version and model takes
+`max`; `hive work validate` warns. With no effort set, the agent uses its
+own default. A deep first review and quicker re-checks:
+
+```yaml
+  - name: verify
+    loop: {max: 3, fix: {resume: implement, prompt_file: prompts/fix.md}}
+    steps:
+      - {name: review, agent: codex, effort: [xhigh, medium], prompt_file: prompts/review.md}
+```
+
 Validation is strict and reports every problem at once, with a position, the
 YAML path, what is allowed and a hint:
 
@@ -652,7 +670,7 @@ Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and
 body, and `preamble.md` are Jinja2 templates (sandboxed, strict). Variables:
 `ticket` (`id ref title body url labels slug source`), `repo` (`root
 default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`
-(`name agent model mode resumed`), `loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
+(`name agent model effort mode resumed`), `loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
 every `{{ }}` is shell-quoted; `{{ x | unquoted }}` opts out. `{% include %}`
 looks in the workflow folder, then `~/.config/hive/workflows/_partials/`.
 Every agent step gets a preamble first (replace it with `preamble.md`); it

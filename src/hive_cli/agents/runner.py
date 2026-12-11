@@ -77,6 +77,7 @@ class StepRequest:
     worktree: Path
     prompt: str
     model: str | None = None
+    effort: str | None = None  # low|medium|high|xhigh|max; runners map it
     session_id: str | None = None  # preset when the agent supports it
     env: Mapping[str, str] = field(default_factory=dict)
     plugin_dirs: tuple[Path, ...] = ()

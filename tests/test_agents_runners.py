@@ -16,6 +16,7 @@ from hive_cli.agents.run_codex import RULES, parse_version, reset_time
 from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
 from hive_cli.services import work_steps
+from hive_cli.work import models
 
 STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
 
@@ -333,3 +334,58 @@ class TestHeadlessProcess:
             RUNNERS["codex"], [str(tmp_path / "nope")], cwd=tmp_path, env={}, timeout=5
         )
         assert result.exit_code == 127 and result.failed
+
+
+class TestEffort:
+    """Each runner sends the step's effort with its own CLI flag, on fresh
+    and resumed runs. Flags checked against `claude --help` (2.1.341),
+    `copilot --help` (1.0.124) and `codex exec --help` (0.175.0)."""
+
+    # agent -> (flag, the text before the level in the flag's value)
+    FLAGS = {
+        "claude": ("--effort", ""),
+        "copilot": ("--reasoning-effort", ""),
+        "codex": ("-c", "model_reasoning_effort="),
+    }
+
+    def effort(self, name: str, argv: list[str]) -> str | None:
+        """The level `argv` sends, or None when it sends none."""
+        flag, prefix = self.FLAGS[name]
+        values = [v for f, v in zip(argv, argv[1:]) if f == flag]
+        found = [v for v in values if v.startswith(prefix)]
+        return found[0].removeprefix(prefix).strip('"') if found else None
+
+    @pytest.mark.parametrize("name", ["claude", "copilot", "codex"])
+    def test_fresh_resume_and_interactive(self, name):
+        r = RUNNERS[name]
+        high = req(effort="high")
+        assert self.effort(name, r.headless_argv(high)) == "high"
+        resumed = r.resume_argv(high, "s-9", "go on", headless=True)
+        assert self.effort(name, resumed) == "high"
+        assert self.effort(name, r.interactive_argv(high)) == "high"
+
+    @pytest.mark.parametrize("name", ["claude", "copilot", "codex"])
+    def test_no_effort_no_flag(self, name):
+        r = RUNNERS[name]
+        assert self.effort(name, r.headless_argv(req())) is None
+        resumed = r.resume_argv(req(), "s-9", "go on", headless=True)
+        assert self.effort(name, resumed) is None
+
+    def test_codex_value_is_a_toml_string(self):
+        argv = RUNNERS["codex"].headless_argv(req(effort="low"))
+        assert argv[argv.index('model_reasoning_effort="low"') - 1] == "-c"
+
+    @pytest.mark.parametrize(
+        ("name", "sent"), [("claude", "max"), ("copilot", "max"), ("codex", "xhigh")]
+    )
+    def test_max(self, name, sent):
+        argv = RUNNERS[name].headless_argv(req(effort="max"))
+        assert self.effort(name, argv) == sent
+
+    def test_validate_knows_what_each_runner_sends(self):
+        # work/ cannot import agents/, so validate keeps its own table of the
+        # levels an agent lacks. It must match what the runners send.
+        for name, runner in RUNNERS.items():
+            for level in models.EFFORT_LEVELS:
+                sent = self.effort(name, runner.headless_argv(req(effort=level)))
+                assert sent == models.effort_sent(name, level), (name, level)
