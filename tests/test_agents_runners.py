@@ -6,7 +6,11 @@ recorded stream fixtures, and the process test uses a stand-in script.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -15,8 +19,20 @@ from hive_cli.agents import headless, run_copilot
 from hive_cli.agents.run_codex import RULES, parse_version, reset_time
 from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
+from hive_cli.core.cancel import Cancel
 from hive_cli.services import work_steps
 from hive_cli.work import models
+
+
+def _alive(pid: int) -> bool:
+    """Running, not a zombie waiting for its parent to reap it."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True)
+    return not out.stdout.strip().startswith(b"Z") and bool(out.stdout.strip())
+
 
 STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
 
@@ -328,6 +344,91 @@ class TestHeadlessProcess:
         )
         assert (result.error_kind, result.failed) == ("startup", True)
         assert result.final_text == "skill /x is not loaded"
+
+    def test_cancel_kills_the_agent_and_reports_stopped(self, tmp_path):
+        init = '{"type":"system","subtype":"init","session_id":"s","slash_commands":[]}'
+        argv = self._script(
+            tmp_path,
+            f"import sys, time\nprint({init!r}, flush=True)\ntime.sleep(30)\n",
+        )
+        cancel = Cancel()
+
+        def on_event(event):
+            if event.kind == "session":
+                threading.Thread(target=cancel.set).start()
+
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=20,
+            on_event=on_event, cancel=cancel,
+        )  # fmt: skip
+        assert (result.error_kind, result.failed) == ("stopped", True)
+        assert result.session_id == "s"  # kept, so `hive work attach` finds it
+
+    def test_cancel_kills_the_agents_tools_too(self, tmp_path):
+        # A tool the agent started (here a sleep that holds stdout open) must
+        # die with it: else it edits on, and the runner waits for its pipe.
+        init = '{"type":"system","subtype":"init","session_id":"s","slash_commands":[]}'
+        pidfile = tmp_path / "tool.pid"
+        argv = self._script(
+            tmp_path,
+            "import subprocess, sys, time\n"
+            "tool = subprocess.Popen(['sleep', '30'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(tool.pid))\n"
+            f"print({init!r}, flush=True)\n"
+            "time.sleep(30)\n",
+        )
+        cancel = Cancel()
+
+        def on_event(event):
+            if event.kind == "session":
+                threading.Thread(target=cancel.set).start()
+
+        started = time.monotonic()
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=20,
+            on_event=on_event, cancel=cancel,
+        )  # fmt: skip
+        assert result.error_kind == "stopped"
+        assert time.monotonic() - started < 10
+        tool = int(pidfile.read_text())
+        deadline = time.monotonic() + 5
+        while _alive(tool) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(tool)
+
+    def test_the_agent_is_known_to_the_process_while_it_runs(self, tmp_path):
+        # A SIGTERM of the runner kills every detached group it knows.
+        from hive_cli.core import proc as core_proc
+
+        init = '{"type":"system","subtype":"init","session_id":"s","slash_commands":[]}'
+        argv = self._script(
+            tmp_path, f"import sys, time\nprint({init!r}, flush=True)\ntime.sleep(30)\n"
+        )
+        seen = []
+
+        def on_event(event):
+            if event.kind == "session":
+                seen.append(bool(core_proc.EVERY_DETACHED))
+                core_proc.kill_detached()  # what the SIGTERM handler does
+
+        started = time.monotonic()
+        headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=20,
+            on_event=on_event,
+        )  # fmt: skip
+        assert seen == [True]
+        assert time.monotonic() - started < 10
+        assert not core_proc.EVERY_DETACHED
+
+    def test_cancelled_before_start_never_launches(self, tmp_path):
+        cancel = Cancel()
+        cancel.set()
+        marker = tmp_path / "ran"
+        argv = self._script(tmp_path, f"open({str(marker)!r}, 'w')\n")
+        result = headless.run(
+            RUNNERS["claude"], argv, cwd=tmp_path, env={}, timeout=5, cancel=cancel
+        )
+        assert result.error_kind == "stopped" and not marker.exists()
 
     def test_missing_binary(self, tmp_path):
         result = headless.run(

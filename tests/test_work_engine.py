@@ -8,10 +8,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
 import yaml
 
+from hive_cli.work import engine as _engine
 from hive_cli.work.artifacts import ArtifactMeta, Finding
-from hive_cli.work.engine import RESTART_STEP, Next, advance, current, frontier
+from hive_cli.work.engine import (
+    RESTART_STEP,
+    Next,
+    advance,
+    current,
+    frontier,
+    open_questions,
+)
 from hive_cli.work.models import Workflow
 
 Script = Callable[[str, int, int], str]  # (path, round, attempt) -> outcome
@@ -465,3 +474,179 @@ def test_a_session_of_another_agent_is_not_resumed():
     artifacts = [said("verify/review", 1, 1, "fail", "s1", agent="codex")]
     (run,) = advance(flow, artifacts).runs
     assert run.resume_session == "s1"
+
+
+# ---------------------------------------------------------------------------
+# Answers (needs_input) and stopped steps
+# ---------------------------------------------------------------------------
+
+TWO = "steps:\n  - {name: plan, prompt: x}\n  - {name: b, shell: y}\n"
+
+
+def test_answered_question_runs_the_next_attempt_with_the_answer():
+    arts = [meta("plan", 1, 1, "needs_input")]
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "use sqlite"}).runs
+    assert (run.path, run.attempt, run.answer) == ("plan", 2, "use sqlite")
+    assert run.resume is None  # resume is the fixer's link to another step
+
+
+def test_unanswered_question_keeps_waiting():
+    arts = [meta("plan", 1, 1, "needs_input")]
+    assert advance(wf(TWO), arts, answers={}) == Next(waiting=("plan",))
+
+
+def test_asked_again_waits_on_the_new_attempt():
+    arts = [meta("plan", 1, 1, "needs_input"), meta("plan", 1, 2, "needs_input")]
+    old = {("plan", 1, 1): "first answer"}
+    assert advance(wf(TWO), arts, answers=old) == Next(waiting=("plan",))
+    both = {**old, ("plan", 1, 2): "second answer"}
+    (run,) = advance(wf(TWO), arts, answers=both).runs
+    assert (run.attempt, run.answer) == (3, "second answer")
+
+
+def test_answers_do_not_count_as_error_retries():
+    arts = [meta("plan", 1, a, "needs_input") for a in range(1, 6)]
+    answers = {("plan", 1, a): "go" for a in range(1, 6)}
+    (run,) = advance(wf(TWO), arts, answers=answers, error_retries=1).runs
+    assert run.attempt == 6
+
+
+def test_a_fixer_that_asks_gets_its_answer_not_the_resume_target():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "fail", "shell"),
+        meta("verify/checks/review", 1, 1, "pass"),
+        meta("verify/fix", 1, 1, "needs_input", "fix"),
+    ]
+    (run,) = advance(wf(VERIFY), arts, answers={("verify/fix", 1, 1): "yes"}).runs
+    assert (run.path, run.attempt, run.answer) == ("verify/fix", 2, "yes")
+    assert run.resume == "implement"  # unchanged: the executor picks the session
+
+
+def test_parallel_sibling_runs_while_one_step_waits():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/review", 1, 1, "needs_input"),
+    ]
+    nxt = advance(wf(VERIFY), arts)
+    assert [r.path for r in nxt.runs] == ["verify/checks/test"]
+    assert nxt.waiting == ("verify/checks/review",)
+
+
+def test_stopped_attempts_do_not_count_as_errors():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    found: list[ArtifactMeta] = []
+    for _ in range(5):
+        _with(found, "a", "error", error_kind="stopped")
+    nxt = advance(workflow, found, error_retries=1)
+    assert [(r.path, r.attempt, r.answer) for r in nxt.runs] == [("a", 6, None)]
+    # Real errors after stops still count, and only they do.
+    _with(found, "a", "error")
+    _with(found, "a", "error")
+    assert advance(workflow, found, error_retries=1).finished == "needs-human"
+
+
+# --- open questions: what `hive work answer` and `attach` may pick
+
+B_STEPS = "      - {name: plan, prompt: p}\n      - {name: implement, prompt: i}\n"
+ASKING_LOOP = (
+    "steps:\n  - name: v\n    loop: {max: 3}\n    steps:\n"
+    "      - {name: check, prompt: c}\n"
+)
+
+
+def test_open_questions_are_the_waiting_attempts():
+    arts = [meta("plan", 1, 1, "pass"), meta("plan", 1, 2, "needs_input")]
+    (asked,) = open_questions(wf(TWO), arts)
+    assert asked.key == ("plan", 1, 2)
+    assert open_questions(wf(TWO), arts, answers={("plan", 1, 2): "x"}) == []
+
+
+def test_a_question_a_restart_dropped_is_not_open():
+    flow = wf("steps:\n  - name: b\n    steps:\n" + B_STEPS)
+    arts = [meta("b/plan", 1, 1, "pass"), meta("b/implement", 1, 1, "needs_input")]
+    assert [m.step for m in open_questions(flow, arts)] == ["b/implement"]
+    # Rerun from b: plan is pending again, the old question no longer counts.
+    assert open_questions(flow, [*arts, restart(2, "b")]) == []
+
+
+def test_an_old_epochs_higher_round_does_not_hide_a_new_question():
+    flow = wf(ASKING_LOOP)
+    old = meta("v/check", 3, 1, "fail", "shell")
+    new = meta("v/check", 1, 2, "needs_input").model_copy(update={"epoch": 2})
+    (asked,) = open_questions(flow, [old, restart(2, "v"), new])
+    assert asked.key == ("v/check", 1, 2)
+
+
+def test_the_open_question_is_in_the_current_round():
+    flow = wf(ASKING_LOOP.replace("loop: {max: 3}", "loop: {max: 3, fix: {prompt: f}}"))
+    arts = [
+        meta("v/check", 1, 1, "fail"),
+        meta("v/check", 1, 2, "fail"),
+        meta("v/fix", 1, 1, "pass", "fix"),
+        meta("v/check", 2, 1, "needs_input"),
+    ]
+    (asked,) = open_questions(flow, arts, answers={})
+    assert asked.key == ("v/check", 2, 1)
+
+
+# --- an answer is delivered until an attempt after it ends normally
+
+
+def _answered_then(*later):
+    arts = [meta("plan", 1, 1, "needs_input")]
+    for n, (outcome, kind) in enumerate(later, start=2):
+        arts.append(meta("plan", 1, n, outcome).model_copy(update={"error_kind": kind}))
+    return arts
+
+
+def test_an_answer_whose_delivery_was_stopped_is_sent_again():
+    arts = _answered_then(("error", "stopped"))
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "use sqlite"}).runs
+    assert (run.attempt, run.answer) == (3, "use sqlite")
+
+
+def test_an_answer_whose_delivery_crashed_is_sent_again():
+    arts = _answered_then(("error", None), ("error", "timeout"))
+    (run,) = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"}).runs
+    assert (run.attempt, run.answer) == (4, "go")
+
+
+def test_errors_after_an_answer_still_count_as_retries():
+    arts = _answered_then(("error", None), ("error", None))
+    nxt = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"}, error_retries=1)
+    assert nxt.finished == "needs-human"
+
+
+def test_a_delivered_answer_is_not_sent_again():
+    arts = _answered_then(("fail", None))
+    nxt = advance(wf(TWO), arts, answers={("plan", 1, 1): "go"})
+    assert nxt.finished == "failed"
+    # Asked again after the answer: the new question waits for its own.
+    again = _answered_then(("needs_input", None), ("error", None))
+    (run,) = advance(wf(TWO), again, answers={("plan", 1, 1): "go"}).runs
+    assert run.answer is None
+
+
+def _tries(*outcomes, **extra):
+    return [
+        meta("s", 1, i + 1, o).model_copy(update=extra if o == "error" else {})
+        for i, o in enumerate(outcomes)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tries", "wait"),
+    [
+        ([], 0.0),
+        (_tries("fail"), 0.0),
+        (_tries("error"), 30.0),
+        (_tries("error", "error"), 120.0),
+        (_tries("error", "error", "error", "error"), 300.0),
+        (_tries("error", "pass"), 0.0),  # the last try decides
+        (_tries("error", error_kind="stopped"), 0.0),  # a stop never counts
+        (_tries("error", retry_at="2026-01-01T00:00:00Z"), 0.0),  # a limit waits
+    ],
+)
+def test_backoff(tries, wait):
+    assert _engine.backoff([("s", 1)], tries) == wait

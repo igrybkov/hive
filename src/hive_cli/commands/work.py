@@ -1,14 +1,19 @@
 """`hive work`: drive a ticket through a workflow of agent steps.
 
 Workflow tooling (list, validate, schema, config), headless runs of local
-tickets, and the commands agents and gate steps call (done, findings).
+tickets, run control (new, answer, approve, stop, resume, attach), and the
+commands agents and gate steps call (done, ask, findings).
 """
 
 from __future__ import annotations
 
+import os
+import signal
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from cyclopts import App, Parameter
 
@@ -18,7 +23,17 @@ from ..services import workflows
 from ..ui.console import error
 from ..ui.views import work as work_views
 
+if TYPE_CHECKING:
+    from ..services.work_run import Options, RunReport
+
 work_app = App(name="work", help="Drive tickets through agent workflows.")
+
+WorkflowOpt = Annotated[
+    str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
+]
+HeadlessOpt = Annotated[
+    bool, Parameter(negative="", help="Run interactive steps headless too.")
+]
 
 
 def _repo_root() -> Path | None:
@@ -33,6 +48,63 @@ def _fail(exc: HiveError) -> None:
     if exc.hint:
         error(exc.hint)
     sys.exit(exc.exit_code)
+
+
+def _need_repo(what: str) -> Path:
+    root = _repo_root()
+    if root is None:
+        _fail(HiveError(f"{what} needs a git repository"))
+    assert root is not None  # _fail exits
+    return root
+
+
+def _options(
+    workflow: str | None = None,
+    headless: bool = False,
+    restart_from: str | None = None,
+) -> Options:
+    from ..core.cancel import Cancel
+    from ..services import work_run
+
+    return work_run.Options(
+        workflow=workflow,
+        headless=headless,
+        restart_from=restart_from,
+        progress=lambda line: sys.stderr.write(line + "\n"),
+        cancel=Cancel(),
+    )
+
+
+@contextmanager
+def _stoppable(opts: Options) -> Iterator[Options]:
+    """`hive work stop` sends SIGUSR1: stop the run's agents and end the run
+    after the current steps, instead of dying with the claim held.
+
+    SIGTERM and SIGHUP still end the runner at once, leaving the run
+    `in-progress` with a dead claim for `hive work resume`. Its agents and
+    shell steps lead their own sessions, so they are killed first: they
+    would edit on while a resumed run starts the same step."""
+    from ..core import proc
+
+    def die(signum: int, _frame: object) -> None:
+        proc.kill_detached()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    handlers = {signal.SIGUSR1: lambda *_: opts.cancel.set()}
+    handlers |= {signal.SIGTERM: die, signal.SIGHUP: die}
+    previous = {signum: signal.signal(signum, h) for signum, h in handlers.items()}
+    try:
+        yield opts
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _report(report: RunReport) -> None:
+    sys.stdout.write(work_views.run_report(report, cwd=Path.cwd()))
+    if report.finished in ("failed", "needs-human"):
+        sys.exit(1)
 
 
 @work_app.command(name="workflows")
@@ -101,12 +173,8 @@ def config(
 def start(
     ticket: str | None = None,
     *,
-    workflow: Annotated[
-        str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
-    ] = None,
-    headless: Annotated[
-        bool, Parameter(negative="", help="Run interactive steps headless too.")
-    ] = False,
+    workflow: WorkflowOpt = None,
+    headless: HeadlessOpt = False,
     from_step: Annotated[
         str | None,
         Parameter(name="--from", help="Rerun from this top-level step."),
@@ -129,22 +197,13 @@ def start(
     if ticket is None:
         work_app.help_print([])
         return
-    root = _repo_root()
-    if root is None:
-        _fail(HiveError("hive work needs a git repository"))
-    opts = work_run.Options(
-        workflow=workflow,
-        headless=headless,
-        restart_from=from_step,
-        progress=lambda line: sys.stderr.write(line + "\n"),
-    )
+    root = _need_repo("hive work")
     try:
-        report = work_run.run(ticket, root, opts)
+        with _stoppable(_options(workflow, headless, from_step)) as opts:
+            report = work_run.run(ticket, root, opts)
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(work_views.run_report(report, cwd=Path.cwd()))
-    if report.finished in ("failed", "needs-human"):
-        sys.exit(1)
+    _report(report)
 
 
 @work_app.command(name="done")
@@ -231,7 +290,8 @@ def show(ticket: str) -> None:
         run_dir = work_ops.run_dir_for(ticket, _repo_root())
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(work_views.show(work_ops.artifacts(run_dir)))
+    found = work_ops.artifacts(run_dir)
+    sys.stdout.write(work_views.show(found, work_ops.answers(run_dir)))
 
 
 @work_app.command(name="status")
@@ -247,3 +307,201 @@ def status() -> None:
     except HiveError as exc:
         _fail(exc)
     sys.stdout.write(work_views.status(rows))
+
+
+@work_app.command(name="ask")
+def ask(
+    question: str,
+    *,
+    options: Annotated[
+        str | None, Parameter(help="Comma-separated choices, e.g. a,b.")
+    ] = None,
+) -> None:
+    """Ask the user a question (agents call this). Then stop working.
+
+    The run pauses until `hive work answer`; the answer comes back to this
+    session as the next message.
+
+    Parameters
+    ----------
+    question
+        What you need to know.
+    """
+    from ..services import work_ops
+
+    choices = options.split(",") if options else []
+    try:
+        work_ops.ask(question, choices)
+    except HiveError as exc:
+        _fail(exc)
+    sys.stdout.write(
+        "Question recorded. The step pauses for the answer: end your turn now.\n"
+    )
+
+
+@work_app.command(name="answer")
+def answer(
+    ticket: str,
+    text: str,
+    *,
+    step: Annotated[
+        str | None, Parameter(help="The asking step, when several wait.")
+    ] = None,
+) -> None:
+    """Answer a waiting question, then continue the run.
+
+    The step resumes its agent session with the answer as the next message.
+
+    Parameters
+    ----------
+    ticket
+        Ticket reference: local:ID.
+    text
+        The answer.
+    """
+    from ..services import work_control
+
+    root = _need_repo("hive work answer")
+    try:
+        with _stoppable(_options()) as opts:
+            report = work_control.answer(ticket, text, root, opts, step=step)
+    except HiveError as exc:
+        _fail(exc)
+    _report(report)
+
+
+@work_app.command(name="new")
+def new(
+    idea: str,
+    *,
+    source: Annotated[
+        Literal["local"], Parameter(help="Where to create the ticket.")
+    ] = "local",
+    workflow: WorkflowOpt = None,
+    headless: HeadlessOpt = False,
+) -> None:
+    """Create a ticket from an idea, then start it.
+
+    Parameters
+    ----------
+    idea
+        The first line is the title; the rest is the body.
+    """
+    from ..services import work_control
+
+    root = _need_repo("hive work new")
+    try:
+        with _stoppable(_options(workflow, headless)) as opts:
+            report = work_control.new(idea, root, opts)
+    except HiveError as exc:
+        _fail(exc)
+    _report(report)
+
+
+@work_app.command(name="stop")
+def stop(
+    ticket: str,
+    *,
+    step: Annotated[
+        str | None,
+        Parameter(help="Stop only this step; the steps beside it run on."),
+    ] = None,
+) -> None:
+    """Stop a running ticket's steps. Continue it later, or attach to a step.
+
+    The runner kills its agents, records each stopped step, and leaves the
+    ticket ready. With --step, the other steps of the batch finish first.
+
+    Parameters
+    ----------
+    ticket
+        Ticket reference: local:ID.
+    """
+    from ..services import work_control
+
+    root = _need_repo("hive work stop")
+    try:
+        result = work_control.stop(ticket, root, step=step)
+    except HiveError as exc:
+        _fail(exc)
+    sys.stdout.write(work_views.stopped(result))
+
+
+@work_app.command(name="approve")
+def approve(ticket: str) -> None:
+    """Skip a paused interactive step (recorded as passed), then continue.
+
+    Parameters
+    ----------
+    ticket
+        Ticket reference: local:ID.
+    """
+    from ..services import work_control
+
+    root = _need_repo("hive work approve")
+    try:
+        with _stoppable(_options()) as opts:
+            approved, report = work_control.approve(ticket, root, opts)
+    except HiveError as exc:
+        _fail(exc)
+    done = ", ".join(approved) or "nothing (the run moved on meanwhile)"
+    sys.stdout.write(f"Approved: {done}\n")
+    _report(report)
+
+
+@work_app.command(name="resume")
+def resume() -> None:
+    """Continue every run in flight on this machine, one after another.
+
+    Picks in-progress tickets whose runner is gone (a crash or a reboot) and
+    runs them headless, interactive steps too. Paused, stopped, failed and
+    needs-human runs wait for you.
+    """
+    from ..services import work_control
+
+    root = _need_repo("hive work resume")
+    # Headless until Phase 3b reopens tabs: nobody watches a recovered run,
+    # so an interactive step must not pause it out of in-progress.
+    shared = _options(headless=True)
+    with _stoppable(shared):
+        items = work_control.resume_all(root, lambda: shared)
+    sys.stdout.write(work_views.resumed(items, cwd=Path.cwd()))
+    if any(
+        i.error or (i.report and i.report.finished in ("failed", "needs-human"))
+        for i in items
+    ):
+        sys.exit(1)
+
+
+@work_app.command(name="attach")
+def attach(
+    ticket: str,
+    *,
+    step: Annotated[
+        str | None, Parameter(help="The step (default: the waiting one).")
+    ] = None,
+    exec_: Annotated[
+        bool, Parameter(name="--exec", negative="", help="Open it now.")
+    ] = False,
+) -> None:
+    """Print the command that reopens a step's agent session as a chat.
+
+    Parameters
+    ----------
+    ticket
+        Ticket reference: local:ID.
+    """
+    import os
+
+    from ..services import work_control
+
+    root = _need_repo("hive work attach")
+    try:
+        plan = work_control.attach(ticket, root, step=step)
+    except HiveError as exc:
+        _fail(exc)
+    if not exec_:
+        sys.stdout.write(work_views.attach(plan))
+        return
+    os.chdir(plan.worktree)
+    os.execvp(plan.argv[0], plan.argv)

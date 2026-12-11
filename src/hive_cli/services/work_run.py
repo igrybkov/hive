@@ -10,12 +10,11 @@ starts over (`work_restart`).
 from __future__ import annotations
 
 import os
-import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,11 +23,12 @@ from .. import git
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentEvent, AgentRunner
 from ..config import get_settings
+from ..core.cancel import Cancel, CancelGroup
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
-from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
 from ..work.common import parse_duration
 from ..work.models import AgentStep, Workflow, agent_of, model_of
 from ..work.ports import Ticket, TicketStatus
@@ -38,16 +38,19 @@ from . import (
     work_local,
     work_restart,
     work_steps,
+    work_stops,
     worktrees,
 )
 
-CLAIM_TTL = 15 * 60
+CLAIM_TTL = work_local.CLAIM_TTL
 _FINAL_STATUS: dict[str, TicketStatus] = {
     "done": "done",
     "failed": "failed",
     "needs-human": "needs-human",
 }
-BACKOFF = (30.0, 120.0, 300.0)
+BACKOFF = engine.BACKOFF
+STOPPED_REASON = "stopped by `hive work stop`"
+APPROVED = "## Summary\n\nApproved by a human: the step was skipped.\n"
 
 
 @dataclass
@@ -70,6 +73,7 @@ def _restart(env: work_steps.StepEnv, model: Workflow, store, opts: Options) -> 
         stamp,
         from_step=opts.restart_from,
         error_retries=opts.error_retries,
+        answers=store.answers(),
     )
     for line in chosen.warnings:
         opts.progress(f"warning: {line}")
@@ -91,6 +95,8 @@ class RunReport:
     reason: str
     waiting: tuple[str, ...] = ()
     artifacts: list[ArtifactMeta] = field(default_factory=list)
+    approved: tuple[str, ...] = ()  # interactive steps a human skipped
+    questions: tuple[ArtifactMeta, ...] = ()  # the ones `waiting` asked now
 
     @property
     def cost_usd(self) -> float:
@@ -108,10 +114,20 @@ class Options:
     error_retries: int = 3
     runners: Mapping[str, AgentRunner] | None = None  # tests pass fakes
     launch: work_steps.Launch | None = None
-    sleep: Callable[[float], None] = time.sleep
+    # Set by `hive work stop` (the command's SIGUSR1 handler): running agents
+    # are killed, and the run ends after the current batch.
+    cancel: Cancel = field(default_factory=Cancel)
+    sleep: Callable[[float], object] | None = None  # None: wakes on cancel
     clock: Callable[[], float] = time.time
     max_limit_wait: float | None = None  # None: work.usage_limit_max_wait
     restart_from: str | None = None  # `--from STEP`: rerun from that step
+    # A user decision recorded while this run holds the claim, before
+    # restart planning (`hive work answer`). Raising HiveError refuses it and
+    # leaves the ticket as it was.
+    record: Callable[[work_local.LocalStore, Workflow], None] | None = None
+    # Paused interactive steps to record as passed (`hive work approve`), once
+    # each, when the run reaches them; stamped like any other step.
+    approve: frozenset[str] = frozenset()
     progress: Callable[[str], None] = lambda line: None
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
 
@@ -142,9 +158,19 @@ def _worktree(branch: str, main_repo: Path, progress: Callable[[str], None]) -> 
     return worktrees.provision(branch, main_repo, progress=progress)
 
 
-def _load_workflow(ticket: Ticket, main_repo: Path, opts: Options):
+def run_workflow(found: list[Artifact]) -> str | None:
+    """The workflow a run started with: its latest artifact names it."""
+    latest = max(found, key=lambda a: a.meta.created, default=None)
+    return latest.meta.workflow if latest else None
+
+
+def load_workflow(
+    ticket: Ticket, main_repo: Path, opts: Options, found: list[Artifact]
+):
+    """--workflow, else the one the run started with, else by label."""
     by_label = get_settings().work.checked().workflow_by_label
-    choice = lookup.choose(opts.workflow, ticket.labels, by_label)
+    name = opts.workflow or ticket.workflow or run_workflow(found)
+    choice = lookup.choose(name, ticket.labels, by_label)
     source = lookup.find(choice.name, main_repo)
     if source is None:
         raise HiveError(f'no workflow named "{choice.name}" ({choice.reason})')
@@ -204,15 +230,16 @@ def _refresh(env: work_steps.StepEnv, model, found: list[Artifact], store) -> No
     }
 
 
-def _interactive_pending(runs, defaults, headless: bool) -> list[str]:
-    """Interactive steps need a pane (phase 3); `--headless` runs them
-    headless instead of pausing."""
+def interactive_pending(runs, defaults, headless: bool) -> list:
+    """The runs that need a pane (phase 3b); `--headless` runs them headless
+    instead of pausing. An answer resumes its session headless."""
     if headless:
         return []
     return [
-        r.path
+        r
         for r in runs
-        if (getattr(r.step, "mode", None) or defaults.mode) == "interactive"
+        if r.answer is None
+        and (getattr(r.step, "mode", None) or defaults.mode) == "interactive"
     ]
 
 
@@ -220,20 +247,26 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     """Start or continue a local ticket's run until it finishes or pauses."""
     root, tickets = local_sources(main_repo)
     ticket = tickets.get(parse_local_ref(ref))
-    source, model = _load_workflow(ticket, main_repo, opts)
+    run_dir = root / "runs" / ticket.id
+    store = work_local.LocalStore(run_dir)
+    source, model = load_workflow(ticket, main_repo, opts, store.all())
     branch = branch_for(ticket)
     wt = _worktree(branch, main_repo, opts.progress)
     agents = set(_step_agents(model).values())
     if not opts.runners:  # fakes in tests need no binaries
         for line in work_checks.startup_checks(agents, os.environ):
             opts.progress(f"warning: {line}")
-    run_dir = root / "runs" / ticket.id
-    store = work_local.LocalStore(run_dir)
     claims = work_local.LocalClaims(run_dir)
     run_id = uuid.uuid4().hex[:8]
     claim = claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)
-    beat = Heartbeat(claims, claim)
-    tickets.set_status(ticket.id, "in-progress")
+    try:
+        if opts.record:
+            opts.record(store, model)
+    except BaseException:
+        claims.release(claim)
+        raise
+    beat = work_local.Heartbeat(claims, claim)
+    tickets.set_status(ticket.id, "in-progress", workflow=source.name)
     base = render.base_context(
         render.TicketVars(
             ticket.id,
@@ -269,10 +302,18 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         step_agents=_step_agents(model),
         step_models=_step_models(model),
         clock=opts.clock,
+        cancel=opts.cancel,
+        stops=CancelGroup(opts.cancel),
     )
+    approved: list[str] = []
     try:
-        marks = _restart(env, model, store, opts)
-        nxt = _loop(env, model, store, beat, opts, marks)
+        with work_stops.serving(run_id, env.stops) as warning:
+            if warning:
+                opts.progress(f"warning: {warning}")
+            marks = _restart(env, model, store, opts)
+            nxt = _loop(env, model, store, beat, opts, marks, approved)
+        # Before the claim goes: whoever claims next sees the final status.
+        tickets.set_status(ticket.id, _status_after(nxt, opts))
     except BaseException:
         # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
         # ticket is ready to continue.
@@ -280,8 +321,10 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         raise
     finally:
         claims.release(beat.claim)
-    status: TicketStatus = _FINAL_STATUS.get(nxt.finished or "", "needs-input")
-    tickets.set_status(ticket.id, status)
+    metas = [a.meta for a in store.all()]
+    asked = engine.open_questions(
+        model, metas, answers=store.answers(), error_retries=opts.error_retries
+    )
     return RunReport(
         ticket,
         source.name,
@@ -290,47 +333,18 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         nxt.finished,
         nxt.reason,
         nxt.waiting,
-        [a.meta for a in store.all()],
+        metas,
+        tuple(approved),
+        tuple(asked) if nxt.waiting else (),
     )
 
 
-class Heartbeat:
-    """Keeps the claim alive while steps run (a step can outlast the TTL),
-    and records each agent's session id in it as soon as it is known."""
-
-    def __init__(self, claims: work_local.LocalClaims, claim, ttl: float = CLAIM_TTL):
-        self.claims = claims
-        self.claim = claim
-        self.ttl = ttl
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-
-    def renew(self, **changes: str | None) -> None:
-        with self._lock:
-            self.claim = self.claims.renew(self.claim, self.ttl, **changes)
-
-    def on_event(self, step: str, event: AgentEvent) -> None:
-        if event.kind == "session" and event.session_id:
-            self.renew(session_id=event.session_id)
-
-    def _beat(self) -> None:
-        while not self._stop.wait(self.ttl / 3):
-            try:
-                self.renew()
-            except HiveError:
-                return  # taken over: the next renew() between steps raises
-
-    def __enter__(self) -> Heartbeat:
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._beat, daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join()
+def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
+    if nxt.finished:
+        return _FINAL_STATUS[nxt.finished]
+    # Stopped: ready to continue. Otherwise paused for an answer or a pane.
+    stopped = opts.cancel.is_set() or nxt.reason == STOPPED_REASON
+    return "ready" if stopped else "needs-input"
 
 
 def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
@@ -384,7 +398,9 @@ def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def _wait_for_limit(wait: float, beat: Heartbeat, opts: Options) -> engine.Next | None:
+def _wait_for_limit(
+    wait: float, beat: work_local.Heartbeat, opts: Options
+) -> engine.Next | None:
     """Sleep until a usage limit resets, keeping the claim alive; a reset
     past the cap stops the run for a human instead."""
     at = _iso(opts.clock() + wait)
@@ -395,21 +411,31 @@ def _wait_for_limit(wait: float, beat: Heartbeat, opts: Options) -> engine.Next 
         )
     opts.progress(f"usage limit: waiting until {at}")
     with beat:
-        opts.sleep(wait)
+        _sleep(opts, wait)
     return None
+
+
+def _sleep(opts: Options, seconds: float) -> None:
+    (opts.sleep or opts.cancel.wait)(seconds)
 
 
 def _stop_for(nxt: engine.Next, model, opts: Options) -> engine.Next | None:
-    """The run ends or pauses here: finished, waiting, or an interactive step."""
+    """The run ends or pauses here: finished, waiting, or only interactive
+    steps left (a step that needs a pane never holds back its siblings)."""
     if nxt.finished or not nxt.runs:
         return nxt
-    paused = _interactive_pending(nxt.runs, model.defaults, opts.headless)
-    if paused:
+    paused = interactive_pending(nxt.runs, model.defaults, opts.headless)
+    if paused and len(paused) == len(nxt.runs):
         return engine.Next(
-            waiting=tuple(paused),
+            waiting=tuple(r.path for r in paused),
             reason="interactive steps need a pane; rerun with --headless",
         )
     return None
+
+
+def _headless_runs(nxt: engine.Next, model, opts: Options) -> list:
+    paused = interactive_pending(nxt.runs, model.defaults, opts.headless)
+    return [r for r in nxt.runs if r not in paused]
 
 
 def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
@@ -424,25 +450,48 @@ def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
 
 
 def _run_batch(
-    env, store, beat: Heartbeat, runs, found, opts: Options, marks: Marks
-) -> None:
-    """Run steps at once, commit their changes once, store one artifact each."""
-    backoff = backoff_for(runs, found)
+    env, store, beat: work_local.Heartbeat, runs, found, opts: Options, marks: Marks
+) -> bool:
+    """Run steps at once, commit their changes once, store one artifact each.
+    True when `hive work stop --step` stopped one of them."""
+    backoff = engine.backoff([(r.path, r.round) for r in runs], [a.meta for a in found])
     if backoff:
         with beat:
-            opts.sleep(backoff)
-    beat.renew(step=runs[0].path)
+            _sleep(opts, backoff)
+        if opts.cancel.is_set():
+            return False  # stopped while backing off: launch nothing
+    stops = env.stops or CancelGroup(opts.cancel)
+    # Every running step, so `hive work stop --step S` can check S.
+    beat.renew(step=", ".join(r.path for r in runs))
     for run in runs:
         opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
+
+    def one(run):
+        # Each step has its own stop, set by the run's stop too.
+        with stops.step(run.path) as cancel:
+            result = work_steps.execute(replace(env, cancel=cancel), run)
+        left = stops.running()
+        if left:  # the claim names only the steps still running
+            beat.renew(step=", ".join(left))
+        return result
+
     with beat, ThreadPoolExecutor(max_workers=len(runs)) as pool:
         try:
-            results = list(pool.map(lambda r: work_steps.execute(env, r), runs))
+            results = list(pool.map(one, runs))
         except BaseException:
-            # Shell steps lead their own sessions, so Ctrl+C never reached
-            # them: end this run's now, or the pool would wait for them.
-            env.detached.kill()
+            # Shell steps and agents lead their own sessions, so Ctrl+C never
+            # reached them: end this run's now, or the pool would wait.
+            env.detached.close()
+            opts.cancel.set()
             raise
-    work_commits.commit_batch(env.worktree, [a for a, _ in results])
+    # A step that finished is final, so its work gets a commit, even when a
+    # stop cut its siblings short (their half-done work goes in with it, and
+    # the message names them). A stop that finished nothing leaves the work
+    # uncommitted for takeover.
+    finished = [a for a, _ in results if a.meta.error_kind != STOPPED]
+    stopped = [a.meta.step for a, _ in results if a.meta.error_kind == STOPPED]
+    if finished:
+        work_commits.commit_batch(env.worktree, finished, stopped)
     tree = work_restart.tree_stamp(env.worktree)
     results = [(_stamped(a, marks, tree), log) for a, log in results]
     for run, (artifact, log) in zip(runs, results):
@@ -451,33 +500,69 @@ def _run_batch(
         auth = artifact.meta.auth
         if auth and auth != "subscription":
             opts.progress(f"  warning: {run.path} was billed to an {auth}")
+    return bool(stopped)
+
+
+def _approve(env, store, nxt: engine.Next, model, opts, marks, approved) -> bool:
+    """Record the paused interactive steps `hive work approve` named as
+    passed; False when there are none to approve."""
+    paused = interactive_pending(nxt.runs, model.defaults, opts.headless)
+    chosen = [r for r in paused if r.path in opts.approve and r.path not in approved]
+    tree = work_restart.tree_stamp(env.worktree) if chosen else ""
+    for run in chosen:
+        meta = ArtifactMeta(
+            ticket=env.ticket_ref,
+            workflow=env.workflow,
+            step=run.path,
+            kind=run.kind,
+            round=run.round,
+            attempt=run.attempt,
+            outcome="pass",
+        )
+        artifact = _stamped(Artifact(meta=meta, body=APPROVED), marks, tree)
+        _store(store, artifact, None, opts)
+        opts.progress(f"  {run.path}: approved")
+        approved.append(run.path)
+    return bool(chosen)
 
 
 def _loop(
-    env, model, store, beat: Heartbeat, opts: Options, marks: Marks
+    env, model, store, beat: work_local.Heartbeat, opts: Options, marks: Marks, approved
 ) -> engine.Next:
     while True:
+        if opts.cancel.is_set():
+            return engine.Next(reason=STOPPED_REASON)
         found = store.all()
         _refresh(env, model, found, store)
         nxt = engine.advance(
             model,
             [a.meta for a in found],
             summaries=_summaries(found),
+            answers=store.answers(),
             error_retries=opts.error_retries,
         )
         stop = _stop_for(nxt, model, opts)
-        if stop:
-            return stop
-        runs, wait = _runnable(env, nxt.runs, found, opts)
-        if runs:
-            # Back off on errors that still count: a restart drops the rest.
-            keys = {m.key for m in engine.current(model, [a.meta for a in found])}
-            counted = [a for a in found if a.meta.key in keys]
-            _run_batch(env, store, beat, runs, counted, opts, marks)
+        if stop and _approve(env, store, nxt, model, opts, marks, approved):
             continue
-        stop = _wait_for_limit(wait or 0.0, beat, opts)
         if stop:
             return stop
+        runs, wait = _runnable(env, _headless_runs(nxt, model, opts), found, opts)
+        if runs:
+            stop = _batch(env, model, store, beat, runs, found, opts, marks)
+        else:
+            stop = _wait_for_limit(wait or 0.0, beat, opts)
+        if stop:
+            return stop
+
+
+def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | None:
+    """Run one batch; a Next when a stop of one of its steps ends the run."""
+    # Back off on errors that still count: a restart drops the rest.
+    keys = {m.key for m in engine.current(model, [a.meta for a in found])}
+    counted = [a for a in found if a.meta.key in keys]
+    if _run_batch(env, store, beat, runs, counted, opts, marks):
+        return engine.Next(reason=STOPPED_REASON)
+    return None
 
 
 def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
@@ -487,30 +572,6 @@ def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
         # Someone else wrote this (step, round, attempt) first. Artifacts are
         # final: keep theirs, and let the next advance() read it.
         opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
-
-
-def backoff_for(runs, found: list[Artifact]) -> float:
-    """Back off before re-running a step whose last attempt was an error.
-    Usage limits with a reset time wait for the reset instead (_runnable),
-    so they do not count here."""
-    counted = 0
-    for run in runs:
-        tries = sorted(
-            (
-                a.meta
-                for a in found
-                if (a.meta.step, a.meta.round) == (run.path, run.round)
-            ),
-            key=lambda m: m.attempt,
-        )
-        if tries and tries[-1].outcome == "error" and not tries[-1].retry_at:
-            counted = max(
-                counted,
-                sum(1 for m in tries if m.outcome == "error" and not m.retry_at),
-            )
-    if not counted:
-        return 0.0
-    return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
 
 
 def summary(report: RunReport) -> dict[str, Any]:

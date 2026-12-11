@@ -55,7 +55,9 @@ class FakeAgent:
         self.results = results or {}
         self.calls: list[dict] = []
 
-    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, stderr_log=None):
+    def __call__(
+        self, runner, argv, *, cwd, env, timeout, on_event, stderr_log=None, **kw
+    ):
         step = env["HIVE_WORK_STEP"]
         if stderr_log and step in self.stderr:
             stderr_log.write_text(self.stderr[step])
@@ -340,7 +342,7 @@ def test_failed_commit_is_an_error_not_silent(repo):
 def test_heartbeat_renews_and_records_session(tmp_path):
     claims = work_local.LocalClaims(tmp_path)
     claim = claims.acquire("me:1:r", "implement", ttl=0.3)
-    beat = work_run.Heartbeat(claims, claim, ttl=0.3)
+    beat = work_local.Heartbeat(claims, claim, ttl=0.3)
     first = claims.read().expires
     with beat:
         import time

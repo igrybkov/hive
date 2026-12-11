@@ -28,7 +28,7 @@ class Result:
         return self.returncode == 0
 
 
-def _kill_group(pgid: int) -> None:
+def kill_group(pgid: int) -> None:
     """SIGKILL the group, twice: a child forked while the first signal was
     sent can miss it, and it would keep the output pipe open."""
     for pause in (0.05, 0.0):
@@ -44,10 +44,14 @@ class Detached:
     def __init__(self) -> None:
         self._groups: set[int] = set()
         self._lock = threading.Lock()
+        self._closed = False
 
     def add(self, pgid: int) -> None:
         with self._lock:
             self._groups.add(pgid)
+            closed = self._closed
+        if closed:
+            kill_group(pgid)  # started after close(): it must not run on
 
     def discard(self, pgid: int) -> None:
         with self._lock:
@@ -63,7 +67,14 @@ class Detached:
         with self._lock:
             groups = list(self._groups)
         for pgid in groups:
-            _kill_group(pgid)
+            kill_group(pgid)
+
+    def close(self) -> None:
+        """Kill every command, now and from now on: one that is still being
+        spawned is killed as soon as it registers."""
+        with self._lock:
+            self._closed = True
+        self.kill()
 
 
 EVERY_DETACHED = Detached()  # every detached command of this process
@@ -95,14 +106,14 @@ def _run_detached(args, cwd, env, input, timeout, owner: Detached | None) -> Res
         out, err = child.communicate(input, timeout=timeout)
         return Result(args, child.returncode, out, err)
     except subprocess.TimeoutExpired:
-        _kill_group(child.pid)
+        kill_group(child.pid)
         out, _ = child.communicate()
         return Result(args, 124, out or "", f"timed out after {timeout}s")
     finally:
         for group in owners:
             group.discard(child.pid)
         if child.poll() is None:
-            _kill_group(child.pid)
+            kill_group(child.pid)
             child.wait()
 
 

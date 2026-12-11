@@ -10,9 +10,12 @@ from ...work.lookup import WorkflowSource
 from ...work.validate import LoadedWorkflow
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from ...services.work_control import Attach, Resumed, Stopped
     from ...services.work_ops import RunRow
     from ...services.work_run import RunReport
-    from ...work.artifacts import Artifact, Finding
+    from ...work.artifacts import Artifact, ArtifactMeta, Finding
 
 
 def display_path(path: Path, cwd: Path) -> str:
@@ -107,12 +110,29 @@ def run_report(report: RunReport, cwd: Path) -> str:
         lines.append(f"result:   {report.finished} ({report.reason})")
     else:
         lines.append(f"paused:   {report.reason or 'waiting'}")
-        lines += [f"  waiting on: {step}" for step in report.waiting]
+        for step in report.waiting:
+            lines.append(f"  waiting on: {step}")
+            lines += _question(report, step)
     lines.append(f"steps:    {len(report.artifacts)}")
     if report.cost_usd:
         auth = ", ".join(report.auths) or "unknown"
         lines.append(f"cost:     ${report.cost_usd:.2f} at API prices (auth: {auth})")
     return "\n".join(lines) + "\n"
+
+
+def _question(report: RunReport, step: str) -> list[str]:
+    """The question a waiting step asks now (the engine's pick: never one
+    from before a restart), and how to answer it."""
+    last = next((m for m in report.questions if m.step == step), None)
+    if last is None:
+        return []
+    out = [f"    {line}" for line in (last.question or "").splitlines()]
+    if last.options:
+        out.append(f"    options: {', '.join(last.options)}")
+    many = len(report.waiting) > 1
+    flag = f" --step {step}" if many else ""
+    out.append(f'    hive work answer {report.ticket.ref} "<answer>"{flag}')
+    return out
 
 
 def _where(f: Finding) -> str:
@@ -132,7 +152,10 @@ def findings(items: list[tuple[str, Finding]]) -> str:
     return "\n".join(out) + "\n"
 
 
-def show(found: list[Artifact]) -> str:
+def show(
+    found: list[Artifact],
+    answers: Mapping[tuple[str, int, int], str] | None = None,
+) -> str:
     if not found:
         return "No artifacts yet.\n"
     out = []
@@ -146,6 +169,7 @@ def show(found: list[Artifact]) -> str:
         if m.agent:
             agent = f"agent: {m.agent}" + (f" ({m.model})" if m.model else "")
             out.append(agent + (f", auth: {m.auth}" if m.auth else ""))
+        out += _asked(m, (answers or {}).get(m.key))
         body = art.body.strip()
         if body:
             out += ["", body]
@@ -153,6 +177,16 @@ def show(found: list[Artifact]) -> str:
             out += ["", findings([(m.step, f) for f in m.findings]).rstrip()]
         out.append("")
     return "\n".join(out)
+
+
+def _asked(m: ArtifactMeta, answer: str | None) -> list[str]:
+    if m.outcome != "needs_input":
+        return []
+    out = [f"question: {m.question or ''}"]
+    if m.options:
+        out.append(f"options: {', '.join(m.options)}")
+    out.append(f"answer: {answer}" if answer is not None else "answer: (waiting)")
+    return out
 
 
 def status(rows: list[RunRow]) -> str:
@@ -168,3 +202,33 @@ def status(rows: list[RunRow]) -> str:
                 f"{'':<10} last: {row.last_step} {row.last_outcome}, {row.steps} steps"
             )
     return "\n".join(out) + "\n"
+
+
+def attach(plan: Attach) -> str:
+    """A shell line that reopens the session in its worktree."""
+    import shlex
+
+    return f"cd {shlex.quote(str(plan.worktree))} && {shlex.join(plan.argv)}\n"
+
+
+def stopped(result: Stopped) -> str:
+    steps = ", ".join(result.steps) or "(starting)"
+    return (
+        f"Asked {result.owner} to stop {result.ticket} (running: {steps}).\n"
+        f"Continue later with `hive work {result.ticket}`, or reopen a step "
+        f"with `hive work attach {result.ticket}`.\n"
+    )
+
+
+def resumed(items: list[Resumed], cwd: Path) -> str:
+    if not items:
+        return "No runs in flight.\n"
+    out = []
+    for item in items:
+        if item.report:
+            out.append(run_report(item.report, cwd))
+        elif item.skipped:
+            out.append(f"{item.ref}  skipped: {item.skipped}\n")
+        else:
+            out.append(f"{item.ref}  error: {item.error}\n")
+    return "\n".join(out)

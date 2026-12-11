@@ -13,10 +13,13 @@ import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from ..core import proc as core_proc
 from ..core import trace
+from ..core.cancel import Cancel
 from .runner import AgentEvent, AgentRunner, StepResult, StopStep
 
 TIMEOUT_EXIT = 124
+STOPPED = "stopped"  # error_kind of a step that `hive work stop` ended
 
 
 def _start(argv, cwd, env, err) -> subprocess.Popen | StepResult:
@@ -30,6 +33,9 @@ def _start(argv, cwd, env, err) -> subprocess.Popen | StepResult:
             stderr=err,
             text=True,
             bufsize=1,
+            # Its own group: a stop or a timeout kills the agent's tools with
+            # it (they would edit on, and hold the stdout pipe open).
+            start_new_session=True,
         )
     except OSError as exc:
         return StepResult(
@@ -47,11 +53,26 @@ def _pump(proc, runner, result, on_event) -> StopStep | None:
                 result.absorb(event)
                 on_event(event)
     except StopStep as stop:
-        proc.kill()
+        _kill(proc)
         proc.wait()
         return stop
     proc.wait()
     return None
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    """The agent and every process it started (they share its group)."""
+    core_proc.kill_group(proc.pid)
+
+
+def _kill_on_cancel(
+    cancel: Cancel, proc: subprocess.Popen, cancelled: threading.Event
+) -> contextlib.AbstractContextManager[None]:
+    def stop() -> None:
+        cancelled.set()
+        _kill(proc)
+
+    return cancel.on_set(stop)
 
 
 def run(
@@ -63,14 +84,19 @@ def run(
     timeout: float | None,
     on_event: Callable[[AgentEvent], None] = lambda e: None,
     stderr_log: Path | None = None,
+    cancel: Cancel | None = None,
 ) -> StepResult:
     """Start `argv`, feed each stdout line to `runner.parse_line`, wait.
 
     `on_event` sees every event as it arrives (the pane view, and the claim
     update when the session id shows up). A timeout kills the process and
     reports exit code 124. A callback that raises StopStep kills it too and
-    reports `error_kind="startup"`.
+    reports `error_kind="startup"`. A `cancel` that is set kills it and
+    reports `error_kind="stopped"`.
     """
+    if cancel and cancel.is_set():
+        return StepResult(exit_code=TIMEOUT_EXIT, failed=True, error_kind=STOPPED)
+    cancelled = threading.Event()
     with contextlib.ExitStack() as stack:
         err = (
             stack.enter_context(stderr_log.open("wb"))
@@ -80,25 +106,45 @@ def run(
         proc = _start(argv, cwd, env, err)
         if isinstance(proc, StepResult):
             return proc
+        # Known to the process: a SIGTERM of the runner kills it on the way out.
+        core_proc.EVERY_DETACHED.add(proc.pid)
+        stack.callback(core_proc.EVERY_DETACHED.discard, proc.pid)
         trace.mark("work_step_started")
         result = StepResult(exit_code=0)
         timed_out = threading.Event()
 
-        def _kill() -> None:
+        def _expire() -> None:
             timed_out.set()
-            proc.kill()
+            _kill(proc)
 
-        timer = threading.Timer(timeout, _kill) if timeout else None
+        timer = threading.Timer(timeout, _expire) if timeout else None
         if timer:
             timer.daemon = True
             timer.start()
             stack.callback(timer.cancel)
+        if cancel:
+            stack.enter_context(_kill_on_cancel(cancel, proc, cancelled))
         stopped = _pump(proc, runner, result, on_event)
-    result.exit_code = TIMEOUT_EXIT if timed_out.is_set() else proc.returncode
+    return _finish(result, proc.returncode, timed_out, stopped, cancelled)
+
+
+def _finish(
+    result: StepResult,
+    returncode: int,
+    timed_out: threading.Event,
+    stopped: StopStep | None,
+    cancelled: threading.Event,
+) -> StepResult:
+    """Why the process ended, when hive ended it: timeout, a failed startup
+    check (StopStep), or `hive work stop`."""
+    result.exit_code = TIMEOUT_EXIT if timed_out.is_set() else returncode
     if timed_out.is_set():
         result.error_kind = "timeout"
     if stopped:
         result.failed = True
         result.error_kind = "startup"
         result.final_text = str(stopped)
+    if cancelled.is_set():
+        result.failed = True
+        result.error_kind = STOPPED
     return result

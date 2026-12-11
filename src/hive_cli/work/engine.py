@@ -17,7 +17,12 @@ Rules:
   reset time does not count (the runner waits for it). Deterministic errors
   (FATAL_ERRORS) go to a human at once.
 - A shell step that fails retries up to `retry_flaky` times first.
-- `needs_input` waits for an answer; the answer comes back as attempt+1.
+- `needs_input` waits for an answer; the answer comes back as attempt+1,
+  which resumes the step's own session with the answer as the message. An
+  attempt that carried it and errored (or was stopped) passes it on to the
+  retry, so an answer is never lost on the way.
+- A step stopped by `hive work stop` (error_kind STOPPED) runs again as
+  attempt+1 when the run continues; stops never count as error retries.
 - An agent step with `resume: self` in round 2+ gets the session of its
   newest earlier round that counts and ran the same agent
   (`RunStep.resume_session`); otherwise it starts fresh.
@@ -30,12 +35,12 @@ Rules:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from .actions import ActionStepBase
-from .artifacts import FATAL_ERRORS, ArtifactMeta, Finding
+from .artifacts import FATAL_ERRORS, STOPPED, ArtifactMeta, Finding
 from .models import (
     AgentStep,
     Defaults,
@@ -72,6 +77,7 @@ class RunStep:
     feedback: tuple[Feedback, ...] = ()
     resume: str | None = None  # fixer: path of the agent step to resume
     resume_session: str | None = None  # `resume: self`: own earlier session id
+    answer: str | None = None  # the user's answer to this step's question
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,7 @@ class _Run:
 
     index: _Index
     summaries: dict[tuple[str, int, int], str]
+    answers: Mapping[tuple[str, int, int], str]
     error_retries: int
     agent_paths: dict[str, str]  # step name and path -> path, for fix.resume
     defaults: Defaults
@@ -191,7 +198,10 @@ class _Run:
         if last.outcome == "pass":
             return _State("passed")
         if last.outcome == "needs_input":
-            return _State("pending", waiting=[path])
+            answer = self.answers.get(last.key)
+            if answer is None:
+                return _State("pending", waiting=[path])
+            return _State("pending", runs=[replace(run, answer=answer)])
         if last.outcome == "error" and last.error_kind in FATAL_ERRORS:
             return _State(
                 "stop",
@@ -200,9 +210,10 @@ class _Run:
             )
         if last.outcome == "error":
             # A usage limit with a known reset time is a wait, not a failure.
-            errors = sum(1 for m in tries if m.outcome == "error" and not m.retry_at)
+            errors = sum(1 for m in tries if counts_as_error(m))
             if errors <= self.error_retries:
-                return _State("pending", runs=[run])
+                answer = _undelivered(tries, self.answers)
+                return _State("pending", runs=[replace(run, answer=answer)])
             return _State(
                 "stop",
                 stop="needs-human",
@@ -284,6 +295,46 @@ class _Run:
         return _State("passed") if state.status == "failed" else state
 
 
+def _undelivered(
+    tries: Sequence[ArtifactMeta], answers: Mapping[tuple[str, int, int], str]
+) -> str | None:
+    """An answer whose delivery never ended normally: every attempt since
+    the question errored or was stopped. It goes with the next retry."""
+    for meta in reversed(tries):
+        if meta.outcome == "needs_input":
+            return answers.get(meta.key)
+        if meta.outcome != "error":
+            return None
+    return None
+
+
+def counts_as_error(meta: ArtifactMeta) -> bool:
+    """An error that uses up a retry. A usage limit with a reset time is a
+    wait, and a stop is the user's call: neither counts."""
+    return meta.outcome == "error" and not meta.retry_at and meta.error_kind != STOPPED
+
+
+BACKOFF = (30.0, 120.0, 300.0)  # seconds before the 1st, 2nd, 3rd+ re-run
+
+
+def backoff(runs: Iterable[tuple[str, int]], metas: Iterable[ArtifactMeta]) -> float:
+    """Seconds to wait before re-running steps (path, round) whose last
+    attempt was a counted error. A usage limit waits for its reset time
+    instead, so it does not count here."""
+    metas = list(metas)
+    counted = 0
+    for path, round_ in runs:
+        tries = sorted(
+            (m for m in metas if (m.step, m.round) == (path, round_)),
+            key=lambda m: m.attempt,
+        )
+        if tries and counts_as_error(tries[-1]):
+            counted = max(counted, sum(1 for m in tries if counts_as_error(m)))
+    if not counted:
+        return 0.0
+    return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
+
+
 def _merge_parallel(states: Sequence[_State]) -> _State:
     stops = [s for s in states if s.status == "stop"]
     if stops:
@@ -353,13 +404,16 @@ def advance(
     artifacts: Iterable[ArtifactMeta],
     *,
     summaries: dict[tuple[str, int, int], str] | None = None,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
     error_retries: int = 3,
 ) -> Next:
     """What to do next. `summaries` maps artifact keys to the feedback text a
-    fixer gets (the artifact body's summary); missing keys mean ""."""
+    fixer gets (the artifact body's summary); missing keys mean "".
+    `answers` maps the key of a `needs_input` artifact to the user's answer."""
     run = _Run(
         _Index(workflow, artifacts),
         summaries or {},
+        answers or {},
         error_retries,
         agent_paths(workflow),
         workflow.defaults,
@@ -379,13 +433,18 @@ def advance(
 
 
 def frontier(
-    workflow: Workflow, artifacts: Iterable[ArtifactMeta], *, error_retries: int = 3
+    workflow: Workflow,
+    artifacts: Iterable[ArtifactMeta],
+    *,
+    error_retries: int = 3,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
 ) -> str | None:
     """The top-level step where the run stands (the first one that has not
     passed), or None when every step passed."""
     run = _Run(
         _Index(workflow, artifacts),
         {},
+        answers or {},
         error_retries,
         agent_paths(workflow),
         workflow.defaults,
@@ -397,3 +456,22 @@ def frontier(
         if run.node(step, "", 1, None).status != "passed":
             return step.name
     return None
+
+
+def open_questions(
+    workflow: Workflow,
+    artifacts: Iterable[ArtifactMeta],
+    *,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
+    error_retries: int = 3,
+) -> list[ArtifactMeta]:
+    """The questions the run waits on now: the counted `needs_input`
+    attempt of each step in `advance(...).waiting`. A question a restart
+    dropped, or one that is answered, is not open."""
+    metas = list(artifacts)
+    nxt = advance(workflow, metas, answers=answers, error_retries=error_retries)
+    latest: dict[str, ArtifactMeta] = {}
+    # Within the counted epoch, rounds only grow: the newest is the current.
+    for meta in sorted(current(workflow, metas), key=lambda m: (m.round, m.attempt)):
+        latest[meta.step] = meta
+    return [latest[path] for path in nxt.waiting if path in latest]

@@ -5,7 +5,10 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
     tickets/<id>.md                         ticket: frontmatter + body
     runs/<id>/<step path>/<round>-<attempt>.md   artifact (written once)
     runs/<id>/<step path>/<round>-<attempt>.log  full step log
+    runs/<id>/<step path>/<round>-<attempt>.answer.txt  the user's answer
     runs/<id>/claim.json                    who runs this ticket now
+
+`Heartbeat` keeps a running ticket's claim alive.
 """
 
 from __future__ import annotations
@@ -13,11 +16,13 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 
 import yaml
 
+from ..agents.runner import AgentEvent
 from ..core import paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
@@ -69,6 +74,7 @@ class LocalTickets:
             labels=tuple(front.get("labels") or ()),
             url=str(path),
             source=self.name,
+            workflow=front.get("workflow"),
         )
 
     def get(self, ticket_id: str) -> Ticket:
@@ -77,11 +83,15 @@ class LocalTickets:
             raise HiveError(f"no local ticket {ticket_id!r} in {self.folder}")
         return self._read(path)
 
-    def set_status(self, ticket_id: str, status: TicketStatus) -> None:
+    def set_status(
+        self, ticket_id: str, status: TicketStatus, *, workflow: str | None = None
+    ) -> None:
         ticket = self.get(ticket_id)
         front = {"title": ticket.title, "status": status}
         if ticket.labels:
             front["labels"] = list(ticket.labels)
+        if workflow or ticket.workflow:
+            front["workflow"] = workflow or ticket.workflow
         head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
         path = self._path(ticket_id)
         tmp = path.with_suffix(".md.tmp")
@@ -109,6 +119,9 @@ class LocalTickets:
 # ---------------------------------------------------------------------------
 # Artifacts
 # ---------------------------------------------------------------------------
+
+
+ANSWER_SUFFIX = ".answer.txt"  # never matches the artifact glob (*-*.md)
 
 
 class LocalStore:
@@ -140,6 +153,26 @@ class LocalStore:
             except ValueError:
                 continue  # not an artifact (or a damaged one): skip, never crash
         return found
+
+    def _answer_path(self, step: str, round_: int, attempt: int) -> Path:
+        base = self._base(step, round_, attempt)
+        return base.parent / f"{base.name}{ANSWER_SUFFIX}"
+
+    def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
+        """The answer to a `needs_input` artifact; written once."""
+        _write_new(self._answer_path(step, round_, attempt), text)
+
+    def answers(self) -> dict[tuple[str, int, int], str]:
+        if not self.run_dir.is_dir():
+            return {}
+        out = {}
+        for path in sorted(self.run_dir.rglob(f"*{ANSWER_SUFFIX}")):
+            round_, _, attempt = path.name.removesuffix(ANSWER_SUFFIX).partition("-")
+            if not (round_.isdigit() and attempt.isdigit()):
+                continue
+            step = path.parent.relative_to(self.run_dir).as_posix()
+            out[(step, int(round_), int(attempt))] = path.read_text(encoding="utf-8")
+        return out
 
     def log(self, step: str, round_: int, attempt: int) -> str | None:
         path = self._base(step, round_, attempt).with_suffix(".log")
@@ -177,7 +210,7 @@ def process_started(pid: int) -> str | None:
     return (result.stdout.strip() or None) if result.ok else None
 
 
-def _owner_parts(owner: str) -> tuple[str, int] | None:
+def owner_parts(owner: str) -> tuple[str, int] | None:
     host, sep, rest = owner.rpartition(":")  # host:pid:run
     host, sep2, pid = host.rpartition(":")
     if not (sep and sep2 and pid.isdigit()):
@@ -219,7 +252,7 @@ class LocalClaims:
     def stale(self, claim: Claim) -> bool:
         if claim.expires <= self.clock():
             return True
-        parts = _owner_parts(claim.owner)
+        parts = owner_parts(claim.owner)
         if not parts or parts[0] != self.host:
             return False  # another host: only expiry counts
         pid = parts[1]
@@ -232,7 +265,7 @@ class LocalClaims:
         return now is not None and now != claim.started
 
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
-        parts = _owner_parts(owner)
+        parts = owner_parts(owner)
         started = self.started(parts[1]) if parts else None
         claim = Claim(
             owner=owner, step=step, expires=self.clock() + ttl, started=started
@@ -276,3 +309,45 @@ class LocalClaims:
         current = self.read()
         if current and current.owner == claim.owner:
             self.path.unlink(missing_ok=True)
+
+
+CLAIM_TTL = 15 * 60
+
+
+class Heartbeat:
+    """Keeps the claim alive while steps run (a step can outlast the TTL),
+    and records each agent's session id in it as soon as it is known."""
+
+    def __init__(self, claims: LocalClaims, claim, ttl: float = CLAIM_TTL):
+        self.claims = claims
+        self.claim = claim
+        self.ttl = ttl
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def renew(self, **changes: str | None) -> None:
+        with self._lock:
+            self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+
+    def on_event(self, step: str, event: AgentEvent) -> None:
+        if event.kind == "session" and event.session_id:
+            self.renew(session_id=event.session_id)
+
+    def _beat(self) -> None:
+        while not self._stop.wait(self.ttl / 3):
+            try:
+                self.renew()
+            except HiveError:
+                return  # taken over: the next renew() between steps raises
+
+    def __enter__(self) -> Heartbeat:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join()

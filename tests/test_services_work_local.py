@@ -177,3 +177,12 @@ def test_process_started_reads_ps():
 
     assert process_started(os.getpid())
     assert process_started(2**22 + 12345) is None
+
+
+def test_ticket_keeps_its_workflow_across_status_changes(tmp_path):
+    src = LocalTickets(tmp_path)
+    src.create("A", "b")
+    assert src.get("1").workflow is None
+    src.set_status("1", "in-progress", workflow="t")
+    src.set_status("1", "needs-input")
+    assert (src.get("1").status, src.get("1").workflow) == ("needs-input", "t")

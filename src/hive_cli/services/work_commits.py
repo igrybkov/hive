@@ -54,14 +54,24 @@ def commit_message(done: list[Artifact]) -> str:
     return f"{block}: {names}" if block else names
 
 
-def commit_batch(worktree: Path, done: list[Artifact]) -> None:
+def commit_batch(
+    worktree: Path, done: list[Artifact], stopped: list[str] | None = None
+) -> None:
     """Commit what a batch of agent steps changed. Never retried unsigned:
     on failure every agent step of the batch becomes an error (and retries
-    with backoff); the changes stay in the worktree for the next commit."""
+    with backoff); the changes stay in the worktree for the next commit.
+
+    `stopped`: steps of the batch that a stop cut short. They share the
+    worktree, so their half-done edits cannot be split off: the message
+    says they are in this commit."""
     agents = [a for a in done if a.meta.kind in ("agent", "fix")]
     if not agents:
         return
-    failed = commit_changes(worktree, commit_message(agents))
+    message = commit_message(agents)
+    if stopped:
+        names = ", ".join(stopped)
+        message += f"\n\nAlso holds unfinished work of {names} (stopped)."
+    failed = commit_changes(worktree, message)
     if not failed:
         return
     for artifact in agents:

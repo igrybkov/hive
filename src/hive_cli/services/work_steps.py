@@ -13,7 +13,8 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,8 +29,9 @@ from ..agents.runner import (
     clean_env,
 )
 from ..core import proc
+from ..core.cancel import Cancel, CancelGroup
 from ..work import skills, templates
-from ..work.artifacts import Artifact, ArtifactMeta, Finding, Outcome
+from ..work.artifacts import STOPPED, Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
 from ..work.engine import RunStep
 from ..work.models import Defaults, agent_of, effort_of, model_of
@@ -66,6 +68,8 @@ class StepEnv:
     step_models: dict[str, str] = field(default_factory=dict)  # agent step path
     detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
     clock: Callable[[], float] = time.time
+    cancel: Cancel | None = None  # `hive work stop`: kills running agents
+    stops: CancelGroup | None = None  # `hive work stop --step`: one step each
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -143,8 +147,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
 
 
 def resume_id(env: StepEnv, run: RunStep) -> str | None:
-    """The session this run continues: its own earlier round's (`resume:
-    self`, picked by the engine), or the fixer's `fix.resume` step's."""
+    """The session to continue: `resume: self`'s (engine-picked) or fix.resume's."""
     if run.resume_session:
         return run.resume_session
     return env.sessions.get(run.resume) if run.resume else None
@@ -162,14 +165,9 @@ def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
     resumed = "true" if resume_id(env, run) else ""
     round_ = None if run.loop_max is None else run.round
     effort = effort_of(step, env.defaults, round_)
-    return {
-        "name": name,
-        "agent": agent,
-        "model": model,
-        "effort": effort,
-        "mode": mode,
-        "resumed": resumed,
-    }
+    return dict(
+        name=name, agent=agent, model=model, effort=effort, mode=mode, resumed=resumed
+    )
 
 
 def _timeout(env: StepEnv, step: Any) -> int:
@@ -269,6 +267,13 @@ def read_outbox(path: Path) -> dict | None:
 
 
 NUDGE = "You stopped without calling `hive work done`. Call it now."
+ANSWER = """\
+The user answered your question:
+
+{answer}
+
+Continue the step. End it with `hive work done` (or `hive work ask` again).
+"""
 
 
 @dataclass(frozen=True)
@@ -403,6 +408,7 @@ def _launch(
         timeout=_timeout(env, run.step),
         on_event=on_event,
         stderr_log=stderr_log,
+        cancel=env.cancel,
     )
 
 
@@ -461,6 +467,25 @@ def _iso(epoch: float | None, now: float) -> str | None:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
+def _agent_argv(
+    env: StepEnv, run: RunStep, runner: AgentRunner, req: StepRequest
+) -> tuple[list[str], str | None]:
+    """The launch argv, and the session it resumes (None: a new session).
+    An answer resumes the step's own session (no session: start over, answer
+    included); otherwise `resume_id` picks it."""
+    if run.answer is not None:
+        message = ANSWER.format(answer=run.answer)
+        own = env.sessions.get(run.path)
+        if own:
+            return runner.resume_argv(req, own, message, headless=True), own
+        fresh = replace(req, prompt=f"{req.prompt}\n\n{message}")
+        return runner.headless_argv(fresh), None
+    session = resume_id(env, run)
+    if session:
+        return runner.resume_argv(req, session, req.prompt, headless=True), session
+    return runner.headless_argv(req), None
+
+
 def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     """An agent step or a fixer: launch, wait, ingest the outbox. The runner
     commits afterwards (work_run), once per batch of parallel steps."""
@@ -476,12 +501,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     req = _request(env, run, runner, prompt, ctx, vars_)
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
-    resumed = resume_id(env, run)
-    argv = (
-        runner.resume_argv(req, resumed, prompt, headless=True)
-        if resumed
-        else runner.headless_argv(req)
-    )
+    argv, resumed = _agent_argv(env, run, runner, req)
     logs = [stderr_path(env.worktree, run.path, run.round, run.attempt, "run")]
     result = _launch(env, run, runner, req, argv, check, logs[0])
     session_id = result.session_id or resumed or req.session_id
@@ -532,17 +552,23 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     flags = ["-o", "pipefail"] if step.pipefail else []
     extra = {k: _render(env, v, ctx) for k, v in step.env.items()}
     extra.update(_work_env(env, run, None))
-    result = proc.run(
-        ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
-        cwd=env.worktree,
-        timeout=_timeout(env, step),
-        env={**os.environ, **extra},
-        detach=True,  # no terminal: a test that reads keys fails, never waits
-        owner=env.detached,
-    )
+    # Its own owner, so a stop of this step kills this command only.
+    owner = proc.Detached() if env.cancel is not None else env.detached
+    with env.cancel.on_set(owner.close) if env.cancel else nullcontext():
+        result = proc.run(
+            ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
+            cwd=env.worktree,
+            timeout=_timeout(env, step),
+            env={**os.environ, **extra},
+            detach=True,  # no terminal: a test that reads keys fails, never waits
+            owner=owner,
+        )
     log = result.stdout
     tail = "\n".join(log.splitlines()[-TAIL_LINES:])
     code = result.returncode
+    if env.cancel is not None and env.cancel.is_set():  # killed by a stop
+        meta = _meta(env, run, "error", exit_code=code, error_kind=STOPPED)
+        return Artifact(meta=meta, body="## Summary\n\nStopped.\n"), log
     if code == 124:
         outcome: Outcome = "error"
     else:

@@ -49,6 +49,7 @@ hive_cli/
            proc.py       run(argv, *, cwd, timeout, env) → Result; the only subprocess wrapper for captured commands; traced
            trace.py      HIVE_TRACE=1 phase/spawn timings (stderr)
            errors.py     HiveError, ProcError
+           cancel.py     Cancel: a stop request shared by a run's threads (`hive work stop` → SIGUSR1 → kill agents)
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
            jsonschema.py hive.schema.json   generated hive.yml schema (`hive config schema`; a test keeps it in step)
@@ -88,14 +89,16 @@ hive_cli/
             tasks.py handoffs.py editors.py
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
             workflows.py list/validate/preview for `hive work workflows|validate|config`
-            work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file)
-            work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest
+            work_local.py local tickets (markdown + frontmatter), LocalStore (write-once artifacts), LocalClaims (O_EXCL lock file), Heartbeat (keeps a claim alive)
+            work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
             work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
-            work_ops.py  `hive work done|findings|show|status` (done writes the worktree outbox, never the store)
+            work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store)
+            work_control.py `hive work answer|approve|stop|resume|attach|new`: record the decision, then continue via work_run
+            work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)
             aio.py       call(fn, *args) = asyncio.to_thread + trace; the one adapter UIs use
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*

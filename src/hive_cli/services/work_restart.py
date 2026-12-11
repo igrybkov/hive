@@ -17,7 +17,8 @@ the run stands if:
 block's old results no more (fresh loop rounds, fresh error counts). A
 changed step that already passed before that block is only reported:
 rerunning it is the user's call (`--from STEP`). Old artifacts without a
-fingerprint or tree count as unchanged. A finished run never restarts.
+fingerprint or tree count as unchanged. A finished run never restarts, and
+neither does an open or just-answered question (only `--from` drops it).
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from pathlib import Path
 from ..core import proc
 from ..core.errors import HiveError
 from ..work import engine
-from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
 from ..work.models import Workflow
 
 GIT_TIMEOUT = 30.0
@@ -78,11 +79,27 @@ def _changed(metas: Sequence[ArtifactMeta], prints: Mapping[str, str]) -> list[s
 
 
 def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) -> bool:
-    """Whether the block already holds a failure or an error."""
+    """Whether the block stands on a failure or an error: the latest attempt
+    of a step (per round) failed. A stop is the user's call, not a failure:
+    continuing keeps what passed beside it, even after an earlier error."""
+    latest: dict[tuple[str, int], ArtifactMeta] = {}
+    for m in sorted(counted, key=lambda m: m.attempt):
+        if workflow.loop or _top(m.step) == block:
+            latest[(m.step, m.round)] = m
     return any(
-        m.outcome in ("fail", "error") and (workflow.loop or _top(m.step) == block)
-        for m in counted
+        m.outcome in ("fail", "error") and m.error_kind != STOPPED
+        for m in latest.values()
     )
+
+
+def _held_by_a_question(now: engine.Next) -> Plan | None:
+    """No restart while a question is open (answer it, or --from) or just
+    answered (the answer resumes that session): a rerun drops both."""
+    if now.waiting:
+        return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
+    if any(r.answer is not None for r in now.runs):
+        return Plan()
+    return None
 
 
 def _last_trees(metas: Sequence[ArtifactMeta]) -> set[str]:
@@ -112,21 +129,26 @@ def plan(
     *,
     from_step: str | None = None,
     error_retries: int = 3,
+    answers: Mapping[tuple[str, int, int], str] | None = None,
 ) -> Plan:
     """Whether to restart, where, and why; `from_step` forces it."""
     if from_step:
         return _forced(workflow, from_step)
     counted = engine.current(workflow, artifacts)
-    stands = engine.frontier(workflow, artifacts, error_retries=error_retries)
+    stands = engine.frontier(
+        workflow, artifacts, error_retries=error_retries, answers=answers
+    )
     if not counted or stands is None:
         return Plan()  # nothing ran yet, or the run is done
     names = [s.name for s in workflow.steps]
     start = 0 if workflow.loop else names.index(stands)
     reasons, warnings = [], []
-    now = engine.advance(workflow, artifacts, error_retries=error_retries)
-    if now.waiting:
-        # A question is open: restarting would drop it. Answer it, or --from.
-        return Plan(warnings=[f"waiting for an answer at {', '.join(now.waiting)}"])
+    now = engine.advance(
+        workflow, artifacts, error_retries=error_retries, answers=answers
+    )
+    held = _held_by_a_question(now)
+    if held:
+        return held
     if now.finished in ("needs-human", "failed"):
         reasons.append(f"retrying, it stopped ({now.reason})")
     elif _failed_in(counted, stands, workflow):

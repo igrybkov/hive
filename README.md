@@ -493,6 +493,14 @@ hive work local:1 --from verify  # rerun from a top-level step
 hive work status               # this repo's runs
 hive work show local:1         # every step's artifact
 hive work findings local:1     # current findings; --none exits 1 if any match
+
+hive work new "Add login"      # make a local ticket (first line = title), start it
+hive work answer local:1 "yes" # answer a step's question; it resumes that session
+hive work approve local:1      # skip a paused interactive step
+hive work stop local:1         # stop the runner; continue later with hive work local:1
+hive work stop local:1 --step p/b  # stop one step; the steps beside it finish
+hive work attach local:1       # print the command that reopens a step's session
+hive work resume               # continue runs whose runner died (crash, reboot)
 ```
 
 #### Running a local ticket
@@ -537,7 +545,9 @@ passed changed, the run says so, and `--from STEP` reruns from there.
 the repo. A finished run never restarts by itself.
 
 Agents finish a step with `hive work done --verdict pass|fail [--summary F]
-[--findings F]`. A step that exits without it fails. Agents never commit:
+[--findings F]`. A step that exits without it fails. An agent that needs
+you runs `hive work ask "<question>" [--options a,b]`: the run pauses, and
+`hive work answer` resumes the same agent session with your answer. Agents never commit:
 the runner commits their changes after each agent step, with your git
 identity and signing. Agents never push: `git push` is denied for every
 agent, and the agent's environment comes from an allowlist, so it holds no

@@ -13,7 +13,7 @@ from ..core.errors import HiveError
 OPS: dict[str, Callable[..., Any]] = {}
 
 # Extended as each service module registers @op-decorated functions.
-_MODULES: tuple[str, ...] = ("session",)
+_MODULES: tuple[str, ...] = ("session", "work_control")
 
 
 def op(name: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
