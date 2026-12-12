@@ -1,5 +1,276 @@
 {
   "$defs": {
+    "AgentState": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "prompt"
+          ]
+        },
+        {
+          "required": [
+            "prompt_file"
+          ]
+        }
+      ],
+      "description": "A state that is one agent step.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "enum": [
+                "claude",
+                "copilot",
+                "codex"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "context": {
+          "description": "Repo path globs the step should read; Jinja templates",
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "description": "Reasoning effort; or a list by loop round, the last repeats"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values are Jinja templates (not quoted)",
+          "title": "Env",
+          "type": "object"
+        },
+        "max_visits": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entries into this state from another agent state before on_cap applies; default: the workflow's",
+          "title": "Max Visits"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "headless",
+                "interactive"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "moves": {
+          "anyOf": [
+            {
+              "items": {
+                "description": "A state of this workflow, or a built-in one: done, needs-human",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The agent picks one with `hive work done --move <state>`",
+          "title": "Moves"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "description": "Unique within its parent block",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next"
+        },
+        "on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdicts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "on_cap": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where to go at the visit cap; default: the workflow's",
+          "title": "On Cap"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Jinja template",
+          "title": "Prompt"
+        },
+        "prompt_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Path in the workflow folder; Jinja template",
+          "title": "Prompt File"
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "const": "self",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "self: in a loop, continue this step's own session from the previous round instead of starting fresh",
+          "title": "Resume"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "title": "AgentState",
+      "type": "object"
+    },
     "AgentStep": {
       "additionalProperties": false,
       "properties": {
@@ -415,6 +686,90 @@
       "title": "Fix",
       "type": "object"
     },
+    "HumanState": {
+      "additionalProperties": false,
+      "description": "hive does nothing here: a person moves the ticket, or a signal does.",
+      "properties": {
+        "human": {
+          "const": true,
+          "title": "Human",
+          "type": "boolean"
+        },
+        "moves": {
+          "items": {
+            "description": "A state of this workflow, or a built-in one: done, needs-human",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "type": "string"
+          },
+          "title": "Moves",
+          "type": "array"
+        },
+        "on": {
+          "description": "Target state -> the platform signal that moves the ticket there",
+          "patternProperties": {
+            "^[A-Za-z0-9][A-Za-z0-9_.-]*$": {
+              "discriminator": {
+                "mapping": {
+                  "issue_label": "#/$defs/IssueLabel",
+                  "pr_label": "#/$defs/PrLabel",
+                  "pr_review": "#/$defs/PrReview",
+                  "project_field": "#/$defs/ProjectField"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/IssueLabel"
+                },
+                {
+                  "$ref": "#/$defs/PrLabel"
+                },
+                {
+                  "$ref": "#/$defs/PrReview"
+                },
+                {
+                  "$ref": "#/$defs/ProjectField"
+                }
+              ]
+            }
+          },
+          "propertyNames": {
+            "description": "A state of this workflow, or a built-in one: done, needs-human",
+            "minLength": 1
+          },
+          "title": "On",
+          "type": "object"
+        }
+      },
+      "required": [
+        "human"
+      ],
+      "title": "HumanState",
+      "type": "object"
+    },
+    "IssueLabel": {
+      "additionalProperties": false,
+      "description": "The issue has this label.",
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "type": {
+          "const": "issue_label",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "label"
+      ],
+      "title": "IssueLabel",
+      "type": "object"
+    },
     "Loop": {
       "additionalProperties": false,
       "properties": {
@@ -643,6 +998,417 @@
       "title": "ParallelBlock",
       "type": "object"
     },
+    "ParallelState": {
+      "additionalProperties": false,
+      "description": "A state that runs a `parallel:` block.",
+      "properties": {
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Loop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_visits": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entries into this state from another agent state before on_cap applies; default: the workflow's",
+          "title": "Max Visits"
+        },
+        "moves": {
+          "anyOf": [
+            {
+              "items": {
+                "description": "A state of this workflow, or a built-in one: done, needs-human",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The agent picks one with `hive work done --move <state>`",
+          "title": "Moves"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "description": "Unique within its parent block",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next"
+        },
+        "on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdicts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "on_cap": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where to go at the visit cap; default: the workflow's",
+          "title": "On Cap"
+        },
+        "parallel": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentStep"
+              },
+              {
+                "$ref": "#/$defs/ShellStep"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "mark_pr_ready": "#/$defs/MarkPrReady",
+                    "open_pr": "#/$defs/OpenPr"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OpenPr"
+                  },
+                  {
+                    "$ref": "#/$defs/MarkPrReady"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/$defs/StepsBlock"
+              },
+              {
+                "$ref": "#/$defs/ParallelBlock"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Parallel",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parallel"
+      ],
+      "title": "ParallelState",
+      "type": "object"
+    },
+    "PassState": {
+      "additionalProperties": false,
+      "description": "A state with no work: it moves on at once.",
+      "properties": {
+        "next": {
+          "description": "A state of this workflow, or a built-in one: done, needs-human",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Next",
+          "type": "string"
+        }
+      },
+      "required": [
+        "next"
+      ],
+      "title": "PassState",
+      "type": "object"
+    },
+    "PrLabel": {
+      "additionalProperties": false,
+      "description": "The ticket's pull request has this label.",
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "type": {
+          "const": "pr_label",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "label"
+      ],
+      "title": "PrLabel",
+      "type": "object"
+    },
+    "PrReview": {
+      "additionalProperties": false,
+      "description": "A review of the ticket's pull request ends in this state.",
+      "properties": {
+        "state": {
+          "enum": [
+            "approved",
+            "changes_requested"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "type": {
+          "const": "pr_review",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "state"
+      ],
+      "title": "PrReview",
+      "type": "object"
+    },
+    "ProjectField": {
+      "additionalProperties": false,
+      "description": "A GitHub Projects field of the issue has this value.",
+      "properties": {
+        "field": {
+          "minLength": 1,
+          "title": "Field",
+          "type": "string"
+        },
+        "type": {
+          "const": "project_field",
+          "title": "Type",
+          "type": "string"
+        },
+        "value": {
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "field",
+        "value"
+      ],
+      "title": "ProjectField",
+      "type": "object"
+    },
+    "ShellState": {
+      "additionalProperties": false,
+      "description": "A state that is one shell step.",
+      "properties": {
+        "context": {
+          "description": "Repo path globs the step should read; Jinja templates",
+          "items": {
+            "type": "string"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Values are Jinja templates (not quoted)",
+          "title": "Env",
+          "type": "object"
+        },
+        "exit_codes": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Exit Codes",
+          "type": "array"
+        },
+        "max_visits": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entries into this state from another agent state before on_cap applies; default: the workflow's",
+          "title": "Max Visits"
+        },
+        "moves": {
+          "anyOf": [
+            {
+              "items": {
+                "description": "A state of this workflow, or a built-in one: done, needs-human",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The agent picks one with `hive work done --move <state>`",
+          "title": "Moves"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "description": "Unique within its parent block",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next"
+        },
+        "on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdicts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "on_cap": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where to go at the visit cap; default: the workflow's",
+          "title": "On Cap"
+        },
+        "pipefail": {
+          "default": true,
+          "title": "Pipefail",
+          "type": "boolean"
+        },
+        "retry_flaky": {
+          "default": 0,
+          "maximum": 5,
+          "minimum": 0,
+          "title": "Retry Flaky",
+          "type": "integer"
+        },
+        "shell": {
+          "description": "Jinja template; outputs are shell-quoted",
+          "title": "Shell",
+          "type": "string"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "description": "Seconds, or a duration like 30m, 1h, 90s"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        }
+      },
+      "required": [
+        "shell"
+      ],
+      "title": "ShellState",
+      "type": "object"
+    },
     "ShellStep": {
       "additionalProperties": false,
       "properties": {
@@ -790,11 +1556,209 @@
       ],
       "title": "StepsBlock",
       "type": "object"
+    },
+    "StepsState": {
+      "additionalProperties": false,
+      "description": "A state that runs a `steps:` pipeline.",
+      "properties": {
+        "loop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Loop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_visits": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Entries into this state from another agent state before on_cap applies; default: the workflow's",
+          "title": "Max Visits"
+        },
+        "moves": {
+          "anyOf": [
+            {
+              "items": {
+                "description": "A state of this workflow, or a built-in one: done, needs-human",
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The agent picks one with `hive work done --move <state>`",
+          "title": "Moves"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "description": "Unique within its parent block",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next"
+        },
+        "on": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdicts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "on_cap": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where to go at the visit cap; default: the workflow's",
+          "title": "On Cap"
+        },
+        "steps": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/AgentStep"
+              },
+              {
+                "$ref": "#/$defs/ShellStep"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "mark_pr_ready": "#/$defs/MarkPrReady",
+                    "open_pr": "#/$defs/OpenPr"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OpenPr"
+                  },
+                  {
+                    "$ref": "#/$defs/MarkPrReady"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/$defs/StepsBlock"
+              },
+              {
+                "$ref": "#/$defs/ParallelBlock"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "title": "StepsState",
+      "type": "object"
+    },
+    "Verdicts": {
+      "additionalProperties": false,
+      "description": "`on:` of an agent state: the next state by the pipeline's verdict.",
+      "properties": {
+        "fail": {
+          "anyOf": [
+            {
+              "description": "A state of this workflow, or a built-in one: done, needs-human",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: a failed pipeline goes to needs-human",
+          "title": "Fail"
+        },
+        "pass": {
+          "description": "A state of this workflow, or a built-in one: done, needs-human",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Pass",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pass"
+      ],
+      "title": "Verdicts",
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`).",
+  "description": "The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`).\n\nEither `steps:` (one pipeline: today's workflows) or `states:`.",
+  "oneOf": [
+    {
+      "required": [
+        "steps"
+      ]
+    },
+    {
+      "required": [
+        "states"
+      ]
+    }
+  ],
   "properties": {
     "defaults": {
       "$ref": "#/$defs/Defaults"
@@ -822,48 +1786,141 @@
       ],
       "default": null
     },
+    "max_visits": {
+      "anyOf": [
+        {
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Entries into an agent state from another agent state before on_cap applies (default 3)",
+      "title": "Max Visits"
+    },
+    "on_cap": {
+      "anyOf": [
+        {
+          "description": "A state of this workflow, or a built-in one: done, needs-human",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Where the visit cap sends a ticket (default needs-human)",
+      "title": "On Cap"
+    },
+    "start": {
+      "anyOf": [
+        {
+          "description": "A state of this workflow, or a built-in one: done, needs-human",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Start"
+    },
+    "states": {
+      "anyOf": [
+        {
+          "minProperties": 1,
+          "patternProperties": {
+            "^[A-Za-z0-9][A-Za-z0-9_.-]*$": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/AgentState"
+                },
+                {
+                  "$ref": "#/$defs/ShellState"
+                },
+                {
+                  "$ref": "#/$defs/StepsState"
+                },
+                {
+                  "$ref": "#/$defs/ParallelState"
+                },
+                {
+                  "$ref": "#/$defs/PassState"
+                },
+                {
+                  "$ref": "#/$defs/HumanState"
+                }
+              ]
+            }
+          },
+          "propertyNames": {
+            "description": "A state of this workflow, or a built-in one: done, needs-human",
+            "minLength": 1
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "State name -> state; the first is the start unless start: says",
+      "title": "States"
+    },
     "steps": {
-      "items": {
-        "oneOf": [
-          {
-            "$ref": "#/$defs/AgentStep"
-          },
-          {
-            "$ref": "#/$defs/ShellStep"
-          },
-          {
-            "discriminator": {
-              "mapping": {
-                "mark_pr_ready": "#/$defs/MarkPrReady",
-                "open_pr": "#/$defs/OpenPr"
-              },
-              "propertyName": "action"
-            },
+      "anyOf": [
+        {
+          "items": {
             "oneOf": [
               {
-                "$ref": "#/$defs/OpenPr"
+                "$ref": "#/$defs/AgentStep"
               },
               {
-                "$ref": "#/$defs/MarkPrReady"
+                "$ref": "#/$defs/ShellStep"
+              },
+              {
+                "discriminator": {
+                  "mapping": {
+                    "mark_pr_ready": "#/$defs/MarkPrReady",
+                    "open_pr": "#/$defs/OpenPr"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/OpenPr"
+                  },
+                  {
+                    "$ref": "#/$defs/MarkPrReady"
+                  }
+                ]
+              },
+              {
+                "$ref": "#/$defs/StepsBlock"
+              },
+              {
+                "$ref": "#/$defs/ParallelBlock"
               }
             ]
           },
-          {
-            "$ref": "#/$defs/StepsBlock"
-          },
-          {
-            "$ref": "#/$defs/ParallelBlock"
-          }
-        ]
-      },
-      "minItems": 1,
-      "title": "Steps",
-      "type": "array"
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Steps"
     }
   },
-  "required": [
-    "steps"
-  ],
   "title": "hive work workflow",
   "type": "object"
 }

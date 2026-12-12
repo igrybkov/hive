@@ -1,0 +1,5 @@
+steps:
+  - {name: a, shell: make}
+states:
+  a: {next: done}
+start: a

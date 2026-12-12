@@ -52,3 +52,34 @@ def test_action_enum_comes_from_the_registry():
 def test_shipped_default_workflow_is_valid(tmp_path):
     loaded = load_workflow(lookup.find("default", None), repo_root=None, home=tmp_path)
     assert loaded.issues == []
+
+
+def _branch_matches(definition: dict, value: dict) -> bool:
+    """A required-keys check of one oneOf branch: enough to see whether the
+    state forms exclude each other."""
+    if not set(value) <= set(definition.get("properties", {})):
+        return False
+    if not set(definition.get("required", [])) <= set(value):
+        return False
+    alternatives = definition.get("anyOf") or [{}]
+    return any(set(a.get("required", [])) <= set(value) for a in alternatives)
+
+
+def test_each_board_state_matches_exactly_one_schema_form():
+    from pathlib import Path
+
+    from hive_cli.work.yamlpos import load
+
+    schema = json.loads(wf_jsonschema.SHIPPED.read_text())
+    states = schema["properties"]["states"]["anyOf"][0]["patternProperties"]
+    (forms,) = states.values()
+    defs = [schema["$defs"][f["$ref"].rsplit("/", 1)[1]] for f in forms["oneOf"]]
+    board = Path(__file__).parent / "fixtures" / "work" / "states" / "board.yml"
+    for name, state in load(board.read_text()).data["states"].items():
+        matches = [d["title"] for d in defs if _branch_matches(d, state)]
+        assert len(matches) == 1, (name, matches)
+
+
+def test_workflow_schema_needs_steps_or_states():
+    schema = json.loads(wf_jsonschema.SHIPPED.read_text())
+    assert schema["oneOf"] == [{"required": ["steps"]}, {"required": ["states"]}]

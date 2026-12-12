@@ -16,7 +16,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import skills, templates
+from . import skills, templates, validate_states
 from .actions import TEMPLATED_FIELDS
 from .issues import Issue, format_path, from_validation_error
 from .lookup import WorkflowSource
@@ -270,7 +270,8 @@ def _walk_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
         _check_template(ctx, (*path, "shell"), item.get("shell"), shell=True)
         _check_settings(ctx, path, item)
     elif kind == "action":
-        for key in TEMPLATED_FIELDS.get(item.get("action"), ()):
+        action = item.get("action")
+        for key in TEMPLATED_FIELDS.get(action, ()) if isinstance(action, str) else ():
             _check_template(ctx, (*path, key), item.get(key), shell=False)
     elif kind in ("steps", "parallel"):
         before = len(ctx.agent_steps)
@@ -305,6 +306,26 @@ def _warn_parallel_editors(ctx: _Ctx, path: Path_, agents: list) -> None:
     )
 
 
+def _walk_states(ctx: _Ctx, states: dict) -> None:
+    """Each state's pipeline on its own, as `states.state_pipeline` builds
+    it: a `steps:` state is a root block; any other is one step named
+    after the state."""
+    for name, state in states.items():
+        if not isinstance(state, dict) or state.get("human"):
+            continue
+        path: Path_ = ("states", name)
+        ctx.agent_steps = []
+        ctx.step_agents = {}
+        if isinstance(state.get("steps"), list):
+            ctx.loop_depth = int(isinstance(state.get("loop"), dict))
+            _walk_block(ctx, (*path, "steps"), state["steps"], "")
+            _check_loop(ctx, path, state.get("loop"), 0)
+        elif step_kind(state) not in (None, "action"):
+            ctx.loop_depth = 0
+            _walk_step(ctx, path, state, str(name))
+    ctx.loop_depth = 0
+
+
 def _cross_checks(ctx: _Ctx) -> None:
     raw = ctx.located.data
     if isinstance(raw.get("defaults"), dict):
@@ -313,6 +334,9 @@ def _cross_checks(ctx: _Ctx) -> None:
         ctx.loop_depth = int(isinstance(raw.get("loop"), dict))
         _walk_block(ctx, ("steps",), raw["steps"], "")
         _check_loop(ctx, (), raw.get("loop"), 0)
+    if isinstance(raw.get("states"), dict):
+        _walk_states(ctx, raw["states"])
+        validate_states.check(raw, ctx.located, ctx.source.file, ctx.add, ctx.warnings)
     preamble = ctx.source.folder / PREAMBLE_FILE
     if ctx.source.is_folder and preamble.is_file():
         _check_template(
@@ -348,7 +372,12 @@ def load_workflow(
         loaded.issues.append(Issue(file, pos, format_path(path), message))
     if not isinstance(located.data, dict):
         loaded.issues.append(
-            Issue(file, Pos(1, 1), "", "a workflow must be a mapping with steps:")
+            Issue(
+                file,
+                Pos(1, 1),
+                "",
+                "a workflow must be a mapping with steps: or states:",
+            )
         )
         return loaded
     try:

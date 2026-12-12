@@ -74,11 +74,22 @@ def _walk(node: yaml.Node, path: Path_, out: Located) -> None:
             _walk(item, (*path, index), out)
 
 
+class _Loader(yaml.SafeLoader):
+    """SafeLoader whose mapping keys that read as booleans keep their text:
+    YAML 1.1 reads a plain `on` as true, but a workflow key is a name."""
+
+    def construct_mapping(self, node, deep=False):
+        for key_node, _ in node.value:
+            if isinstance(key_node, yaml.ScalarNode) and key_node.tag.endswith(":bool"):
+                key_node.tag = "tag:yaml.org,2002:str"
+        return super().construct_mapping(node, deep=deep)
+
+
 def load(text: str) -> Located:
     """Parse one YAML document. Raises YamlSyntaxError with a position."""
     try:
         node = yaml.compose(text, Loader=yaml.SafeLoader)
-        data = yaml.safe_load(text)
+        data = yaml.load(text, Loader=_Loader)  # noqa: S506 - a SafeLoader
     except yaml.MarkedYAMLError as exc:
         mark = exc.problem_mark or exc.context_mark
         problem = exc.problem or "invalid YAML"

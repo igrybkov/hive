@@ -1,0 +1,16 @@
+states_pipeline.yml:3:13: states.planning.prompt
+  "ticket" has no attribute "titel"
+  allowed: id, ref, title, body, url, labels, slug, source
+  did you mean "title"?
+states_pipeline.yml:4:13: states.planning.resume
+  resume: self only works on a step inside a loop body (outside a loop there is no earlier round to resume)
+  move the step into a block with loop:, or remove resume
+states_pipeline.yml:9:16: states.development.steps[1].name
+  duplicate step name "implement" (first at line 8)
+states_pipeline.yml:11:38: states.development.steps[2].loop.fix.resume
+  fix.resume "planning" is not an agent step that runs before this loop
+  allowed: implement
+states_pipeline.yml:13:33: states.development.steps[2].steps[0].shell
+  unknown template variable "tiket"
+  allowed: artifacts, feedback, findings, loop, pr, repo, step, ticket, workflow
+  did you mean "ticket"?

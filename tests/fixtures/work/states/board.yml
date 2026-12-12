@@ -1,0 +1,33 @@
+# The design note's board, with the prompts it leaves out.
+defaults:
+  agent: claude
+states:
+  planning:
+    mode: interactive
+    prompt: "Plan this ticket: {{ ticket.title }}\n\n{{ ticket.body }}"
+    next: arch-review
+  arch-review:
+    human: true
+    moves: [planning, ready-for-dev]
+    on:
+      ready-for-dev: {type: issue_label, label: "hive:ready-for-dev"}
+  ready-for-dev:
+    next: development
+  development:
+    steps:
+      - {name: implement, prompt: "Implement {{ ticket.title }}"}
+      - name: verify
+        loop: {max: 3, fix: {resume: implement, prompt: fix it}}
+        steps:
+          - {name: lint, shell: make lint}
+          - {name: review, prompt: review it, resume: self}
+    next: code-review
+  code-review:
+    agent: codex
+    prompt: Review the change.
+    on: {pass: qa, fail: development}
+  qa:
+    human: true
+    moves: [development, done]
+    on:
+      done: {type: pr_review, state: approved}

@@ -1,0 +1,2 @@
+states_and_steps.yml:1:1
+  a workflow needs exactly one of: steps, states

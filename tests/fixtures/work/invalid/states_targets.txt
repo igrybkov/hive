@@ -1,0 +1,31 @@
+states_targets.yml:1:8: start
+  start "plnning" is not a state of this workflow
+  allowed: planning, arch-review, development, triage, done
+  did you mean "planning"?
+states_targets.yml:2:9: on_cap
+  on_cap "humans" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+  did you mean "needs-human"?
+states_targets.yml:6:11: states.planning.next
+  next "arch-reveiw" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+  did you mean "arch-review"?
+states_targets.yml:9:23: states.arch-review.moves[1]
+  moves "ready" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+states_targets.yml:11:7: states.arch-review.on.qa
+  on "qa" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+states_targets.yml:14:28: states.development.on.fail
+  on.fail "devlopment" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+  did you mean "development"?
+states_targets.yml:15:13: states.development.on_cap
+  on_cap "nowhere" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+states_targets.yml:18:23: states.triage.moves[1]
+  moves "wontfix" is not a state
+  allowed: planning, arch-review, development, triage, done, needs-human
+states_targets.yml:19:3: states.done
+  state "done" is built in: hive provides it
+  rename the state, or move to the built-in one
