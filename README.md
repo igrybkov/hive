@@ -747,8 +747,8 @@ mistakes all fail before anything runs.
 A workflow may be a set of states instead of one `steps:` pipeline, the
 way a team moves a ticket across a board. A ticket is in one state at a
 time. A workflow has `steps:` or `states:`, never both. A plain `steps:`
-workflow works as before. States run local tickets for now; GitHub tickets
-come in a later release.
+workflow works as before. States run local tickets and GitHub issues
+(see "States on GitHub" below).
 
 ```yaml
 states:
@@ -848,6 +848,51 @@ a step whose old session is gone still has its earlier result. The agents a
 state uses are checked (on `PATH`, tokens) only when the state is about to
 run. A failed check sends the ticket to `needs-human` with the error.
 Artifacts of a state since removed from the workflow are left out.
+
+##### States on GitHub
+
+A GitHub issue keeps its state in a label: `hive:<state>`, or the label you
+map it to in `.hive.yml`:
+
+```yaml
+work:
+  state_labels:
+    arch-review: {type: issue_label, label: "arch review"}
+  answer_quiet_period: 5m       # how long replies to a question must be quiet
+```
+
+hive's own status (`hive:in-progress`, `hive:needs-input`) sits beside the
+state label. Labels of other states and your own labels (`hive:triage`,
+`bug`) are left alone.
+
+Only people with write access to the repo count (and hive's own account).
+A writer moves the ticket by changing its state label. A label set by
+anyone else is ignored with a warning, and the next run takes it off.
+This holds for the state label a new ticket already has, too. If GitHub
+does not list who set the label yet, the run stops and leaves the label;
+run it again in a moment. Signals count from the moment of the label
+change, so an approval made before the next run still moves the ticket.
+A human state's `on:` signals are read for `issue_label` (a writer adds
+the label) and `pr_review` (a writer's latest review of the ticket's
+newest PR, made after the ticket entered the state). `pr_label` and
+`project_field` are not read yet: a run refuses a workflow that uses them.
+
+Writers' comments on the issue and on its PRs are feedback, as
+`hive work comment` is for a local ticket. Bots and hive's own comments
+never are.
+
+When a step asks a question (`hive work ask`), the run posts it as a
+comment and sets `hive:needs-input`. Parallel steps that ask in the same
+run share one comment, and a reply answers them all. Writers' replies to it are the answer.
+They count once the newest reply is `answer_quiet_period` old (default 5
+minutes); the next run of the ticket then goes on. hive posts one comment
+per state change: the decision, the summary of the visit that ended, and
+what the next state needs. A states run posts no per-run status comment.
+With `backend: forge`, step results are still stored as comments.
+
+For now `hive work take`, `next`, `loop`, `resume`, `answer`, `move` and
+`comment` take local tickets only; on GitHub, people label and comment on
+the issue itself and rerun `hive work gh:owner/repo#N`.
 
 Validation checks that every target names a state, that `start` exists,
 that `on:` on an agent state has only `pass` and `fail`, and that a human

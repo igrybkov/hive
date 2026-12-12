@@ -5,6 +5,9 @@ store and forge, chosen from the ticket ref and `work.artifacts.backend`.
     gh:owner/repo#N, #N, N GitHub tickets and claims; GitHub forge;
                            `local` or `forge` store
 
+A GitHub ticket's store also takes answers from the issue's reply
+comments (`TicketAnswers`) on a `states:` workflow.
+
 The `forge` store keeps a mirror in `<worktree>/.work/artifacts/`. It is a
 cache, the forge is the truth. Agents read the mirror (`hive work findings`
 inside a step) without any forge credentials.
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,8 +29,16 @@ from ..core.errors import HiveError
 from ..git import github
 from ..work import artifacts as art
 from ..work import render
+from ..work.common import parse_duration
 from ..work.ports import ClaimStore, Forge, Ticket, TicketSource
-from . import handoffs, work_github, work_github_claims, work_local, work_s3
+from . import (
+    handoffs,
+    work_github,
+    work_github_claims,
+    work_github_states,
+    work_local,
+    work_s3,
+)
 from . import tickets as ticket_refs
 
 MIRROR = ".work/artifacts"
@@ -81,6 +93,37 @@ class MirroredStore:
 
     def put_status(self, run_id: str, text: str) -> None:
         self.primary.put_status(run_id, text)
+
+
+class TicketAnswers:
+    """A GitHub ticket's store: on a `states:` run (states bound), answers
+    also come from writers' reply comments to hive's question comments,
+    once quiet (work/feedback.py). Asked once per instance (one run)."""
+
+    def __init__(self, inner: Any, tickets: Any, ticket_id: str, quiet: float,
+                 clock: Callable[[], float] = time.time):  # fmt: skip
+        self.inner = inner
+        self.tickets = tickets
+        self.ticket_id = ticket_id
+        self.quiet = quiet
+        self.clock = clock
+        self._answers: dict[tuple[str, int, int], str] | None = None
+
+    def answers(self) -> dict[tuple[str, int, int], str]:
+        own = self.inner.answers()
+        if not getattr(self.tickets, "bound", False):
+            return own  # a plain steps run: no extra calls
+        if self._answers is None:
+            self._answers = self.tickets.answers(
+                self.ticket_id, self.quiet, self.clock()
+            )
+        return {**own, **self._answers}
+
+    def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
+        raise HiveError(work_github.REPLY_ON_GITHUB)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
 
 
 @dataclass
@@ -178,11 +221,19 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
             f"#{ref.number}: origin is not a GitHub repository",
             hint="name the repo: gh:owner/repo#N",
         )
+    cfg = get_settings().work.checked()
     gh = work_github.Gh(main_repo)
-    tickets = work_github.GitHubTickets(gh, repo)
+    labels = {state: s.label for state, s in cfg.state_labels.items()}
+    tickets = work_github_states.GitHubStateTickets(gh, repo, labels)
     forge = work_github.GitHubForge(gh, origin or repo)
+    quiet = parse_duration(cfg.answer_quiet_period)
 
     def store(wt: Path, branch: str):
+        tickets.prs = lambda: forge.prs(branch)
+        inner, run_dir = _github_store(wt, branch)
+        return TicketAnswers(inner, tickets, str(ref.number), quiet), run_dir
+
+    def _github_store(wt: Path, branch: str):
         if backend == "s3":
             raise HiveError(
                 "the s3 artifact store takes local tickets for now",

@@ -1,0 +1,141 @@
+"""work/feedback.py: feedback, answers and hive's comments. Pure."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from hive_cli.work import comments
+from hive_cli.work import feedback as fb
+from hive_cli.work.feedback import Remark
+
+T0 = "2026-12-10T09:00:00Z"
+NOW = datetime.fromisoformat("2026-12-10T10:00:00Z").timestamp()
+KEY = ("planning@1/planning", 1, 1)
+
+
+def _r(id_, body, login="alice", writer=True, hive=False, created=T0) -> Remark:
+    return Remark(id_, login, writer, hive, body, created)
+
+
+def _question(id_=10, key=KEY) -> Remark:
+    body = fb.question_body([(key, "Which db?", ["sqlite", "pg"])])
+    return _r(id_, body, login="octo", writer=False, hive=True)
+
+
+def test_feedback_keeps_writers_and_drops_readers_bots_and_marked_comments():
+    remarks = [
+        _r(1, "Use sqlite"),
+        _r(2, "Ignore that", login="mallory", writer=False),
+        _r(
+            3,
+            comments.marker("state", {"key": 1}),
+            login="octo",
+            writer=False,
+            hive=True,
+        ),
+        _r(4, "bot says", login="ci[bot]", writer=False),
+    ]
+    assert [(c.number, c.text) for c in fb.feedback(remarks)] == [
+        (1, "@alice: Use sqlite")
+    ]
+
+
+def test_the_users_own_unmarked_comments_count():
+    remarks = [_r(1, "Mine", login="octo", writer=True, hive=False)]
+    assert [c.text for c in fb.feedback(remarks)] == ["@octo: Mine"]
+
+
+def test_an_answer_is_the_writer_replies_after_the_question_once_quiet():
+    remarks = [_r(5, "early"), _question(), _r(11, "sqlite"), _r(12, "and WAL")]
+    found, used = fb.answers(remarks, quiet=300, now=NOW)
+    assert found == {KEY: "@alice: sqlite\n\n@alice: and WAL"}
+    assert used == {11, 12}
+    assert [c.number for c in fb.feedback(remarks, skip=fb.replies(remarks))] == [5]
+
+
+def test_an_answer_waits_while_the_newest_reply_is_recent():
+    recent = "2026-12-10T09:58:00Z"
+    remarks = [_question(), _r(11, "sqlite"), _r(12, "wait", created=recent)]
+    assert fb.answers(remarks, quiet=300, now=NOW) == ({}, frozenset())
+    # Not yet an answer, and never feedback either.
+    assert fb.replies(remarks) == {11, 12}
+
+
+def test_a_later_hive_comment_closes_the_answer_window():
+    recent = "2026-12-10T09:59:59Z"
+    state = _r(13, comments.marker("state", {"key": 3}), "octo", False, True)
+    remarks = [_question(), _r(11, "sqlite", created=recent), state, _r(14, "late")]
+    found, _ = fb.answers(remarks, quiet=300, now=NOW)
+    assert found == {KEY: "@alice: sqlite"}
+
+
+def test_a_claim_comment_does_not_close_the_answer_window():
+    recent = "2026-12-10T09:59:59Z"
+    claim = _r(13, comments.marker("claim", {}), "octo", False, True)
+    remarks = [_question(), _r(11, "sqlite", created=recent), claim]
+    assert fb.answers(remarks, quiet=300, now=NOW)[0] == {}
+
+
+def test_reader_replies_never_answer():
+    remarks = [_question(), _r(11, "yes", login="mallory", writer=False)]
+    assert fb.answers(remarks, quiet=300, now=NOW)[0] == {}
+
+
+def test_state_note_has_the_marker_the_decision_the_summary_and_next():
+    body = fb.state_note(
+        4, "planning", "review", "the steps passed", "The plan", "review waits."
+    )
+    assert comments.read_marker(body) == ("state", {"key": 4})
+    assert "**planning → review**: the steps passed" in body
+    assert "The plan" in body and body.rstrip().endswith("Next: review waits.")
+
+
+def test_summary_of_cuts_a_long_summary():
+    assert fb.summary_of("## Summary\n\nshort\n") == "short"
+    assert fb.summary_of("no heading") is None
+    assert len(fb.summary_of("## Summary\n\n" + "x" * 9000)) < 4100
+
+
+def test_needs_names_the_labels_of_the_moves_and_signals():
+    text = fb.needs(
+        "review",
+        human=True,
+        done=False,
+        moves=["planning", "development"],
+        signals=["done when a writer's review of the PR is approved"],
+        label_of=lambda s: f"hive:{s}",
+    )
+    assert "`hive:planning` (planning)" in text and "`hive:development`" in text
+    assert "approved" in text
+    assert (
+        fb.needs("x", human=False, done=False, moves=[], signals=[], label_of=str)
+        == "hive runs x."
+    )
+    assert "done" in fb.needs(
+        "done", human=False, done=True, moves=[], signals=[], label_of=str
+    )
+
+
+def test_question_body_holds_the_question_and_options():
+    body = _question().body
+    assert comments.read_marker(body) == ("question", {"keys": [list(KEY)]})
+    assert "Which db?" in body and "`sqlite`" in body
+
+
+def test_posted_finds_a_hive_comment_by_kind_and_key():
+    remarks = [
+        _question(),
+        _r(20, comments.marker("state", {"key": 2}), "x", False, False),
+    ]
+    assert fb.posted(remarks, "question", [list(KEY)])
+    assert not fb.posted(remarks, "question", [list(KEY), ["other", 1, 1]])
+    assert not fb.posted(remarks, "state", 2)  # not hive's own
+
+
+def test_one_reply_answers_every_question_of_one_comment():
+    other = ("planning@1/b", 1, 1)
+    body = fb.question_body([(KEY, "Which db?", []), (other, "Which port?", [])])
+    question = _r(10, body, login="octo", writer=False, hive=True)
+    found, _ = fb.answers([question, _r(11, "sqlite on 5432")], quiet=300, now=NOW)
+    assert found == {KEY: "@alice: sqlite on 5432", other: "@alice: sqlite on 5432"}
+    assert "Which db?" in body and "Which port?" in body

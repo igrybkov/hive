@@ -318,6 +318,28 @@
       "title": "HooksConfig",
       "type": "object"
     },
+    "IssueLabelSignal": {
+      "additionalProperties": false,
+      "description": "Where a workflow state lives on a GitHub issue: a label.",
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "type": {
+          "const": "issue_label",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "label"
+      ],
+      "title": "IssueLabelSignal",
+      "type": "object"
+    },
     "KeybindsConfig": {
       "description": "Hotkeys shipped inside the rendered \"agent\" session file.\n\nA key set to None disables that one binding; `enabled: false` disables\nall of them. Zellij key syntax: \"Alt a\", \"Alt Shift s\".\n\nAttributes:\n    enabled: Master switch for all keybinds below.\n    new_agent_pane: Split-or-tab a new agent pane (`hive pane new`).\n        Defaults to `Alt n`, replacing Zellij's own default \"new pane\"\n        binding for the life of the session -- the one deliberate\n        exception to this layout never overriding a default Zellij key.\n    new_agent_tab: Open a new agents tab (`hive tab agents`).\n    floating_shell: Floating shell in the current worktree (`hive wt exec --here`).\n    control_plane: Toggle the floating control-plane board (`hive status --toggle`).\n    worktree_shell: Floating shell in a picked worktree (`hive wt exec -w -`).",
       "properties": {
@@ -565,11 +587,34 @@
       "additionalProperties": false,
       "description": "Settings for `hive work`.",
       "properties": {
+        "answer_quiet_period": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "minLength": 2,
+              "pattern": "^(\\d+h)?(\\d+m)?(\\d+s)?$",
+              "type": "string"
+            }
+          ],
+          "default": "5m",
+          "description": "How long the replies to a question on a GitHub issue must be quiet before they count as the answer (seconds, or 5m, 1h).",
+          "title": "Answer Quiet Period"
+        },
         "artifacts": {
           "$ref": "#/$defs/ArtifactsConfig"
         },
         "forge_identity": {
           "$ref": "#/$defs/ForgeIdentityConfig"
+        },
+        "state_labels": {
+          "additionalProperties": {
+            "$ref": "#/$defs/IssueLabelSignal"
+          },
+          "description": "Workflow state -> the GitHub label that holds it. Unmapped states use hive:<state>.",
+          "title": "State Labels",
+          "type": "object"
         },
         "ticket_source": {
           "anyOf": [

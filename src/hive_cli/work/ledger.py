@@ -38,6 +38,9 @@ class Ledger:
         )
         self.seq = records[-1].attempt if records else 0
         self.moves: list[StateMove] = [m.state_move for m in records if m.state_move]
+        # When the ticket entered its current state (ISO 8601, UTC): signals
+        # count from then on.
+        self.entered: str | None = records[-1].created if records else None
 
     @property
     def last(self) -> StateMove | None:
@@ -81,10 +84,20 @@ class Ledger:
                 return move.comments
         return 0
 
-    def record(self, ticket: str, workflow: str, move: StateMove, why: str) -> Artifact:
+    def record(
+        self,
+        ticket: str,
+        workflow: str,
+        move: StateMove,
+        why: str,
+        created: str | None = None,
+    ) -> Artifact:
         """The next record (store it; a FileExistsError means another runner
-        wrote this sequence number first)."""
+        wrote this sequence number first). `created`: when the move
+        happened, if earlier than now (a person's label change)."""
+        extra = {"created": created} if created else {}
         meta = ArtifactMeta(
+            **extra,
             ticket=ticket,
             workflow=workflow,
             step=STATE_STEP,

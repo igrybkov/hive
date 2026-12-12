@@ -9,7 +9,10 @@ the identity. Tickets are issues, `gh:owner/repo#N`; status is a
     hive:claim     on the ticket: who runs it now (edited in place)
     hive:status    on the ticket: one per run, edited in place
     hive:artifact  on the ticket before the PR exists, on the PR after
+    hive:state     on the ticket: one per state change (`states:` workflows)
+    hive:question  on the ticket: a step's question; replies answer it
 
+A `states:` ticket keeps its state in a label too (work_github_states.py).
 Only comments written by the account hive runs as count. Anyone can post
 a comment with a marker; such a comment never becomes a step result, a
 claim or a status. Every runner of a repo must use the same forge identity.
@@ -43,6 +46,9 @@ LABEL_PREFIX = "hive:"
 LABEL_COLOR = "5319e7"
 _STATES: tuple[str, ...] = get_args(TicketStatus)
 _HTTP = re.compile(r"\(HTTP (\d{3})\)")
+REPLY_ON_GITHUB = (
+    "on GitHub, reply to the question comment on the issue: that reply is the answer"
+)
 
 
 class GhError(HiveError):
@@ -212,15 +218,18 @@ class GitHubTickets:
         for label in ticket.labels:
             if label != want and status_label(label):  # never hive:triage etc.
                 self.gh.api("DELETE", f"{base}/{quote(label, safe='')}")
-        if want in ticket.labels:
-            return
+        if want not in ticket.labels:
+            self._add_label(ticket_id, want)
+
+    def _add_label(self, ticket_id: str, name: str) -> None:
+        base = f"repos/{self.repo}/issues/{ticket_id}/labels"
         try:
-            self.gh.api("POST", base, {"labels": [want]})
+            self.gh.api("POST", base, {"labels": [name]})
         except GhError as exc:
             if exc.status not in (404, 422):
                 raise
-            self._create_label(want)  # a repo without hive's labels yet
-            self.gh.api("POST", base, {"labels": [want]})
+            self._create_label(name)  # a repo without hive's labels yet
+            self.gh.api("POST", base, {"labels": [name]})
 
     def _create_label(self, name: str) -> None:
         body = {"name": name, "color": LABEL_COLOR, "description": "hive work"}
@@ -320,10 +329,10 @@ class ForgeStore:
         return self._seen.get((step, round_, attempt), (None, None))[1]
 
     def answers(self) -> dict[tuple[str, int, int], str]:
-        return {}  # answering a question is local-only for now
+        return {}  # the ticket's reply comments are the answers (work_sources)
 
     def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
-        raise HiveError("answers to a run on the forge store are not supported yet")
+        raise HiveError(REPLY_ON_GITHUB)
 
     def put_status(self, run_id: str, text: str) -> None:
         """One status comment per run, on the ticket, edited in place."""

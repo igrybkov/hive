@@ -70,6 +70,8 @@ hive_cli/
            validate_states.py (states: targets, start, built-in names, unreachable-state warnings)
            states.py (pure next_state(): the next state from an outcome, visits and moves; state pipelines; `<state>@<visit>/` artifact keys)
            ledger.py (pure: a states ticket's history from its `state` records: visits, the visit count since a person's move, comment floors)
+           signals.py (pure: which `on:` signal of a human state fired: issue_label, pr_review; writers only, since the state was entered)
+           feedback.py (pure: a platform ticket's comments as Remarks: writers' feedback, answers to question comments, hive's state/question comments)
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
@@ -98,9 +100,10 @@ hive_cli/
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
-            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only), GitHubForge (push, draft PR, ready, PR history)
+            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history)
+            work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease
-            work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror)
+            work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers)
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
             work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder), probe() refusing buckets that overwrite; boto3 imported lazily (extra hive-cli[s3])
             work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
@@ -110,6 +113,8 @@ hive_cli/
                          package would trip the module-import checker)
             work_states.py a `states:` run: read the ticket's state, run its pipeline through work_run's loop on a
                          per-visit StateView of the store, apply next_state, record the move; stop at a human state
+            work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
+                         comment per state change, question comments; no-ops for local tickets
             work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap
             work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow)

@@ -16,6 +16,11 @@ too (work/ledger.py). A local ticket keeps its state in the frontmatter
 first, then the record, so a crash in between reads as a person's move
 (which only resets the visit count).
 
+A GitHub ticket keeps its state in a label (work_github_states.py): a
+writer's label change moves it, and so does a human state's `on:` signal
+(a PR approval); hive posts one comment per state change and a paused
+step's question (work_states_board.py). Writers' comments are feedback.
+
 A state that runs again resumes, in each agent step's first try, the
 session that step had in the state's previous visit (same agent). If that
 try errors (the agent no longer has the session), the retry starts fresh.
@@ -36,9 +41,11 @@ from ..work.ledger import Ledger
 from ..work.models import BUILTIN_STATES, DONE, NEEDS_HUMAN, Workflow, step_agents
 from ..work.models import step_models as models_of
 from ..work.ports import Ticket
+from . import work_states_board as board
 from . import work_stops
 
 STOPPED_REASON = "stopped by `hive work stop`"
+ENTERED = "the ticket entered the workflow"
 
 
 class StateView:
@@ -49,7 +56,8 @@ class StateView:
         self.store = store
         self.state = state
         self.prefix = f"{state}@{visit}/"
-        self.capabilities = store.capabilities
+        # States runs post one comment per state change, no run status.
+        self.capabilities = replace(store.capabilities, status_comment=False)
         self.runner_only_env = getattr(store, "runner_only_env", ())
 
     def _full(self, step: str) -> str:
@@ -172,14 +180,15 @@ def _comments(d: Drive) -> list:
     return read(d.ticket.id) if read else []
 
 
-def _record(d: Drive, move: StateMove, why: str) -> None:
+def _record(d: Drive, move: StateMove, why: str, at: str | None = None) -> None:
     ledger = _ledger(d)
     d.beat.check()
-    d.store.put(ledger.record(d.ticket.ref, d.env.workflow, move, why))
+    d.store.put(ledger.record(d.ticket.ref, d.env.workflow, move, why, at))
 
 
-def _enter(d: Drive, frm: str | None, to: str, by: str, why: str, capped=False):
-    """Set the platform state, then record the move."""
+def _enter(d: Drive, frm, to: str, by: str, why: str, capped=False, at=None):
+    """Set the platform state, then record the move (`at`: when it
+    happened, for a person's earlier move)."""
     again = by == "agent" and frm == to  # its visit ended with an outcome
     visit = _ledger(d).visit_for(to, again=again)
     d.beat.check()
@@ -188,24 +197,42 @@ def _enter(d: Drive, frm: str | None, to: str, by: str, why: str, capped=False):
     move = StateMove(
         from_=frm, to=to, visit=visit, by=by, capped=capped, comments=count
     )  # type: ignore[arg-type]
-    _record(d, move, why)
+    _record(d, move, why, at)
     d.state, d.why = to, why
+    if frm is not None:
+        board.note(d, frm, to, by, why)
     if frm is not None:
         d.opts.progress(f"⇒ {to}: {why}")
 
 
 def resolve(d: Drive) -> None:
     """The state this run starts in. A platform state that differs from the
-    last record is a person's move: record it (it resets the visit count)."""
+    last record is a person's move: record it (it resets the visit count).
+    One by someone who may not move it is ignored, also the state a new
+    ticket holds. Then a fired signal of the human state it is in moves it
+    on."""
     ledger = _ledger(d)
     state = current_state(d.model, d.ticket, ledger)
     last = ledger.last
-    if last is None:
-        _enter(d, None, state, "start", "the ticket entered the workflow")
-    elif state != last.to:
-        _enter(d, last.to, state, "human", "moved by a person")
-    else:
+    start = states.start_state(d.model)
+    # A new ticket's own state (a label, `status:`) is checked like a move,
+    # and signals count from then; no state at all is the start, from now.
+    explicit = known(d.model, d.ticket.state)
+    if last is not None and state == last.to:
         d.state = state
+    elif last is None and not explicit:
+        _enter(d, None, start, "start", ENTERED)
+    elif moved := board.moved_by(d, state):
+        frm, by, why = (
+            (last.to, "human", moved[0]) if last else (None, "start", ENTERED)
+        )
+        _enter(d, frm, state, by, why, at=moved[1])
+    elif last is None:  # a new ticket in a state nobody allowed: the start
+        _enter(d, None, start, "start", ENTERED)
+    else:  # the next state write puts the platform back
+        d.state = last.to
+    if hit := board.signal(d, _ledger(d).entered):
+        _enter(d, d.state, hit[0], "human", hit[1])
 
 
 def drive(d: Drive) -> Ended:
@@ -214,7 +241,9 @@ def drive(d: Drive) -> Ended:
     recorded first, before any write: it sees the current state's visit and
     pipeline, or the whole workflow where hive runs nothing."""
     # Read again under the claim: a person may have moved it since.
+    board.bind(d.tickets, d.model)
     d.ticket = d.tickets.get(d.ticket.id)
+    board.refuse_unread(d.tickets, d.model)
     if d.opts.record:
         view, pipeline = current_view(d.store, d.model, d.ticket)
         d.opts.record(view, pipeline or d.model)
@@ -236,6 +265,8 @@ def drive(d: Drive) -> Ended:
                 d.tickets.set_state(d.ticket.id, d.state, workflow=d.env.workflow)
         raise
     d.beat.renew()
+    if ended.questions:
+        board.post_questions(d, ended.state, _ledger(d).last.visit, ended.questions)  # type: ignore[union-attr]
     marker = "needs-input" if ended.waiting else None
     d.tickets.set_state(d.ticket.id, ended.state, marker=marker)
     return ended
@@ -329,6 +360,7 @@ def settle(
         SimpleNamespace(progress=lambda line: None), ticket, tickets,
         pipeline=lambda *args: engine.Next(),
     )  # fmt: skip
+    board.bind(tickets, model)
     resolve(d)
     pipeline = states.state_pipeline(model, d.state)
     if pipeline is None:
@@ -460,9 +492,15 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
     ledger = _ledger(d)
     visit = ledger.last.visit  # type: ignore[union-attr]  # resolve recorded one
     view = StateView(d.store, d.state, visit)
-    # Only states that ran work took comments: not human, pass or done.
+    # Only states that ran work took comments: not human, pass or done. A
+    # state since removed from the workflow took them if it ran work.
+    ran = states.last_visits(a.meta for a in d.store.all())
     floor = ledger.comments_floor(
-        lambda s: known(d.model, s) and states.state_pipeline(d.model, s) is not None
+        lambda s: (
+            states.state_pipeline(d.model, s) is not None
+            if known(d.model, s)
+            else s in ran
+        )
     )
     env = replace(
         d.env,

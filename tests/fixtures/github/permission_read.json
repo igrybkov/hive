@@ -1,0 +1,5 @@
+{
+  "permission": "read",
+  "role_name": "read",
+  "user": {"login": "mallory", "id": 3, "type": "User", "site_admin": false}
+}

@@ -1,0 +1,5 @@
+{
+  "permission": "write",
+  "role_name": "write",
+  "user": {"login": "alice", "id": 2, "type": "User", "site_admin": false}
+}
