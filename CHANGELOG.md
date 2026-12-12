@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.13.0 (2026-12-12)
+
+### Features
+
+- **work**: Run states workflows on GitHub tickets ([#32](https://github.com/igrybkov/hive/pull/32),
+  [`f11ea57`](https://github.com/igrybkov/hive/commit/f11ea576a986e1a472f691a48a0e825d125c8dee))
+
+
 ## v0.12.0 (2026-12-12)
 
 ### Features
