@@ -89,3 +89,58 @@ def show(ref: TicketRef, cwd: Path) -> TicketView:
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise HiveError(f"unexpected gh output for ticket #{ref.number}") from exc
+
+
+@dataclass(frozen=True)
+class NewTicket:
+    ref: str  # local:3, gh:owner/repo#42
+    title: str
+    url: str = ""
+
+
+def _split(text: str) -> tuple[str, str]:
+    title, _, rest = text.strip().partition("\n")
+    if not title.strip():
+        raise HiveError("the ticket text is empty")
+    return title.strip(), rest.strip()
+
+
+def create(text: str, main_repo: Path, source: str | None) -> NewTicket:
+    """Make a ticket from text (the first line is the title) at `source`,
+    else `work.ticket_source`. Neither set: a HiveError, so the caller asks."""
+    from ..config import get_settings
+
+    source = source or get_settings().work.checked().ticket_source
+    if source is None:
+        raise HiveError(
+            "no ticket source: pass --source local or --source github",
+            hint="or set work.ticket_source in .hive.yml",
+        )
+    title, body = _split(text)
+    if source == "local":
+        from . import work_sources
+
+        _, tickets = work_sources.local_sources(main_repo)
+        ticket = tickets.create(title, body or title)
+        return NewTicket(ticket.ref, ticket.title)
+    if source != "github":
+        raise HiveError(f"unknown ticket source {source!r} (local or github)")
+    return _create_github(title, body, main_repo)
+
+
+_ISSUE_URL = re.compile(r"/(?P<repo>[\w.-]+/[\w.-]+)/issues/(?P<number>\d+)/?$")
+
+
+def _create_github(title: str, body: str, cwd: Path) -> NewTicket:
+    argv = ["gh", "issue", "create", "--title", title, "--body", body or title]
+    result = proc.run(argv, cwd=cwd, timeout=30)
+    if not result.ok:
+        detail = result.stderr.strip() or f"gh exited {result.returncode}"
+        raise HiveError(f"could not create the GitHub issue: {detail}")
+    url = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    match = _ISSUE_URL.search(url)
+    if not match:
+        raise HiveError(f"unexpected gh output: {result.stdout.strip()!r}")
+    # gh's default repo may not be origin (a fork): name the repo in the ref.
+    ref = f"gh:{match['repo']}#{match['number']}"
+    return NewTicket(ref, title, url)

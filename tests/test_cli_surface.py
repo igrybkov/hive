@@ -49,7 +49,7 @@ COMMANDS: dict[str, list[str]] = {
     "config": ["bootstrap", "schema"],
     "status": [],
     "task": ["show", "set", "edit", "clear"],
-    "ticket": ["show"],
+    "ticket": ["show", "new"],
     "work": [
         "workflows",
         "validate",
@@ -70,6 +70,9 @@ COMMANDS: dict[str, list[str]] = {
         "loop",
         "move",
         "comment",
+        "take",
+        "release",
+        "plugin-dir",
     ],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],

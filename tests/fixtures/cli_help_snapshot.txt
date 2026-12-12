@@ -19,7 +19,7 @@ Manage AI coding agents and git worktrees for parallel development.
 │ status          Display status of all agent worktrees.                                           │
 │ tab             Open tool tabs and agent tabs on demand.                                         │
 │ task            Manage agent tasks.                                                              │
-│ ticket          Read tickets (GitHub issues for now).                                            │
+│ ticket          Read and create tickets.                                                         │
 │ work            Drive tickets through agent workflows.                                           │
 │ wt              Manage git worktrees for multi-agent development.                                │
 │ zellij          Open Zellij with AI agent layout.                                                │
@@ -463,9 +463,10 @@ Clear task for an agent.
 === hive ticket --help ===
 Usage: hive ticket COMMAND
 
-Read tickets (GitHub issues for now).
+Read and create tickets.
 
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+│ new   Create a ticket and print its ref. It does not start a run.                                │
 │ show  Print a ticket's live text and comments.                                                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive ticket show --help ===
@@ -476,31 +477,43 @@ Print a ticket's live text and comments.
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  REF --ref  Ticket reference: 123, #123 or gh:owner/repo#123. [required]                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive ticket new --help ===
+Usage: hive ticket new [OPTIONS] TEXT
+
+Create a ticket and print its ref. It does not start a run.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TEXT --text  The first line is the title; the rest is the body. [required]                    │
+│    --source     Where to create it (default: work.ticket_source). [choices: local, github]       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work --help ===
 Usage: hive work COMMAND [OPTIONS] [ARGS]
 
 Drive tickets through agent workflows.
 
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
-│ answer     Answer a waiting question, then continue the run.                                     │
-│ approve    Skip a paused interactive step (recorded as passed), then continue.                   │
-│ ask        Ask the user a question (agents call this). Then stop working.                        │
-│ attach     Print the command that reopens a step's agent session as a chat.                      │
-│ comment    Leave feedback on a ticket. The next agent state gets it as input.                    │
-│ config     Show the workflow a ticket gets and why, and render every template.                   │
-│ done       End the current step (agents call this). Then stop working.                           │
-│ findings   List the run's current findings (each step's latest artifact).                        │
-│ loop       Keep N tickets in flight; start the next ready one when one ends.                     │
-│ move       Move a ticket to another state (a person's move); --force for any state.              │
-│ new        Create a ticket from an idea, then start it.                                          │
-│ next       Claim the next ready ticket and run it.                                               │
-│ resume     Continue every run in flight on this machine, one after another.                      │
-│ schema     Print the workflow JSON Schema.                                                       │
-│ show       Show every artifact of a ticket's run, oldest first.                                  │
-│ status     List this repo's runs: status, last step, cost, and who runs them.                    │
-│ stop       Stop a running ticket's steps. Continue it later, or attach to a step.                │
-│ validate   Validate a workflow file or folder; with no path, every visible workflow.             │
-│ workflows  List workflow names and the file each resolves to (first match wins).                 │
+│ answer      Answer a waiting question, then continue the run.                                    │
+│ approve     Skip a paused interactive step (recorded as passed), then continue.                  │
+│ ask         Ask the user a question (agents call this). Then stop working.                       │
+│ attach      Print the command that reopens a step's agent session as a chat.                     │
+│ comment     Leave feedback on a ticket. The next agent state gets it as input.                   │
+│ config      Show the workflow a ticket gets and why, and render every template.                  │
+│ done        End the current step (agents call this). Then stop working.                          │
+│ findings    List the run's current findings (each step's latest artifact).                       │
+│ loop        Keep N tickets in flight; start the next ready one when one ends.                    │
+│ move        Move a ticket to another state (a person's move); --force for any state.             │
+│ new         Create a ticket from an idea, then start it.                                         │
+│ next        Claim the next ready ticket and run it.                                              │
+│ plugin-dir  Print the folder of hive's Claude Code plugin (for --plugin-dir).                    │
+│ release     Give back an interactive state a chat session took.                                  │
+│ resume      Continue every run in flight on this machine, one after another.                     │
+│ schema      Print the workflow JSON Schema.                                                      │
+│ show        Show every artifact of a ticket's run, oldest first.                                 │
+│ status      List this repo's runs: status, last step, cost, and who runs them.                   │
+│ stop        Stop a running ticket's steps. Continue it later, or attach to a step.               │
+│ take        Take a ticket's interactive state into this chat session.                            │
+│ validate    Validate a workflow file or folder; with no path, every visible workflow.            │
+│ workflows   List workflow names and the file each resolves to (first match wins).                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder), or a   │
@@ -548,6 +561,8 @@ End the current step (agents call this). Then stop working.
 │    --summary   Markdown file with what you did and why.                                          │
 │    --findings  YAML or JSON list of findings.                                                    │
 │    --move      The next state, in a state with moves.                                            │
+│    --ticket    A chat session: the ticket whose state it took.                                   │
+│    --take      A chat session: the id hive work take printed.                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work findings --help ===
 Usage: hive work findings [OPTIONS] [ARGS]
@@ -694,6 +709,29 @@ Leave feedback on a ticket. The next agent state gets it as input.
 │ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
 │ *  TEXT --text      The feedback, in plain words. [required]                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work take --help ===
+Usage: hive work take [OPTIONS] TICKET
+
+Take a ticket's interactive state into this chat session.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket     Ticket reference: local:ID. [required]                                    │
+│    --workflow -w       Workflow name.                                                            │
+│    --force --no-force  Take over another chat's live take of the state. [default: False]         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work release --help ===
+Usage: hive work release --take STR TICKET
+
+Give back an interactive state a chat session took.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  --take           The id hive work take printed. [required]                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work plugin-dir --help ===
+Usage: hive work plugin-dir
+
+Print the folder of hive's Claude Code plugin (for --plugin-dir).
 === hive handoff --help ===
 Usage: hive handoff COMMAND
 

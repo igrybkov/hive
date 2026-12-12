@@ -34,6 +34,7 @@ def test_hive_schema_has_strict_work_section():
         "artifacts",
         "forge_identity",
         "usage_limit_max_wait",
+        "ticket_source",
     }
 
 

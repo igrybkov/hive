@@ -73,6 +73,7 @@ hive_cli/
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
+           plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
            ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest)
@@ -92,7 +93,8 @@ hive_cli/
             doctor.py    environment() and timings() (phase | ms | spawns) for `hive doctor`
             watch.py     watch_session() → AsyncIterator[SessionEvent]
             tasks.py handoffs.py editors.py
-            tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`
+            tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`;
+                         create(): `hive ticket new` (local, or GitHub via `gh issue create`)
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
@@ -112,6 +114,8 @@ hive_cli/
             work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow)
             work_control.py `hive work answer|approve|stop|resume|attach|new|move|comment`: record the decision, then continue via work_run
+            work_chat.py `hive work take|release|done --ticket --take`: a chat session takes an interactive state under a
+                         chat claim (expiry only, no pid), records its result as the step's artifact, settles the state
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             work_backlog.py `hive work next|loop`: claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
@@ -127,6 +131,7 @@ hive_cli/
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
             pane.py tab.py ticket.py work.py work_board.py (work move/comment, a lazy string target on work_app)
+            work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

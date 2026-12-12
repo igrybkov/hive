@@ -506,6 +506,12 @@ hive work resume               # continue runs whose runner died (crash, reboot)
 
 hive work comment local:1 "Split it in two"   # feedback for the next agent state
 hive work move local:1 planning               # move a states ticket (--force: any state)
+
+hive ticket new "Add login" --source local    # make a ticket only (local or github); print its ref
+hive work take local:1         # a chat takes the interactive state; prints its prompt and take id
+hive work done --ticket local:1 --take ID --verdict pass --summary s.md  # the chat records it
+hive work release local:1 --take ID  # give a taken state back, recording nothing
+hive work plugin-dir           # the Claude Code plugin with /hive:hive-workflow
 ```
 
 #### Running a local ticket
@@ -805,8 +811,9 @@ A plain `steps:` workflow keeps its old keys.
 A run reads the ticket's state, runs that state's pipeline, and moves the
 ticket on. It goes on through agent states and stops at a human state, at
 `done`, or when a step pauses. With `--headless` (and in `next`, `loop`
-and `resume`), it also stops before an interactive state. Without it, the
-interactive steps pause the run, and `hive work approve` skips them.
+and `resume`), it also stops at an interactive step, without running it.
+Without it, the interactive steps pause the run, and `hive work approve`
+skips them, or a chat takes them (`/hive-workflow` below).
 Nothing waits in a process: the run releases the claim, and the next run
 reads the state again.
 
@@ -846,6 +853,45 @@ Validation checks that every target names a state, that `start` exists,
 that `on:` on an agent state has only `pass` and `fail`, and that a human
 state has a way out. A state that can't be reached from the start is a
 warning.
+
+#### Chat: `/hive-workflow`
+
+hive ships a Claude Code plugin named `hive` with the `hive-workflow`
+skill. Load it with `claude --plugin-dir "$(hive work plugin-dir)"`.
+Claude Code names plugin skills `<plugin>:<skill>`, so the command is
+`/hive:hive-workflow`. To call it as `/hive-workflow` instead, link the
+skill into your user skills:
+`ln -s "$(hive work plugin-dir)/skills/hive-workflow" ~/.claude/skills/hive-workflow`.
+The examples below use the plugin form.
+
+`/hive:hive-workflow <ticket ref | free text>` drives a ticket from the
+chat. Free text becomes a ticket through `hive ticket new`, at
+`work.ticket_source`; if that is unset, the skill asks local or GitHub.
+A GitHub ticket's ref names its repo (`gh:owner/repo#N`).
+`/hive:hive-workflow continue <ticket>` picks a ticket up in any session.
+The skill holds no state: it only calls hive commands.
+
+- At a headless state, it starts `hive work <ticket> --headless` in the
+  background and reports where the run stopped and why.
+- At an interactive state, `hive work take <ticket>` hands the state to
+  the chat and prints the step's prompt and a take id. The chat follows
+  the prompt (for example `/grill`) in the ticket's worktree. A skill from
+  the workflow folder comes as its text, since the chat does not load the
+  workflow's plugin. Then `hive work done --ticket <ticket> --take <id>
+  --verdict pass|fail [--summary F] [--move S]` commits the worktree,
+  records the result as the step's artifact, and moves the ticket on when
+  the state is finished.
+- At a human state, it shows what needs review and records your answer
+  with `hive work move` or `hive work comment`.
+
+A take holds the ticket's claim for the chat, so no runner runs the state
+twice. The claim has no process behind it: only its expiry (8 hours) or
+`hive work release <ticket> --take <id>` ends it. `hive work stop` refuses
+it. A second take of a live take fails; `hive work take <ticket> --force`
+takes it over, for example from a new session. The earlier chat's take id
+then stops working, so its late `done` is refused. An expired take is
+taken over without `--force`. A take runs no step: a state's headless
+steps run first, in the background run.
 
 #### Templates
 
@@ -1084,6 +1130,9 @@ work:
   # An agent at its usage limit pauses until the reported reset time, up to
   # this long. A later reset sends the ticket to a human.
   usage_limit_max_wait: 6h
+  # Where `hive ticket new` (and /hive-workflow) creates tickets: local or
+  # github. Unset: it needs --source, and the chat skill asks you.
+  ticket_source: null
 
 # Env re-read before every agent launch (see "env" below).
 env:

@@ -130,11 +130,11 @@ def _local(ticket_id: str, main_repo: Path) -> Sources:
         tickets=tickets,
         claims=tickets.claims(ticket_id),
         forge=None,
-        store=lambda wt, branch: (_local_store(ticket_id, run_dir), run_dir),
+        store=lambda wt, branch: (local_store(ticket_id, run_dir), run_dir),
     )
 
 
-def _local_store(ticket_id: str, run_dir: Path):
+def local_store(ticket_id: str, run_dir: Path):
     """The local folder, or s3 (probed here, before any step runs, so a bad
     bucket costs nothing; its mirror is checked later, under the claim)."""
     artifacts = get_settings().work.checked().artifacts

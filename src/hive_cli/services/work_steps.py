@@ -90,7 +90,7 @@ def _search(env: StepEnv) -> list[Path]:
     return templates.search_paths(env.workflow_folder)
 
 
-def _context(env: StepEnv, run: RunStep, step_vars: dict[str, str]) -> dict:
+def step_context(env: StepEnv, run: RunStep, step_vars: dict[str, str]) -> dict:
     ctx = dict(env.base_ctx)
     ctx["step"] = step_vars
     ctx["artifacts"] = env.artifacts_ctx
@@ -476,7 +476,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     vars_ = step_vars(env, run)
     agent = vars_["agent"]
     runner = env.runners[agent]
-    ctx = _context(env, run, vars_)
+    ctx = step_context(env, run, vars_)
     rendered = _render(env, _prompt_text(env, run.step), ctx)
     missing = missing_skill(env, rendered, agent)
     if missing:
@@ -532,7 +532,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
 
 def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     step = run.step
-    ctx = _context(env, run, step_vars(env, run))
+    ctx = step_context(env, run, step_vars(env, run))
     line = _render(env, step.shell, ctx, shell=True)
     flags = ["-o", "pipefail"] if step.pipefail else []
     extra = {k: _render(env, v, ctx) for k, v in step.env.items()}
@@ -567,7 +567,7 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
 
 def run_action(env: StepEnv, run: RunStep) -> tuple[Artifact, None]:
     """Actions run through the forge (work_actions); with none, a skip."""
-    ctx = _context(env, run, step_vars(env, run))
+    ctx = step_context(env, run, step_vars(env, run))
     got = work_actions.execute(
         env.forge,
         run.step,

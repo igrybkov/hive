@@ -1,0 +1,9 @@
+# An interactive state that ends with the person's pick of the next state.
+defaults:
+  agent: claude
+states:
+  planning:
+    mode: interactive
+    prompt: plan it
+    moves: [review, done]
+  review: {human: true, moves: [planning, done]}

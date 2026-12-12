@@ -185,6 +185,12 @@ def stop(
     or one step over the run's stop socket, while its siblings run on."""
     run = _open(ref, Path(main_repo))  # a str over the control socket
     claim = run.claims.read()
+    if claim and claim.extra.get("mode") == "chat":  # no process to signal
+        raise HiveError(
+            f"{run.ticket.ref} is taken by a chat session (step {claim.step})",
+            hint="the chat gives it back with "
+            f"`hive work release {run.ticket.ref} --take <id>`",
+        )
     owner = work_local.owner_parts(claim.owner) if claim else None
     if claim is None or owner is None:
         raise HiveError(f"{run.ticket.ref} is not running")

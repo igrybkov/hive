@@ -1,0 +1,148 @@
+---
+name: hive-workflow
+description: Drive a ticket through its hive work workflow from this chat. Use when the user runs /hive-workflow (or /hive:hive-workflow) with a ticket ref (local:12, #10), "continue <ticket>", or a free-text request to turn into a ticket. Runs headless states in the background, runs interactive states here in the chat, and records the user's decisions at human states.
+argument-hint: "<ticket ref> | continue <ticket ref> | <free-text request>"
+---
+
+# /hive-workflow
+
+From the plugin (`claude --plugin-dir "$(hive work plugin-dir)"`) this is
+`/hive:hive-workflow`. Linked into `~/.claude/skills/` it is
+`/hive-workflow`.
+
+You coordinate one ticket through its hive workflow. hive holds every bit
+of state: the ticket's state, its artifacts, who works on it. You hold
+none. Before each decision, ask hive again.
+
+Rules:
+
+- Call only `hive` commands to read or change the ticket. Run each
+  `hive work ...` command on its own, never chained with `&&` or `;`.
+- Never commit and never push. hive commits.
+- Never edit the ticket file or the run folder by hand.
+- Tell the user in short plain sentences what happened and what comes next.
+
+## 1. Find the ticket
+
+The argument is one of:
+
+- A ticket ref (`local:12`, `#10`, `gh:owner/repo#10`), or `continue <ref>`:
+  use that ticket. `continue` picks a ticket up at any time, in any
+  session.
+- Free text: make a ticket from it. Write a short title as the first line
+  and the request as the body:
+
+  ```bash
+  hive ticket new "<title>
+  <the user's request>"
+  ```
+
+  It prints the new ref on its first line (`local:3`, or
+  `gh:owner/repo#42` for GitHub). Use that ref exactly. If it fails because no ticket
+  source is configured, ask the user: local or GitHub? Then run it again
+  with `--source local` or `--source github`. Tell the user they can set
+  `work.ticket_source` in `.hive.yml` so you don't ask again.
+
+Then run `hive work status` and `hive work show <ref>` to see where the
+ticket is.
+
+## 2. Act on the ticket's state
+
+Run `hive work take <ref>`. It takes the state into this chat only when the
+state is interactive. Otherwise it fails and says why. Act on what it says:
+
+### It took the state: interactive
+
+The output names the step, the take id, the worktree, and the prompt
+between `--- prompt ---` and `--- end of prompt ---`. Keep the take id:
+`done` and `release` need it.
+
+1. Follow the prompt here in the chat, with the user. If it starts with a
+   skill (for example `/grill`), run that skill. If it starts with the
+   text of a workflow skill, follow that text. Work in the worktree
+   folder it names. The prompt was written for an agent step, so two of
+   its rules change here: ask the user directly instead of running
+   `hive work ask`, and always pass `--ticket <ref> --take <take id>` to
+   `hive work done`.
+2. When the work is done, write a short summary (the result, the decisions,
+   what the next state needs) to a file outside the repo, for example
+   under `/tmp`.
+3. Record it:
+
+   ```bash
+   hive work done --ticket <ref> --take <take id> --verdict pass --summary <file>
+   ```
+
+   Use `--verdict fail` if the user decides the step failed. If the prompt
+   lists moves, add `--move <state>` with the user's choice. The output
+   says where the ticket is now.
+4. If `done` fails (for example the commit failed because signing is
+   locked), tell the user. When they fixed the cause, run the same
+   `done` again. If it says the take has ended, another chat took the
+   state over: tell the user and stop.
+5. Go to section 2 again.
+
+If the user wants to stop halfway, run
+`hive work release <ref> --take <take id>`. The state then waits for a
+chat or a pane again.
+
+### "waits for a person": a human state
+
+1. Show what needs review. `hive work show <ref>` lists the artifacts and
+   their files. Read the newest summaries and show the user the parts that
+   matter: the plan, the review findings, the open questions.
+2. Ask the user what to do, in plain words. The error lists the moves.
+3. Record the answer:
+   - Approval or a decision: `hive work move <ref> <state>`.
+   - Feedback: `hive work comment <ref> "<feedback>"`. Then, if the user
+     sends it back, `hive work move <ref> <state>`. The next agent state
+     gets the comments as input.
+4. If the ticket moved to a state hive runs, go to section 2 again.
+
+### "waits for an answer": a step asked a question
+
+Show the user the question. Take the answer in plain words, then run it in
+the background (it resumes the step that asked):
+
+```bash
+hive work answer <ref> "<the answer>"
+```
+
+When it ends, tell the user where the run stopped, then go to section 2
+again.
+
+### "a headless state", "run first", "not a local ticket" or "has no states"
+
+A GitHub ticket (`#10`) and a workflow without states cannot be taken into
+the chat yet. hive runs them like a headless state.
+
+Start the run in the background (the Bash tool's background mode), so the
+chat stays free:
+
+```bash
+hive work <ref> --headless
+```
+
+Tell the user it runs. When it ends, read its report: the state it
+reached and why it stopped.
+
+- If the report shows a question (`hive work answer ... "<answer>"`), go to
+  "waits for an answer".
+- If the ticket is done or failed, or the run stopped where it
+  stopped last time, stop here and tell the user what it needs.
+- Otherwise tell the user where it is, then go to section 2 again.
+
+### "is done"
+
+Tell the user the ticket is done, with the branch from `hive work show`.
+
+### "taken by a chat session"
+
+Another chat session took this state, maybe one the user left. Tell the
+user. Only if they say so, take it over with `hive work take <ref> --force`.
+The other chat's `done` is then refused.
+
+### "claimed by"
+
+A run works on the ticket. Tell the user. `hive work status` shows who.
+Do not take it over.

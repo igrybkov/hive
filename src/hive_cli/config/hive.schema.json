@@ -571,6 +571,23 @@
         "forge_identity": {
           "$ref": "#/$defs/ForgeIdentityConfig"
         },
+        "ticket_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "local",
+                "github"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where `hive ticket new` creates tickets. Unset: it asks for --source.",
+          "title": "Ticket Source"
+        },
         "usage_limit_max_wait": {
           "anyOf": [
             {
