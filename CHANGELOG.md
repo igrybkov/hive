@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.11.0 (2026-12-12)
+
+### Features
+
+- **work**: Run states workflows end to end with local tickets, moves and comments
+  ([#30](https://github.com/igrybkov/hive/pull/30),
+  [`ac50e69`](https://github.com/igrybkov/hive/commit/ac50e698d9a77fc590a620b21295f2aba9a01cf5))
+
+
 ## v0.10.0 (2026-12-12)
 
 ### Features
