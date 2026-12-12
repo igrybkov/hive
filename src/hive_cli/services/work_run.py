@@ -16,7 +16,6 @@ import uuid
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,15 +29,16 @@ from ..git import worktree_paths
 from ..work import comments, engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
 from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
-from ..work.common import parse_duration
 from ..work.models import Workflow, step_agents, step_models
 from ..work.ports import ArtifactStore, Ticket, TicketStatus
 from . import (
     work_checks,
     work_commits,
+    work_limits,
     work_local,
     work_restart,
     work_sources,
+    work_states,
     work_steps,
     work_stops,
     worktrees,
@@ -99,6 +99,7 @@ class RunReport:
     artifacts: list[ArtifactMeta] = field(default_factory=list)
     approved: tuple[str, ...] = ()  # interactive steps a human skipped
     questions: tuple[ArtifactMeta, ...] = ()  # the ones `waiting` asked now
+    state: str | None = None  # a states workflow: where the ticket is now
 
     @property
     def cost_usd(self) -> float:
@@ -188,12 +189,13 @@ def _refresh(env: work_steps.StepEnv, model, found: list[Artifact], store) -> No
         if item.meta.key in counted:
             latest[item.meta.step] = item
     env.artifacts_ctx = {
-        path.rsplit("/", 1)[-1]: {
-            "meta": a.meta.model_dump(by_alias=True),
-            "body": a.body,
-            "path": str(store.path_of(path, a.meta.round, a.meta.attempt)),
-        }
-        for path, a in latest.items()
+        **env.retained_ctx,
+        **{
+            path.rsplit("/", 1)[-1]: work_states.artifact_vars(
+                a, store.path_of(path, a.meta.round, a.meta.attempt)
+            )
+            for path, a in latest.items()
+        },
     }
 
 
@@ -218,10 +220,13 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     wt = _worktree(branch, main_repo, opts.progress)
     store, run_dir = sources.store(wt, branch)
     source, model = load_workflow(ticket, main_repo, opts, store.all())
-    agents = set(step_agents(model).values())
-    if not opts.runners:  # fakes in tests need no binaries
-        for line in work_checks.startup_checks(agents, os.environ):
-            opts.progress(f"warning: {line}")
+    if model.states is not None and ticket.source != "local":
+        raise HiveError(
+            f"workflow {source.name} has states: it runs local tickets only so far",
+            hint="GitHub tickets on a states workflow come in a later release",
+        )
+    if model.states is None:  # a states run checks each state it runs
+        _check_agents(set(step_agents(model).values()), opts)
     run_id = opts.run_id or uuid.uuid4().hex[:8]
     claims = sources.claims
     beat = work_local.Heartbeat(
@@ -281,26 +286,46 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             tickets.set_status(ticket.id, status, **kw)
 
         with beat:  # renewing the claim the whole time; every write within the lease
-            nxt = _drive(env, model, store, beat, opts, set_status, approved)
+            _same_workflow(store, env.workflow, env.ticket_ref)
+            if model.states is not None:
+                ended = _drive_states(env, model, store, beat, opts, sources)
+            else:
+                nxt = _drive(env, model, store, beat, opts, set_status, approved)
     finally:
         sources.guard(lambda: None)
         claims.release(beat.claim)
     metas = [a.meta for a in store.all()]
+    head = (ticket, source.name, branch, wt)
+    if model.states is not None:
+        e = ended
+        return RunReport(*head, e.finished, e.reason, e.waiting, metas,
+                         tuple(e.approved), e.questions, e.state)  # fmt: skip
     asked = engine.open_questions(
         model, metas, answers=store.answers(), error_retries=opts.error_retries
     )
-    return RunReport(
-        ticket,
-        source.name,
-        branch,
-        wt,
-        nxt.finished,
-        nxt.reason,
-        nxt.waiting,
-        metas,
-        tuple(approved),
-        tuple(asked) if nxt.waiting else (),
-    )
+    return RunReport(*head, nxt.finished, nxt.reason, nxt.waiting, metas,
+                     tuple(approved), tuple(asked) if nxt.waiting else ())  # fmt: skip
+
+
+def _check_agents(agents: set[str], opts: Options) -> None:
+    if not opts.runners:  # fakes in tests need no binaries
+        for line in work_checks.startup_checks(agents, os.environ):
+            opts.progress(f"warning: {line}")
+
+
+def _drive_states(env, model, store, beat, opts: Options, sources):
+    """A states workflow: work_states drives it, with this module's
+    restart-and-advance loop for each state's pipeline."""
+
+    def pipeline(env, model, store, opts, approved) -> engine.Next:
+        marks = _restart(env, model, store, opts)
+        return _loop(env, model, store, beat, opts, marks, approved)
+
+    drive = work_states.Drive(
+        env, model, store, beat, opts, sources.ticket, sources.tickets, pipeline,
+        check=lambda agents: _check_agents(agents, opts),
+    )  # fmt: skip
+    return work_states.drive(drive)
 
 
 def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
@@ -323,10 +348,9 @@ def _same_workflow(store, name: str, ref: str) -> None:
 
 
 def _drive(env, model, store, beat, opts: Options, set_status, approved):
-    """Under the claim: check, record the user's decision, run, set the status.
-    A refused check or record leaves the ticket's status as it was."""
-    # Read the history under the claim: no other run can add to it now.
-    _same_workflow(store, env.workflow, env.ticket_ref)
+    """Under the claim: record the user's decision, run, set the status.
+    A refused check or record leaves the ticket's status as it was. (The
+    history was read under the claim before: no other run adds to it now.)"""
     if opts.record:
         opts.record(store, model)
     set_status("in-progress", workflow=env.workflow)
@@ -359,47 +383,18 @@ def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
     return out
 
 
-def _agent_of(env, run) -> str | None:
-    if run.kind not in ("agent", "fix"):
-        return None
-    return work_steps.step_vars(env, run)["agent"]
-
-
-def _max_wait(opts: Options) -> float:
-    if opts.max_limit_wait is not None:
-        return opts.max_limit_wait
-    return parse_duration(get_settings().work.checked().usage_limit_max_wait)
-
-
-def _runnable(env, runs, found, opts: Options) -> tuple[list, float | None]:
-    """The runs whose agent is not paused, and how long to wait when none is."""
-    now = opts.clock()
-    pauses = engine.agent_pauses([a.meta for a in found], now)
-    ready = [r for r in runs if pauses.get(_agent_of(env, r) or "", 0.0) <= now]
-    if ready:
-        return ready, None
-    return [], min(pauses[_agent_of(env, r)] for r in runs) - now
-
-
-def _iso(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-
-def _wait_for_limit(
-    wait: float, beat: work_local.Heartbeat, opts: Options
-) -> engine.Next | None:
+def _wait_for_limit(wait: float, beat, opts: Options) -> engine.Next | None:
     """Sleep until a usage limit resets, keeping the claim alive; a reset
-    past the cap stops the run for a human instead."""
-    at = _iso(opts.clock() + wait)
-    if wait > _max_wait(opts):
-        return engine.Next(
-            finished="needs-human",
-            reason=f"usage limit resets at {at}, past the wait cap",
+    past the cap stops the run for a human instead (work_limits)."""
+    limit = opts.max_limit_wait
+    stop = work_limits.past_cap(wait, opts.clock(), limit)
+    if stop is None:
+        opts.progress(
+            f"usage limit: waiting until {work_limits.at(opts.clock(), wait)}"
         )
-    opts.progress(f"usage limit: waiting until {at}")
-    with beat:
-        _sleep(opts, wait)
-    return None
+        with beat:
+            _sleep(opts, wait)
+    return stop
 
 
 def _sleep(opts: Options, seconds: float) -> None:
@@ -545,7 +540,9 @@ def _loop(
             continue
         if stop:
             return stop
-        runs, wait = _runnable(env, _headless_runs(nxt, model, opts), found, opts)
+        runs, wait = work_limits.runnable(
+            env, _headless_runs(nxt, model, opts), found, opts.clock()
+        )
         if runs:
             stop = _batch(env, model, store, beat, runs, found, opts, marks)
         else:

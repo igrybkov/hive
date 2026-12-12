@@ -1,0 +1,52 @@
+"""Usage limits in a `hive work` run: which steps may start now, and when
+waiting for a limit's reset is past the cap.
+
+A usage limit belongs to the account, so a step that hit one pauses every
+step of that agent until the reset (`engine.agent_pauses`).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from ..config import get_settings
+from ..work import engine
+from ..work.common import parse_duration
+from . import work_steps
+
+
+def _agent_of(env, run) -> str | None:
+    if run.kind not in ("agent", "fix"):
+        return None
+    return work_steps.step_vars(env, run)["agent"]
+
+
+def runnable(env, runs, found, now: float) -> tuple[list, float | None]:
+    """The runs whose agent is not paused, and how long to wait when none is."""
+    pauses = engine.agent_pauses([a.meta for a in found], now)
+    ready = [r for r in runs if pauses.get(_agent_of(env, r) or "", 0.0) <= now]
+    if ready:
+        return ready, None
+    return [], min(pauses[_agent_of(env, r)] for r in runs) - now
+
+
+def at(now: float, wait: float) -> str:
+    """When a wait ends, for people."""
+    return datetime.fromtimestamp(now + wait, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def max_wait(limit: float | None) -> float:
+    """The cap on a wait: `limit`, else work.usage_limit_max_wait."""
+    if limit is not None:
+        return limit
+    return parse_duration(get_settings().work.checked().usage_limit_max_wait)
+
+
+def past_cap(wait: float, now: float, limit: float | None) -> engine.Next | None:
+    """A needs-human stop when the reset is past the cap; None to wait."""
+    if wait <= max_wait(limit):
+        return None
+    return engine.Next(
+        finished="needs-human",
+        reason=f"usage limit resets at {at(now, wait)}, past the wait cap",
+    )

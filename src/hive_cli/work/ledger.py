@@ -1,0 +1,98 @@
+"""The state history of a `states:` ticket. Pure.
+
+Every state change is a record in the artifact store: an artifact of kind
+`state` at step STATE_STEP, its attempt the record's sequence number, its
+`state_move` the change. The ticket's platform state (a local ticket's
+frontmatter `status:`) is the truth; the records say how it got there:
+
+- `start`: the ticket entered the workflow.
+- `agent`: a state's outcome moved it (`capped` when the visit cap did).
+- `human`: a person moved it. The runner writes this record when the
+  platform state differs from the last record's target.
+- `check`: a startup check failed before the state ran; it went to
+  needs-human, and its visit is not over.
+
+A visit is one run of a state's pipeline, keyed `<state>@<visit>/` in the
+store. Entering a state opens a new visit when its last visit ended with an
+outcome; a visit that a person (or a failed startup check) moved the ticket
+out of halfway continues when the ticket comes back. The visit cap counts
+entries since a person last moved the ticket, that move included.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+from .artifacts import Artifact, ArtifactMeta, StateMove
+
+STATE_STEP = "@state"  # not a valid step name, so it never collides
+
+
+class Ledger:
+    """The records of one ticket, oldest first."""
+
+    def __init__(self, metas: Iterable[ArtifactMeta]):
+        records = sorted(
+            (m for m in metas if m.kind == "state" and m.state_move),
+            key=lambda m: m.attempt,
+        )
+        self.seq = records[-1].attempt if records else 0
+        self.moves: list[StateMove] = [m.state_move for m in records if m.state_move]
+
+    @property
+    def last(self) -> StateMove | None:
+        return self.moves[-1] if self.moves else None
+
+    def visits(self) -> dict[str, int]:
+        """State -> entries since a person last moved the ticket (the input
+        of `states.next_state`)."""
+        start = 0
+        for index, move in enumerate(self.moves):
+            if move.by == "human":
+                start = index
+        out: dict[str, int] = {}
+        for move in self.moves[start:]:
+            out[move.to] = out.get(move.to, 0) + 1
+        return out
+
+    def visit_for(self, state: str, again: bool = False) -> int:
+        """The visit entering `state` now runs: the last one again when the
+        ticket is still there, or when a person moved it out halfway; else
+        the next one. `again`: the state's outcome sent it back to itself,
+        so its visit ended: the next one."""
+        last = self.last
+        if again and last is not None and last.to == state:
+            return last.visit + 1
+        for index in range(len(self.moves) - 1, -1, -1):
+            move = self.moves[index]
+            if move.to != state:
+                continue
+            after = self.moves[index + 1] if index + 1 < len(self.moves) else None
+            if after is None or after.by in ("human", "check"):
+                return move.visit
+            return move.visit + 1
+        return 1
+
+    def comments_floor(self, is_agent: Callable[[str], bool]) -> int:
+        """Comments up to this number went to an earlier agent state: the
+        count when the ticket last entered an agent state before now."""
+        for move in reversed(self.moves[:-1]):
+            if is_agent(move.to):
+                return move.comments
+        return 0
+
+    def record(self, ticket: str, workflow: str, move: StateMove, why: str) -> Artifact:
+        """The next record (store it; a FileExistsError means another runner
+        wrote this sequence number first)."""
+        meta = ArtifactMeta(
+            ticket=ticket,
+            workflow=workflow,
+            step=STATE_STEP,
+            kind="state",
+            round=1,
+            attempt=self.seq + 1,
+            outcome="pass",
+            state_move=move,
+        )
+        frm = move.from_ or "(start)"
+        return Artifact(meta=meta, body=f"## Summary\n\n{frm} -> {move.to}: {why}\n")

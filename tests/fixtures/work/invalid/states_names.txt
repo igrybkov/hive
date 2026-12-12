@@ -1,0 +1,3 @@
+states_names.yml:2:3: states.ready
+  state "ready" is a hive ticket status
+  rename the state, for example to todo or backlog

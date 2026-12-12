@@ -410,3 +410,16 @@ def test_status_shows_only_results_that_count(repo, gh, monkeypatch):
     first = posted[0]  # before the restarted steps ran again
     assert "| implement |" in first
     assert "| ready |" not in first and "| check |" not in first
+
+
+def test_a_states_workflow_refuses_a_github_ticket(repo, gh):
+    _backend(repo, "local")
+    (repo / ".hive" / "workflows" / "board.yml").write_text(
+        "states:\n  a: {agent: claude, prompt: go, next: done}\n"
+    )
+    opts = work_run.Options(
+        workflow="board", runners=RUNNERS, launch=FakeAgent(), sleep=lambda s: None
+    )
+    with pytest.raises(HiveError, match="runs local tickets only so far"):
+        work_run.run(REF, repo, opts)
+    assert _markers(gh, 7, "claim") == []  # refused before the claim

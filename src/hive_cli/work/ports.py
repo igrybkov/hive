@@ -32,11 +32,25 @@ class Ticket:
     id: str
     title: str
     body: str
-    status: TicketStatus = "ready"
+    # hive's status (a TicketStatus). A `states:` ticket that waits in a
+    # state with no hive marker on it shows the state's name here.
+    status: str = "ready"
     labels: tuple[str, ...] = ()
     url: str = ""
     source: str = ""
     workflow: str | None = None  # the workflow its run uses, once started
+    # The workflow state on the platform, for a `states:` workflow (a local
+    # ticket's `status:`); a value that names no state means the start.
+    state: str | None = None
+
+
+@dataclass(frozen=True)
+class Comment:
+    """Feedback on a ticket (`hive work comment`), numbered in order."""
+
+    number: int
+    text: str
+    created: str  # ISO 8601, UTC
 
 
 class TicketSource(Protocol):

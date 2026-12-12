@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from ...services.work_control import Attach, Resumed, Stopped
     from ...services.work_ops import WorkflowSummary, WorkStatus
     from ...services.work_run import RunReport
-    from ...work.artifacts import Artifact, ArtifactMeta, Finding
+    from ...work.artifacts import Artifact, ArtifactMeta, Finding, StateMove
 
 
 def display_path(path: Path, cwd: Path) -> str:
@@ -107,6 +107,8 @@ def run_report(report: RunReport, cwd: Path) -> str:
         f"branch:   {report.branch}",
         f"worktree: {display_path(report.worktree, cwd)}",
     ]
+    if report.state:
+        lines.append(f"state:    {report.state}")
     if report.finished:
         lines.append(f"result:   {report.finished} ({report.reason})")
     else:
@@ -156,28 +158,42 @@ def findings(items: list[tuple[str, Finding]]) -> str:
 def show(
     found: list[Artifact],
     answers: Mapping[tuple[str, int, int], str] | None = None,
+    state: str = "",
 ) -> str:
+    """Every artifact, oldest first; a states ticket's state first, and its
+    state changes as they happened."""
+    head = [f"state: {state}", ""] if state else []
     if not found:
-        return "No artifacts yet.\n"
-    out = []
+        return "\n".join([*head, "No artifacts yet.\n"])
+    out = head
     order = sorted(found, key=lambda a: (a.meta.created, a.meta.key))
     for art in order:
-        m = art.meta
-        extra = f"  ${m.cost_usd:.2f}" if m.cost_usd else ""
-        out.append(
-            f"## {m.step}  round {m.round}, attempt {m.attempt}: {m.outcome}{extra}"
-        )
-        if m.agent:
-            agent = f"agent: {m.agent}" + (f" ({m.model})" if m.model else "")
-            out.append(agent + (f", auth: {m.auth}" if m.auth else ""))
-        out += _asked(m, (answers or {}).get(m.key))
-        body = art.body.strip()
-        if body:
-            out += ["", body]
-        if m.findings:
-            out += ["", findings([(m.step, f) for f in m.findings]).rstrip()]
-        out.append("")
+        out += _artifact(art, answers or {})
     return "\n".join(out)
+
+
+def _artifact(art: Artifact, answers: Mapping[tuple[str, int, int], str]) -> list[str]:
+    m = art.meta
+    if m.state_move:
+        return [_moved(m.state_move), ""]
+    extra = f"  ${m.cost_usd:.2f}" if m.cost_usd else ""
+    out = [f"## {m.step}  round {m.round}, attempt {m.attempt}: {m.outcome}{extra}"]
+    if m.agent:
+        agent = f"agent: {m.agent}" + (f" ({m.model})" if m.model else "")
+        out.append(agent + (f", auth: {m.auth}" if m.auth else ""))
+    out += _asked(m, answers.get(m.key))
+    body = art.body.strip()
+    if body:
+        out += ["", body]
+    if m.findings:
+        out += ["", findings([(m.step, f) for f in m.findings]).rstrip()]
+    return [*out, ""]
+
+
+def _moved(move: StateMove) -> str:
+    frm = move.from_ or "(start)"
+    capped = ", the visit cap" if move.capped else ""
+    return f"## state: {frm} -> {move.to} (visit {move.visit}, by {move.by}{capped})"
 
 
 def _asked(m: ArtifactMeta, answer: str | None) -> list[str]:
@@ -198,6 +214,8 @@ def status(report: WorkStatus) -> str:
         claim = f"  running ({row.claimed_by})" if row.claimed_by else ""
         cost = f"  ${row.cost_usd:.2f}" if row.cost_usd else ""
         out.append(f"{row.ticket:<10} {row.status:<12} {row.title}{cost}{claim}")
+        if row.state and row.state != row.status:
+            out.append(f"{'':<10} state: {row.state}")
         if row.last_step:
             out.append(
                 f"{'':<10} last: {row.last_step} {row.last_outcome}, {row.steps} steps"

@@ -1,6 +1,6 @@
 template_names.yml:3:13: steps[0].prompt
   unknown template variable "tiket"
-  allowed: artifacts, feedback, findings, loop, pr, repo, step, ticket, workflow
+  allowed: artifacts, feedback, findings, loop, pr, repo, state, step, ticket, workflow
   did you mean "ticket"?
 template_names.yml:3:13: steps[0].prompt
   "ticket" has no attribute "titel"

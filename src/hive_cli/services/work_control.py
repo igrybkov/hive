@@ -31,9 +31,10 @@ from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
+from ..work.ledger import Ledger
 from ..work.models import Workflow
-from ..work.ports import ArtifactStore, Ticket
-from . import registry, work_local, work_run, work_sources, work_stops
+from ..work.ports import ArtifactStore, Comment, Ticket
+from . import registry, work_local, work_run, work_sources, work_states, work_stops
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,11 @@ def answer(
 
     def record(store: ArtifactStore, model: Workflow) -> None:
         # Under the run's claim: only a question the run waits on now (not
-        # one a restart dropped) gets the answer.
+        # one a restart dropped) gets the answer. A states run passes the
+        # current state's pipeline, or the whole workflow where hive runs
+        # nothing (so nothing waits).
+        if model.states is not None:
+            raise HiveError("no question is waiting for an answer")
         asked = _pick_question(
             engine.open_questions(
                 model,
@@ -135,10 +140,16 @@ def approve(
         )
     found = run.store.all()
     source, model = work_run.load_workflow(run.ticket, main_repo, opts, found)
+    store: ArtifactStore = run.store
+    if model.states is not None:
+        store, pipeline = work_states.current_view(run.store, model, run.ticket)
+        if pipeline is None:
+            raise HiveError(f"no interactive step is paused in {run.ticket.ref}")
+        model = pipeline
     nxt = engine.advance(
         model,
-        [a.meta for a in found],
-        answers=run.store.answers(),
+        [a.meta for a in store.all()],
+        answers=store.answers(),
         error_retries=opts.error_retries,
     )
     paused = work_run.interactive_pending(nxt.runs, model.defaults, headless=False)
@@ -311,8 +322,15 @@ def _asked(run: _Run, main_repo: Path, found: list[Artifact]) -> list[ArtifactMe
         )
     except HiveError:
         return []
-    metas = [a.meta for a in found]
-    return engine.open_questions(model, metas, answers=run.store.answers())
+    if model.states is None:
+        metas = [a.meta for a in found]
+        return engine.open_questions(model, metas, answers=run.store.answers())
+    view, pipeline = work_states.current_view(run.store, model, run.ticket)
+    if pipeline is None:
+        return []
+    metas = [a.meta for a in view.all()]
+    asked = engine.open_questions(pipeline, metas, answers=view.answers())
+    return [m.model_copy(update={"step": view.prefix + m.step}) for m in asked]
 
 
 def attach(
@@ -356,3 +374,60 @@ def new(idea: str, main_repo: Path, opts: work_run.Options) -> work_run.RunRepor
             hint=f"ticket {ticket.ref} was created; start it with "
             f"`hive work {ticket.ref}`",
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# States: move and comment
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Moved:
+    ticket: str
+    frm: str
+    to: str
+
+
+def move(
+    ref: str,
+    target: str,
+    main_repo: Path,
+    *,
+    force: bool = False,
+    workflow: str | None = None,
+) -> Moved:
+    """A person moves a local ticket to another state of its `states:`
+    workflow. Only to one of the current state's moves, unless `force`.
+    Under the ticket's claim, so it never races a run; the next run records
+    the move (and starts the visit count over)."""
+    run = _open(ref, main_repo)
+    found = run.store.all()
+    opts = work_run.Options(workflow=workflow)
+    source, model = work_run.load_workflow(run.ticket, main_repo, opts, found)
+    if model.states is None:
+        raise HiveError(
+            f"workflow {source.name} has no states: there is nothing to move",
+            hint="continue a steps workflow with `hive work <ticket>`",
+        )
+    owner = work_local.owner_id(f"move-{os.getpid()}")
+    claim = run.claims.acquire(owner, "move", 60)
+    try:
+        ticket = run.tickets.get(run.ticket.id)  # read again, under the claim
+        found = run.store.all()
+        current = work_states.current_state(
+            model, ticket, Ledger(a.meta for a in found)
+        )
+        work_states.check_move(model, current, target, force)
+        run.tickets.set_state(ticket.id, target, workflow=source.name)
+    finally:
+        run.claims.release(claim)
+    return Moved(ticket.ref, current, target)
+
+
+def comment(ref: str, text: str, main_repo: Path) -> Comment:
+    """Feedback on a local ticket: the next agent state gets it (the
+    `state.comments` template variable, shown in the preamble)."""
+    if not text.strip():
+        raise HiveError("the comment is empty")
+    run = _open(ref, main_repo)
+    return run.tickets.add_comment(run.ticket.id, text.strip())

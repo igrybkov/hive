@@ -1,0 +1,10 @@
+# Two agent states that send the ticket back and forth: the visit cap ends it.
+defaults:
+  agent: claude
+states:
+  build:
+    prompt: build it
+    next: check
+  check:
+    prompt: check it
+    on: {pass: done, fail: build}

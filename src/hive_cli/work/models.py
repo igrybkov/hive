@@ -453,19 +453,23 @@ def model_of(step: Any, defaults: Defaults) -> str:
     return ""
 
 
+def _walk_agents(node: Any, path: str, out: dict[str, AgentStep]) -> None:
+    """`node` and every step under it, by slash path (`path` is node's)."""
+    if isinstance(node, AgentStep):
+        out[path] = node
+    for key in ("steps", "parallel"):
+        for child in getattr(node, key, None) or []:
+            _walk_agents(child, f"{path}/{child.name}" if path else child.name, out)
+
+
 def agent_steps(workflow: Workflow) -> dict[str, AgentStep]:
-    """Every agent step by its slash path."""
+    """Every agent step by its slash path; in a states workflow, paths start
+    at the state's name."""
     out: dict[str, AgentStep] = {}
-
-    def walk(steps: list[Any], prefix: str) -> None:
-        for step in steps:
-            path = f"{prefix}{step.name}"
-            if isinstance(step, AgentStep):
-                out[path] = step
-            for key in ("steps", "parallel"):
-                walk(getattr(step, key, None) or [], f"{path}/")
-
-    walk(workflow.steps, "")
+    if workflow.states is None:
+        _walk_agents(workflow, "", out)
+    for name, state in (workflow.states or {}).items():
+        _walk_agents(state, name, out)
     return out
 
 

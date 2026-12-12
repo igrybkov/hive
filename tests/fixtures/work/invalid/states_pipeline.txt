@@ -12,5 +12,5 @@ states_pipeline.yml:11:38: states.development.steps[2].loop.fix.resume
   allowed: implement
 states_pipeline.yml:13:33: states.development.steps[2].steps[0].shell
   unknown template variable "tiket"
-  allowed: artifacts, feedback, findings, loop, pr, repo, step, ticket, workflow
+  allowed: artifacts, feedback, findings, loop, pr, repo, state, step, ticket, workflow
   did you mean "ticket"?

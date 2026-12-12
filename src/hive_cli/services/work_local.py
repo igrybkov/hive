@@ -3,6 +3,7 @@
 One machine only. Layout under `<data>/hive/work/<repo>/`:
 
     tickets/<id>.md                         ticket: frontmatter + body
+    tickets/<id>.comments/<n>.json          comment n (`hive work comment`)
     runs/<id>/<step path>/<round>-<attempt>.md   artifact (written once)
     runs/<id>/<step path>/<round>-<attempt>.log  full step log
     runs/<id>/<step path>/<round>-<attempt>.answer.txt  the user's answer
@@ -23,6 +24,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -35,6 +37,7 @@ from ..work.ports import (
     Claim,
     ClaimStore,
     ClaimTaken,
+    Comment,
     StoreCapabilities,
     Ticket,
     TicketStatus,
@@ -71,6 +74,8 @@ def write_new(path: Path, text: str) -> None:
 # Tickets
 # ---------------------------------------------------------------------------
 
+MARKER = "hive"  # a `states:` ticket's hive status, beside its state
+
 
 class LocalTickets:
     """Markdown tickets in a folder: `<id>.md` with title/labels/status."""
@@ -83,22 +88,28 @@ class LocalTickets:
     def _path(self, ticket_id: str) -> Path:
         return self.folder / f"{ticket_id}.md"
 
-    def _read(self, path: Path) -> Ticket:
+    def _front(self, path: Path) -> tuple[dict, str]:
         text = path.read_text(encoding="utf-8")
         front, body = {}, text
         if text.startswith("---\n") and "\n---\n" in text[4:]:
             head, _, body = text[4:].partition("\n---\n")
             front = yaml.safe_load(head) or {}
+        return front, body
+
+    def _read(self, path: Path) -> Ticket:
+        front, body = self._front(path)
+        status = str(front.get("status", "ready"))
         return Ticket(
             ref=f"local:{path.stem}",
             id=path.stem,
             title=str(front.get("title") or path.stem),
             body=body.strip(),
-            status=front.get("status", "ready"),
+            status=str(front.get(MARKER) or status),
             labels=tuple(front.get("labels") or ()),
             url=str(path),
             source=self.name,
             workflow=front.get("workflow"),
+            state=status,
         )
 
     def get(self, ticket_id: str) -> Ticket:
@@ -110,17 +121,75 @@ class LocalTickets:
     def set_status(
         self, ticket_id: str, status: TicketStatus, *, workflow: str | None = None
     ) -> None:
+        """A `states:` ticket that carries a hive marker keeps its state:
+        the status goes to the marker (`ready` clears it)."""
         ticket = self.get(ticket_id)
-        front = {"title": ticket.title, "status": status}
+        front, _ = self._front(self._path(ticket_id))
+        if MARKER in front:
+            marker = None if status == "ready" else status
+            self._write(ticket, ticket.state or "ready", marker, workflow)
+        else:
+            self._write(ticket, status, None, workflow)
+
+    def set_state(
+        self,
+        ticket_id: str,
+        state: str,
+        *,
+        marker: TicketStatus | None = None,
+        workflow: str | None = None,
+    ) -> None:
+        """A `states:` ticket: `status:` holds the workflow state, and hive's
+        own status (in-progress, needs-input) goes in the `hive:` marker."""
+        self._write(self.get(ticket_id), state, marker, workflow)
+
+    def _write(
+        self, ticket: Ticket, status: str, marker: str | None, workflow: str | None
+    ) -> None:
+        front: dict = {"title": ticket.title, "status": status}
+        if marker:
+            front[MARKER] = marker
         if ticket.labels:
             front["labels"] = list(ticket.labels)
         if workflow or ticket.workflow:
             front["workflow"] = workflow or ticket.workflow
         head = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
-        path = self._path(ticket_id)
+        path = self._path(ticket.id)
         tmp = path.with_suffix(".md.tmp")
         tmp.write_text(f"---\n{head}---\n{ticket.body}\n", encoding="utf-8")
         tmp.replace(path)
+
+    def _comments_dir(self, ticket_id: str) -> Path:
+        return self.folder / f"{ticket_id}.comments"
+
+    def comments(self, ticket_id: str) -> list[Comment]:
+        """The ticket's comments, oldest first."""
+        folder = self._comments_dir(ticket_id)
+        if not folder.is_dir():
+            return []
+        out = []
+        for path in folder.glob("*.json"):
+            if not path.stem.isdigit():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            out.append(Comment(int(path.stem), str(data["text"]), str(data["created"])))
+        return sorted(out, key=lambda c: c.number)
+
+    def add_comment(self, ticket_id: str, text: str) -> Comment:
+        """Add a comment with the next number (written once: a comment added
+        at the same moment takes the number after)."""
+        self.get(ticket_id)  # no such ticket: an error, not a stray folder
+        created = (
+            datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        )
+        while True:
+            number = max((c.number for c in self.comments(ticket_id)), default=0) + 1
+            path = self._comments_dir(ticket_id) / f"{number}.json"
+            try:
+                write_new(path, json.dumps({"text": text, "created": created}))
+            except FileExistsError:
+                continue
+            return Comment(number, text, created)
 
     def list(
         self, status: TicketStatus | None = None, query: str | None = None

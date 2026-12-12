@@ -1,0 +1,7 @@
+states:
+  ready:
+    prompt: plan
+    next: review
+  review:
+    human: true
+    moves: [ready, done]

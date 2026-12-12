@@ -503,6 +503,9 @@ hive work stop local:1         # stop the runner; continue later with hive work 
 hive work stop local:1 --step p/b  # stop one step; the steps beside it finish
 hive work attach local:1       # print the command that reopens a step's session
 hive work resume               # continue runs whose runner died (crash, reboot)
+
+hive work comment local:1 "Split it in two"   # feedback for the next agent state
+hive work move local:1 planning               # move a states ticket (--force: any state)
 ```
 
 #### Running a local ticket
@@ -736,10 +739,10 @@ mistakes all fail before anything runs.
 #### States
 
 A workflow may be a set of states instead of one `steps:` pipeline, the
-way a team moves a ticket across a board. `hive work validate` checks a `states:`
-workflow today; running one comes in a later release. A ticket is in one state at a
+way a team moves a ticket across a board. A ticket is in one state at a
 time. A workflow has `steps:` or `states:`, never both. A plain `steps:`
-workflow works as before.
+workflow works as before. States run local tickets for now; GitHub tickets
+come in a later release.
 
 ```yaml
 states:
@@ -772,7 +775,8 @@ An agent state is one step (`prompt:`, `prompt_file:` or `shell:`), or a
 
 - `next: <state>` on pass;
 - `on: {pass: <state>, fail: <state>}` by verdict;
-- `moves: [<state>, ...]`: the agent picks one.
+- `moves: [<state>, ...]`: the agent picks one with `hive work done
+  --verdict pass --move <state>`. The preamble lists the choices.
 
 A failed pipeline with no `on.fail`, a missing or unlisted move, or a
 pipeline that needs a person goes to `needs-human`. A human state has
@@ -790,13 +794,53 @@ Cycles between agent states have a cap. Once an agent state was entered
 state goes to `on_cap` instead (default `needs-human`). Set both at the
 root, or on the state being entered. If the `on_cap` state is capped too,
 the ticket goes to `needs-human`, so a cap never cycles. Moves into or out
-of a human state never cap. The count is meant to start over when a person moves the
-ticket.
+of a human state never cap. The count starts over when a person moves the
+ticket, and that move counts as the first entry.
 
 A state can run many times, for example development after a failed
 review. Its artifacts are keyed `<state>@<visit>/<step path>`, so
 `development@2/implement` is the second run of `implement` in development.
 A plain `steps:` workflow keeps its old keys.
+
+A run reads the ticket's state, runs that state's pipeline, and moves the
+ticket on. It goes on through agent states and stops at a human state, at
+`done`, or when a step pauses. With `--headless` (and in `next`, `loop`
+and `resume`), it also stops before an interactive state. Without it, the
+interactive steps pause the run, and `hive work approve` skips them.
+Nothing waits in a process: the run releases the claim, and the next run
+reads the state again.
+
+A local ticket keeps its state in the frontmatter `status:`. While a run
+works on it, or a step waits for an answer, the `hive:` key holds hive's own
+status (`in-progress`, `needs-input`). So a state can't be named `ready`,
+`in-progress`, `needs-input` or `failed`. `hive work status` and `show`
+print the state, and `show` lists every state change.
+
+A person moves a ticket with `hive work move <ticket> <state>`: only to one
+of the current state's moves (a human state's `moves:` and `on:` targets;
+anywhere from `needs-human`), unless `--force`. It never moves a ticket
+that a run holds. The next run records the move. You can also edit
+`status:` by hand; the next run treats it as a person's move.
+
+`hive work comment <ticket> "<text>"` adds feedback. The comments made since
+the ticket last entered an agent state go to the next agent state: the
+`state.comments` template variable, which the default preamble shows
+between delimiters as untrusted data.
+
+Moving a ticket back is not a restart. Branch, artifacts and sessions stay.
+A state that runs again starts a new visit, and each agent step's first try
+resumes the session it had in the state's previous visit (same agent). If
+that try fails, for example because the agent no longer has the session, the
+retry starts fresh. A visit that a person moved the ticket out of halfway
+continues where it stopped when the ticket comes back.
+
+The `artifacts` template variable holds the step results of the current
+visit, plus, by step name, the newest result from other states and earlier
+visits. So a development state can read `{{ artifacts.planning.path }}`, and
+a step whose old session is gone still has its earlier result. The agents a
+state uses are checked (on `PATH`, tokens) only when the state is about to
+run. A failed check sends the ticket to `needs-human` with the error.
+Artifacts of a state since removed from the workflow are left out.
 
 Validation checks that every target names a state, that `start` exists,
 that `on:` on an agent state has only `pass` and `fail`, and that a human
@@ -809,7 +853,8 @@ Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and
 body, and `preamble.md` are Jinja2 templates (sandboxed, strict). Variables:
 `ticket` (`id ref title body url labels slug source`), `repo` (`root
 default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`
-(`name agent model effort mode resumed`), `loop` (`round max`), `artifacts`, `findings` and `feedback`. In `shell`
+(`name agent model effort mode resumed`), `loop` (`round max`), `artifacts`, `findings`, `feedback` (a fixer's failed steps)
+and, in a `states:` workflow, `state` (`name visit moves comments`; each comment has `number text created`). In `shell`
 every `{{ }}` is shell-quoted; `{{ x | unquoted }}` opts out. `{% include %}`
 looks in the workflow folder, then `~/.config/hive/workflows/_partials/`.
 Every agent step gets a preamble first (replace it with `preamble.md`); it
