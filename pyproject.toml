@@ -66,6 +66,7 @@ include = [
   "src/hive_cli/**/*.kdl",
   "src/hive_cli/**/*.tcss",
   "src/hive_cli/**/*.json",
+  "src/hive_cli/work/plugin/**/*.md",
 ]
 
 [tool.ruff]

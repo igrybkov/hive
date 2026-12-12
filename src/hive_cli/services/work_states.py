@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 from ..core.errors import HiveError
@@ -46,6 +47,7 @@ class StateView:
 
     def __init__(self, store: Any, state: str, visit: int):
         self.store = store
+        self.state = state
         self.prefix = f"{state}@{visit}/"
         self.capabilities = store.capabilities
         self.runner_only_env = getattr(store, "runner_only_env", ())
@@ -249,10 +251,36 @@ def _stop_here(d: Drive) -> Ended | None:
         finished = NEEDS_HUMAN if state == NEEDS_HUMAN else None
         waits = f"{state} waits for a person"
         return Ended(state, finished, f"{d.why}; {waits}" if d.why else waits)
-    if d.opts.headless and states.is_interactive(d.model, state):
-        why = f"{state} is interactive: a headless run does not take it"
-        return Ended(state, None, why)
+    if d.opts.headless and interactive_waits(d.model, _view(d)):
+        return Ended(state, None, HEADLESS.format(state=state))
     return None
+
+
+HEADLESS = "{state} is interactive: a headless run does not take it"
+
+
+def _view(d: Drive) -> StateView:
+    """The current state's current visit."""
+    return StateView(d.store, d.state, _ledger(d).last.visit)  # type: ignore[union-attr]
+
+
+def interactive_waits(model: Workflow, view: StateView) -> list:
+    """The interactive steps of one visit that wait for a person (a pane or
+    a chat) now: none once a chat recorded them, or while other steps of the
+    visit can run."""
+    pipeline = states.state_pipeline(model, view.state)
+    if pipeline is None or not states.is_interactive(model, view.state):
+        return []
+    metas = [a.meta for a in view.all()]
+    nxt = engine.advance(pipeline, metas, answers=view.answers())
+    mode = pipeline.defaults.mode
+    waits = [
+        r
+        for r in nxt.runs
+        if r.answer is None and (getattr(r.step, "mode", None) or mode) == "interactive"
+    ]
+    # Headless steps beside them run first (work_run._stop_for).
+    return waits if len(waits) == len(nxt.runs) else []
 
 
 def _walk(d: Drive) -> Ended:
@@ -275,14 +303,44 @@ def _walk(d: Drive) -> Ended:
             nxt, move = _run_visit(d, pipeline, approved)
             if not nxt.finished:
                 return _paused(d, pipeline, nxt, approved)
-            outcome = states.outcome_of(nxt.finished)
-            moved = states.next_state(
-                d.model, d.state, outcome, visits=visits, move=move
-            )
-            if outcome != "pass":  # why the steps did not pass
-                moved = replace(moved, reason=f"{nxt.reason}; {moved.reason}")
+            moved = _after(d, nxt, move, visits)
         assert moved.state is not None  # a states workflow never "fails"
         _enter(d, d.state, moved.state, by, moved.reason, moved.capped)
+
+
+def _after(d: Drive, nxt: engine.Next, move: str | None, visits) -> states.Transition:
+    """Where a finished visit sends the ticket."""
+    outcome = states.outcome_of(nxt.finished)
+    moved = states.next_state(d.model, d.state, outcome, visits=visits, move=move)
+    if outcome != "pass":  # why the steps did not pass
+        moved = replace(moved, reason=f"{nxt.reason}; {moved.reason}")
+    return moved
+
+
+def settle(
+    store: Any, model: Workflow, ticket: Ticket, tickets: Any, workflow: str, beat: Any
+) -> str | None:
+    """After a chat recorded its step (under the claim, `beat`): when that
+    finished the current visit, move the ticket on as a run would right
+    away. (A later run would read a failed visit as a stopped one, and
+    retry it.) The new state, or None while the visit has steps left."""
+    d = Drive(
+        SimpleNamespace(workflow=workflow), model, store, beat,
+        SimpleNamespace(progress=lambda line: None), ticket, tickets,
+        pipeline=lambda *args: engine.Next(),
+    )  # fmt: skip
+    resolve(d)
+    pipeline = states.state_pipeline(model, d.state)
+    if pipeline is None:
+        return None
+    view = _view(d)
+    nxt = engine.advance(pipeline, [a.meta for a in view.all()], answers=view.answers())
+    if not nxt.finished:
+        return None
+    moved = _after(d, nxt, _chosen_move(view, pipeline), _ledger(d).visits())
+    assert moved.state is not None  # a states workflow never "fails"
+    _enter(d, d.state, moved.state, "agent", moved.reason, moved.capped)
+    return moved.state
 
 
 def _check(d: Drive, pipeline: Workflow) -> str | None:
@@ -300,12 +358,14 @@ def _check(d: Drive, pipeline: Workflow) -> str | None:
 
 
 def _paused(d: Drive, pipeline: Workflow, nxt: engine.Next, approved) -> Ended:
-    view = StateView(d.store, d.state, _ledger(d).last.visit)  # type: ignore[union-attr]
+    view = _view(d)
     metas = [a.meta for a in view.all()]
     asked = engine.open_questions(
         pipeline, metas, answers=view.answers(), error_retries=d.opts.error_retries
     )
     reason = nxt.reason
+    if d.opts.headless and nxt.waiting and not asked:  # parked, not paused
+        return Ended(d.state, None, HEADLESS.format(state=d.state), approved=approved)
     if nxt.waiting and not asked:
         reason = f"{d.state} has interactive steps: `hive work approve` skips them"
     return Ended(d.state, None, reason, nxt.waiting, tuple(asked), approved)
@@ -414,7 +474,9 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
         carried=carried(d.store, d.state, visit, pipeline),
         base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor)},
     )
-    opts = d.opts if d.first else replace(d.opts, restart_from=None)
+    # A states run never runs an interactive step headless: it pauses there.
+    opts = replace(d.opts, headless=False)
+    opts = opts if d.first else replace(opts, restart_from=None)
     d.first = False
     nxt = d.pipeline(env, pipeline, view, opts, approved)
     return nxt, _chosen_move(view, pipeline)

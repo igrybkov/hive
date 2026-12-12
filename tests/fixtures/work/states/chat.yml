@@ -1,0 +1,16 @@
+# A state with a headless step, an interactive one (a chat takes it), and
+# a headless one after it.
+defaults:
+  agent: claude
+states:
+  planning:
+    steps:
+      - name: research
+        prompt: research it
+      - name: grill
+        mode: interactive
+        prompt: "Plan {{ ticket.title }} with me"
+      - name: write
+        prompt: write the plan up
+    next: review
+  review: {human: true, moves: [planning, done]}

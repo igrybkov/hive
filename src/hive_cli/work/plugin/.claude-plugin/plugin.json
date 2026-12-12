@@ -1,0 +1,5 @@
+{
+  "name": "hive",
+  "description": "Drive tickets through hive work workflows from a chat: /hive-workflow.",
+  "author": {"name": "hive"}
+}

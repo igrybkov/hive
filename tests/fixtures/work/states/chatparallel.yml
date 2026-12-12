@@ -1,0 +1,9 @@
+# A parallel state: an interactive step beside a headless one.
+defaults: {agent: claude}
+states:
+  planning:
+    parallel:
+      - {name: grill, mode: interactive, prompt: talk}
+      - {name: lint, prompt: lint it}
+    next: review
+  review: {human: true, moves: [planning, done]}

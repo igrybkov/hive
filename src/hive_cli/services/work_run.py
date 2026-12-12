@@ -136,6 +136,9 @@ class Options:
     run_id: str | None = None
     progress: Callable[[str], None] = lambda line: None
     on_event: Callable[[str, AgentEvent], None] = lambda step, event: None
+    # `hive work take` (work_chat.Take): runs no step; a chat session takes
+    # the paused interactive step and the claim with it.
+    chat: Any = None
 
 
 def branch_for(ticket: Ticket, main_repo: Path) -> str:
@@ -293,7 +296,8 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
                 nxt = _drive(env, model, store, beat, opts, set_status, approved)
     finally:
         sources.guard(lambda: None)
-        claims.release(beat.claim)
+        if not (opts.chat and opts.chat.hand_over(claims, beat.claim)):
+            claims.release(beat.claim)
     metas = [a.meta for a in store.all()]
     head = (ticket, source.name, branch, wt)
     if model.states is not None:
@@ -412,6 +416,8 @@ def _stop_for(nxt: engine.Next, model, opts: Options) -> engine.Next | None:
             waiting=tuple(r.path for r in paused),
             reason="interactive steps need a pane; rerun with --headless",
         )
+    if opts.chat is not None:  # a take runs nothing: other steps come first
+        return engine.Next(reason=opts.chat.busy([r.path for r in nxt.runs]))
     return None
 
 
@@ -539,7 +545,7 @@ def _loop(
         if stop and _approve(env, store, nxt, model, opts, marks, approved):
             continue
         if stop:
-            return stop
+            return _halt(env, store, nxt, model, opts, marks, stop)
         runs, wait = work_limits.runnable(
             env, _headless_runs(nxt, model, opts), found, opts.clock()
         )
@@ -549,6 +555,14 @@ def _loop(
             stop = _wait_for_limit(wait or 0.0, beat, opts)
         if stop:
             return stop
+
+
+def _halt(env, store, nxt, model, opts: Options, marks, stop) -> engine.Next:
+    """The run ends here; a take hands the paused step to its chat."""
+    if stop.waiting and opts.chat is not None:
+        paused = interactive_pending(nxt.runs, model.defaults, False)
+        opts.chat.paused(env, store, paused, marks)
+    return stop
 
 
 def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | None:
@@ -580,13 +594,3 @@ def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
         # Someone else wrote this (step, round, attempt) first. Artifacts are
         # final: keep theirs, and let the next advance() read it.
         opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
-
-
-def summary(report: RunReport) -> dict[str, Any]:
-    return {
-        "ticket": report.ticket.ref,
-        "workflow": report.workflow,
-        "branch": report.branch,
-        "finished": report.finished,
-        "cost_usd": report.cost_usd,
-    }

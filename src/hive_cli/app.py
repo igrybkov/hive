@@ -77,7 +77,7 @@ LAZY_COMMANDS: list[tuple[str, str, str]] = [
     (
         "ticket",
         "hive_cli.commands.ticket:ticket_app",
-        "Read tickets (GitHub issues for now).",
+        "Read and create tickets.",
     ),
     (
         "work",

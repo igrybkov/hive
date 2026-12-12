@@ -461,6 +461,20 @@ class LocalClaims:
             self._write(updated)
         return updated
 
+    def hand_over(
+        self, claim: Claim, owner: str, step: str, ttl: float, extra: dict[str, str]
+    ) -> Claim:
+        """Give a held claim to another owner (a chat session, and back)."""
+        new = new_claim(owner, step, self.clock() + ttl, self.started)
+        new.extra.update(extra)
+        with self._locked():
+            current = self.read()
+            if current is None or current.owner != claim.owner:
+                taken = current.owner if current else "nobody (it was released)"
+                raise ClaimTaken(f"the claim is held by {taken}")
+            self._write(new)
+        return new
+
     def release(self, claim: Claim) -> None:
         if not self.path.parent.is_dir():
             return

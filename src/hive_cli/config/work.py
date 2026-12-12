@@ -87,6 +87,11 @@ class WorkConfig(HiveBaseSettings):
     forge_identity: Annotated[
         ForgeIdentityConfig, Field(default_factory=ForgeIdentityConfig)
     ]
+    ticket_source: Literal["local", "github"] | None = Field(
+        default=None,
+        description="Where `hive ticket new` creates tickets. Unset: it asks "
+        "for --source.",
+    )
     usage_limit_max_wait: (
         int | Annotated[str, Field(pattern=r"^(\d+h)?(\d+m)?(\d+s)?$", min_length=2)]
     ) = Field(

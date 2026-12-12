@@ -34,6 +34,16 @@ _MOVE = "Move a ticket to another state (a person's move); --force for any state
 work_app.command(f"{_BOARD}:move", name="move", help=_MOVE)
 _COMMENT = "Leave feedback on a ticket. The next agent state gets it as input."
 work_app.command(f"{_BOARD}:comment", name="comment", help=_COMMENT)
+# The chat side (the /hive-workflow skill) and `done`: lazy too.
+_CHAT = "hive_cli.commands.work_chat"
+_DONE = "End the current step (agents call this). Then stop working."
+work_app.command(f"{_CHAT}:done", name="done", help=_DONE)
+_TAKE = "Take a ticket's interactive state into this chat session."
+work_app.command(f"{_CHAT}:take", name="take", help=_TAKE)
+_RELEASE = "Give back an interactive state a chat session took."
+work_app.command(f"{_CHAT}:release", name="release", help=_RELEASE)
+_PLUGIN = "Print the folder of hive's Claude Code plugin (for --plugin-dir)."
+work_app.command(f"{_CHAT}:plugin_dir", name="plugin-dir", help=_PLUGIN)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
@@ -224,41 +234,6 @@ def start(
     except HiveError as exc:
         _fail(exc)
     _report(report)
-
-
-@work_app.command(name="done")
-def done(
-    *,
-    verdict: Annotated[
-        Literal["pass", "fail"], Parameter(help="Did the step's task pass?")
-    ],
-    summary: Annotated[
-        Path | None, Parameter(help="Markdown file with what you did and why.")
-    ] = None,
-    findings: Annotated[
-        Path | None, Parameter(help="YAML or JSON list of findings.")
-    ] = None,
-    move: Annotated[
-        str | None, Parameter(help="The next state, in a state with moves.")
-    ] = None,
-) -> None:
-    """End the current step (agents call this). Then stop working.
-
-    Parameters
-    ----------
-    verdict
-        pass or fail.
-    """
-    from ..services import work_ops
-
-    try:
-        note = work_ops.done(verdict, summary, findings, move)
-    except HiveError as exc:
-        _fail(exc)
-    sys.stdout.write(
-        f"Recorded {note.verdict} with {note.findings} finding(s). "
-        "The step is over: end your turn now.\n"
-    )
 
 
 @work_app.command(name="findings")

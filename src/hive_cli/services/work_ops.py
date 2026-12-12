@@ -32,7 +32,8 @@ def _need_step() -> runtime.RuntimeSettings:
     if not (rt.work_outbox and rt.work_step):
         raise HiveError(
             "not inside a hive work step (HIVE_WORK_OUTBOX is not set)",
-            hint="agents call this; the runner sets the step context",
+            hint="agents call this; the runner sets the step context "
+            "(a chat session that took a state passes --ticket and --take to done)",
         )
     return rt
 
