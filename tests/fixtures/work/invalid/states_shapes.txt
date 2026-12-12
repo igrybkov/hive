@@ -1,0 +1,33 @@
+states_shapes.yml:3:5: states.planning
+  an agent state needs exactly one of: next, on, moves
+states_shapes.yml:8:20: states.review.on.fial
+  unknown key "fial"
+  allowed: pass, fail
+  did you mean "fail"?
+states_shapes.yml:12:20: states.qa.on.done.type
+  unknown signal type "pr_reveiw"
+  allowed: issue_label, pr_label, pr_review, project_field
+  did you mean "pr_review"?
+states_shapes.yml:13:42: states.qa.on.planning.state
+  unknown state "aproved"
+  allowed: approved, changes_requested
+  did you mean "approved"?
+states_shapes.yml:15:5: states.gate
+  a human state needs moves or on signals
+states_shapes.yml:17:5: states.open
+  an action cannot be a state by itself
+  allowed: prompt, prompt_file, shell, steps, parallel, human, next
+  put it in the state's steps:
+states_shapes.yml:20:5: states.named
+  a state takes its name from its key: remove name
+states_shapes.yml:24:5: states.typo
+  state has no kind key
+  allowed: prompt, prompt_file, shell, steps, parallel, human, next
+  did you mean "prompt"?
+states_shapes.yml:29:5: states.wait.prompt
+  unknown key "prompt"
+  allowed: human, moves, on
+states_shapes.yml:32:9: states.check.on.pass
+  missing required key "pass"
+states_shapes.yml:33:17: states.check.max_visits
+  Input should be less than or equal to 20 (found 50)

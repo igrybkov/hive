@@ -733,6 +733,76 @@ loop, missing `prompt_file`s, bad
 `exit_codes` or `timeout`s, `/skill` prompts the agent can't see, and template
 mistakes all fail before anything runs.
 
+#### States
+
+A workflow may be a set of states instead of one `steps:` pipeline, the
+way a team moves a ticket across a board. `hive work validate` checks a `states:`
+workflow today; running one comes in a later release. A ticket is in one state at a
+time. A workflow has `steps:` or `states:`, never both. A plain `steps:`
+workflow works as before.
+
+```yaml
+states:
+  planning:                     # a state that is one step: the key is its name
+    mode: interactive
+    prompt: "Plan this ticket: {{ ticket.title }}"
+    next: arch-review
+  arch-review:
+    human: true                 # hive does nothing; a person moves the ticket
+    moves: [planning, ready-for-dev]
+  ready-for-dev:
+    next: development           # no work: moves on at once
+  development:
+    steps: [...]                # a step pipeline, as in a steps: workflow
+    next: code-review
+  code-review:
+    agent: codex
+    prompt_file: prompts/review.md
+    on: {pass: qa, fail: development}
+  qa:
+    human: true
+    moves: [development, done]
+    on:
+      done: {type: pr_review, state: approved}   # a signal that moves it
+```
+
+An agent state is one step (`prompt:`, `prompt_file:` or `shell:`), or a
+`steps:` or `parallel:` pipeline with an optional `loop:`. Actions go inside
+`steps:`. It leaves by exactly one of:
+
+- `next: <state>` on pass;
+- `on: {pass: <state>, fail: <state>}` by verdict;
+- `moves: [<state>, ...]`: the agent picks one.
+
+A failed pipeline with no `on.fail`, a missing or unlisted move, or a
+pipeline that needs a person goes to `needs-human`. A human state has
+`human: true` and `moves:`, `on:` signals, or both. A signal type names
+its entity: `issue_label` and `pr_label` (`label:`), `pr_review` (`state:
+approved` or `changes_requested`), and `project_field` (`field:`,
+`value:`).
+
+hive always provides two states: `done` (the end) and `needs-human` (a
+person may move the ticket anywhere). A workflow can't define them. The
+first state is the start, unless `start:` names another.
+
+Cycles between agent states have a cap. Once an agent state was entered
+`max_visits` times (default 3), the next move into it from another agent
+state goes to `on_cap` instead (default `needs-human`). Set both at the
+root, or on the state being entered. If the `on_cap` state is capped too,
+the ticket goes to `needs-human`, so a cap never cycles. Moves into or out
+of a human state never cap. The count is meant to start over when a person moves the
+ticket.
+
+A state can run many times, for example development after a failed
+review. Its artifacts are keyed `<state>@<visit>/<step path>`, so
+`development@2/implement` is the second run of `implement` in development.
+A plain `steps:` workflow keeps its old keys.
+
+Validation checks that every target names a state, that `start` exists,
+that `on:` on an agent state has only `pass` and `fail`, and that a human
+state has a way out. A state that can't be reached from the start is a
+warning.
+
 #### Templates
 
 Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and

@@ -1,0 +1,14 @@
+states:
+  planning:
+    prompt: "Plan {{ ticket.titel }}"
+    resume: self
+    next: development
+  development:
+    steps:
+      - {name: implement, prompt: do it}
+      - {name: implement, shell: make}
+      - name: verify
+        loop: {max: 2, fix: {resume: planning, prompt: fix}}
+        steps:
+          - {name: lint, shell: "make {{ tiket.id }}"}
+    next: done

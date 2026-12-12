@@ -1,0 +1,33 @@
+states:
+  planning:
+    prompt: plan
+    next: review
+    on: {pass: review}
+  review:
+    prompt: review
+    on: {pass: qa, fial: planning}
+  qa:
+    human: true
+    on:
+      done: {type: pr_reveiw, state: approved}
+      planning: {type: pr_review, state: aproved}
+  gate:
+    human: true
+  open:
+    action: open_pr
+    next: done
+  named:
+    name: named
+    shell: make
+    next: done
+  typo:
+    promt: hi
+    next: done
+  wait:
+    human: true
+    moves: [done]
+    prompt: hi
+  check:
+    shell: make
+    on: {fail: done}
+    max_visits: 50

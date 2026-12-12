@@ -1,0 +1,20 @@
+start: plnning
+on_cap: humans
+states:
+  planning:
+    prompt: plan
+    next: arch-reveiw
+  arch-review:
+    human: true
+    moves: [planning, ready]
+    on:
+      qa: {type: pr_review, state: approved}
+  development:
+    shell: make
+    on: {pass: done, fail: devlopment}
+    on_cap: nowhere
+  triage:
+    prompt: pick
+    moves: [planning, wontfix]
+  done:
+    next: planning

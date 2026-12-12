@@ -153,7 +153,7 @@ def found_kind_keys(value: Any) -> list[str]:
 def step_kind(value: Any) -> str | None:
     """Discriminator: the step's kind tag, or None when it has 0 or 2+ kinds."""
     if isinstance(value, BaseModel):
-        value = value.model_dump()
+        value = value.model_dump(exclude_none=True)
     kinds = {_KIND_OF[k] for k in found_kind_keys(value)}
     if len(kinds) != 1 or len(found_kind_keys(value)) != 1:
         return None
@@ -176,15 +176,264 @@ Step = Annotated[
 STEP_TAGS = frozenset({"agent", "shell", "action", "steps", "parallel"})
 
 
-class Workflow(_Strict):
-    """The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`)."""
+# --- States -----------------------------------------------------------------
+# A workflow with `states:` is a set of states; a ticket is in one at a time.
+# An agent state runs a step pipeline (as a `steps:` workflow does) and its
+# outcome picks the next state. A human state waits for a person or a
+# platform signal. `done` and `needs-human` are built in.
 
-    model_config = ConfigDict(extra="forbid")
+DONE = "done"
+NEEDS_HUMAN = "needs-human"
+BUILTIN_STATES: tuple[str, ...] = (DONE, NEEDS_HUMAN)
+
+StateName = Annotated[
+    str,
+    Field(
+        min_length=1,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+        description="A state of this workflow, or a built-in one: done, needs-human",
+    ),
+]
+MaxVisits = Annotated[int, Field(ge=1, le=20)]
+
+
+class IssueLabel(_Strict):
+    """The issue has this label."""
+
+    type: Literal["issue_label"]
+    label: str = Field(min_length=1)
+
+
+class PrLabel(_Strict):
+    """The ticket's pull request has this label."""
+
+    type: Literal["pr_label"]
+    label: str = Field(min_length=1)
+
+
+class PrReview(_Strict):
+    """A review of the ticket's pull request ends in this state."""
+
+    type: Literal["pr_review"]
+    state: Literal["approved", "changes_requested"]
+
+
+class ProjectField(_Strict):
+    """A GitHub Projects field of the issue has this value."""
+
+    type: Literal["project_field"]
+    field: str = Field(min_length=1)
+    value: str = Field(min_length=1)
+
+
+SIGNALS: tuple[type[BaseModel], ...] = (IssueLabel, PrLabel, PrReview, ProjectField)
+SIGNAL_TAGS = frozenset(s.model_fields["type"].annotation.__args__[0] for s in SIGNALS)
+Signal = Annotated[
+    Union[SIGNALS],  # noqa: UP007 - a runtime tuple needs Union[...]
+    Field(discriminator="type"),
+]
+
+
+class Verdicts(_Strict):
+    """`on:` of an agent state: the next state by the pipeline's verdict."""
+
+    pass_: StateName = Field(alias="pass")
+    fail: StateName | None = Field(
+        default=None, description="Unset: a failed pipeline goes to needs-human"
+    )
+
+
+_ROUTES = ("next", "on", "moves")
+
+
+class _Routing(_Strict):
+    """How an agent state picks the next state: exactly one of these."""
+
+    next: StateName | None = None
+    on: Verdicts | None = None
+    moves: list[StateName] | None = Field(
+        default=None,
+        min_length=1,
+        description="The agent picks one with `hive work done --move <state>`",
+    )
+    max_visits: MaxVisits | None = Field(
+        default=None,
+        description="Entries into this state from another agent state before "
+        "on_cap applies; default: the workflow's",
+    )
+    on_cap: StateName | None = Field(
+        default=None,
+        description="Where to go at the visit cap; default: the workflow's",
+    )
+
+    @model_validator(mode="after")
+    def _one_route(self) -> _Routing:
+        routes = [k for k in _ROUTES if getattr(self, k) is not None]
+        if len(routes) != 1:
+            raise ValueError("an agent state needs exactly one of: next, on, moves")
+        if getattr(self, "name", None) is not None:
+            raise ValueError("a state takes its name from its key: remove name")
+        return self
+
+
+class AgentState(_Routing, AgentStep):
+    """A state that is one agent step."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        # Keeps the forms apart in the JSON Schema: `{next: x}` alone is a
+        # PassState, never an AgentState.
+        json_schema_extra={
+            "anyOf": [{"required": ["prompt"]}, {"required": ["prompt_file"]}]
+        },
+    )
+
+    name: StepName | None = None
+
+    @model_validator(mode="after")
+    def _one_prompt(self) -> AgentState:
+        if (self.prompt is None) == (self.prompt_file is None):
+            raise ValueError("an agent state needs exactly one of: prompt, prompt_file")
+        return self
+
+
+class ShellState(_Routing, ShellStep):
+    """A state that is one shell step."""
+
+    name: StepName | None = None
+
+
+class StepsState(_Routing, StepsBlock):
+    """A state that runs a `steps:` pipeline."""
+
+    name: StepName | None = None
+
+
+class ParallelState(_Routing, ParallelBlock):
+    """A state that runs a `parallel:` block."""
+
+    name: StepName | None = None
+
+
+class PassState(_Strict):
+    """A state with no work: it moves on at once."""
+
+    next: StateName
+
+
+class HumanState(_Strict):
+    """hive does nothing here: a person moves the ticket, or a signal does."""
+
+    human: Literal[True]
+    moves: list[StateName] = Field(default_factory=list)
+    on: dict[StateName, Signal] = Field(
+        default_factory=dict,
+        description="Target state -> the platform signal that moves the ticket there",
+    )
+
+    @model_validator(mode="after")
+    def _has_exit(self) -> HumanState:
+        if not self.moves and not self.on:
+            raise ValueError("a human state needs moves or on signals")
+        return self
+
+
+# Keys that decide a state's kind, in the order errors list them. An action
+# runs inside a state's `steps:`, never as a state by itself.
+STATE_KIND_KEYS: tuple[str, ...] = (
+    *(k for k in KIND_KEYS if k != "action"),
+    "human",
+    "next",
+)
+_PASS_KEYS = frozenset({"next"})
+
+
+def state_kind(value: Any) -> str | None:
+    """Discriminator: human, pass (only `next:`), or the step kind of an
+    agent state. None for an action (actions run inside `steps:`) or a
+    mapping with 0 or 2+ kinds."""
+    if isinstance(value, BaseModel):
+        return _STATE_TAG_OF.get(type(value))
+    if not isinstance(value, dict):
+        return None
+    if "human" in value:
+        return "human"
+    if not found_kind_keys(value):
+        return "pass" if set(value) <= _PASS_KEYS and value else None
+    kind = step_kind(value)
+    return None if kind == "action" else kind
+
+
+State = Annotated[
+    Annotated[AgentState, Tag("agent")]
+    | Annotated[ShellState, Tag("shell")]
+    | Annotated[StepsState, Tag("steps")]
+    | Annotated[ParallelState, Tag("parallel")]
+    | Annotated[PassState, Tag("pass")]
+    | Annotated[HumanState, Tag("human")],
+    Discriminator(
+        state_kind,
+        custom_error_type="state_kind",
+        custom_error_message="a state needs exactly one of: "
+        + ", ".join(STATE_KIND_KEYS),
+    ),
+]
+STATE_MODELS: dict[str, type[BaseModel]] = {
+    "agent": AgentState,
+    "shell": ShellState,
+    "steps": StepsState,
+    "parallel": ParallelState,
+    "pass": PassState,
+    "human": HumanState,
+}
+_STATE_TAG_OF = {model: tag for tag, model in STATE_MODELS.items()}
+STATE_TAGS = frozenset(STATE_MODELS)
+_STATES_ONLY = ("start", "max_visits", "on_cap")
+
+
+class Workflow(_Strict):
+    """The root of a workflow file (`<name>.yml` or `<name>/workflow.yml`).
+
+    Either `steps:` (one pipeline: today's workflows) or `states:`."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "oneOf": [{"required": ["steps"]}, {"required": ["states"]}]
+        },
+    )
 
     description: str | None = None
     defaults: Defaults = Field(default_factory=Defaults)
-    steps: list[Step] = Field(min_length=1)
+    steps: list[Step] | None = Field(default=None, min_length=1)
     loop: Loop | None = None
+    states: dict[StateName, State] | None = Field(
+        default=None,
+        min_length=1,
+        description="State name -> state; the first is the start unless start: says",
+    )
+    start: StateName | None = None
+    max_visits: MaxVisits | None = Field(
+        default=None,
+        description="Entries into an agent state from another agent state "
+        "before on_cap applies (default 3)",
+    )
+    on_cap: StateName | None = Field(
+        default=None,
+        description="Where the visit cap sends a ticket (default needs-human)",
+    )
+
+    @model_validator(mode="after")
+    def _steps_or_states(self) -> Workflow:
+        if (self.steps is None) == (self.states is None):
+            raise ValueError("a workflow needs exactly one of: steps, states")
+        if self.states is not None and self.loop is not None:
+            raise ValueError("loop: goes inside a state with states:")
+        if self.steps is not None:
+            extra = [k for k in _STATES_ONLY if getattr(self, k) is not None]
+            if extra:
+                raise ValueError(f"{', '.join(extra)} only works with states:")
+        return self
 
 
 def agent_of(step: Any, defaults: Defaults) -> str:

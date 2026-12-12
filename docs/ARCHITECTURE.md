@@ -67,6 +67,8 @@ hive_cli/
   work/    models.py (Workflow, step kinds as a key-discriminated union) actions.py (ACTIONS registry: one model per action)
            common.py (enums, Duration) lookup.py (first-match-wins search, label choice) yamlpos.py (YAML + positions)
            validate.py + issues.py (all issues in one pass: file:line:col, path, allowed, did-you-mean)
+           validate_states.py (states: targets, start, built-in names, unreachable-state warnings)
+           states.py (pure next_state(): the next state from an outcome, visits and moves; state pipelines; `<state>@<visit>/` artifact keys)
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)

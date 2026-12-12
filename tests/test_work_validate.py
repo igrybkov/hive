@@ -140,3 +140,143 @@ def test_parallel_agent_steps_warn_but_validate():
     if os.environ.get("HIVE_UPDATE_GOLDEN"):
         golden.write_text(text + "\n")
     assert text + "\n" == golden.read_text()
+
+
+STATES = Path(__file__).parent / "fixtures" / "work" / "states"
+
+
+def test_states_board_is_valid():
+    loaded = load_workflow(source_from_path(STATES / "board.yml"), repo_root=None)
+    assert loaded.issues == []
+    assert loaded.warnings == []
+    assert loaded.ok
+
+
+def _load_text(tmp_path, text):
+    wf = tmp_path / "wf.yml"
+    wf.write_text(text)
+    return load_workflow(source_from_path(wf), repo_root=None, home=tmp_path)
+
+
+def test_unreachable_state_warns_but_validates(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "states:\n"
+        "  a: {shell: make, next: done}\n"
+        "  lost: {shell: make, next: a}\n"
+        "  qa: {human: true, moves: [lost]}\n",
+    )
+    assert loaded.ok
+    text = "\n".join(w.format(w.file.name, warning=True) for w in loaded.warnings)
+    assert text == (
+        "wf.yml:3:3: warning: states.lost\n"
+        '  state "lost" is never reached from "a"\n'
+        "  add a next, on or moves that leads to it, or remove it\n"
+        "wf.yml:4:3: warning: states.qa\n"
+        '  state "qa" is never reached from "a"\n'
+        "  add a next, on or moves that leads to it, or remove it"
+    )
+
+
+def test_start_picks_the_first_state_for_reachability(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "start: b\nstates:\n  a: {shell: make, next: done}\n"
+        "  b: {shell: make, next: a}\n",
+    )
+    assert loaded.ok and loaded.warnings == []
+
+
+def test_on_cap_target_counts_as_reached(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "on_cap: stuck\nstates:\n  a: {shell: make, next: a}\n"
+        "  stuck: {human: true, moves: [a]}\n",
+    )
+    assert loaded.ok and loaded.warnings == []
+
+
+def test_a_state_may_lead_to_the_built_in_states(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "states:\n  a: {shell: make, on: {pass: done, fail: needs-human}}\n",
+    )
+    assert loaded.ok
+
+
+def test_a_steps_state_is_its_own_root_for_fix_resume(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "states:\n"
+        "  dev:\n"
+        "    steps:\n"
+        "      - {name: implement, prompt: x}\n"
+        "      - name: verify\n"
+        "        loop: {max: 2, fix: {resume: implement, prompt: fix}}\n"
+        "        steps: [{name: r, prompt: y, resume: self}]\n"
+        "    next: done\n",
+    )
+    assert loaded.issues == []
+
+
+def test_a_one_step_state_runs_under_its_name(tmp_path):
+    # Two states may reuse step names: each state is its own pipeline.
+    loaded = _load_text(
+        tmp_path,
+        "states:\n"
+        "  a: {steps: [{name: x, shell: make}], next: b}\n"
+        "  b: {steps: [{name: x, shell: make}], next: done}\n",
+    )
+    assert loaded.issues == []
+
+
+def test_a_standalone_action_state_reports_instead_of_crashing(tmp_path):
+    loaded = _load_text(tmp_path, "states:\n  dev: {action: [open_pr], next: done}\n")
+    assert [i.path for i in loaded.issues] == ["states.dev"]
+
+
+def test_an_action_list_in_steps_reports_instead_of_crashing(tmp_path):
+    loaded = _load_text(tmp_path, "steps:\n  - {name: a, action: [open_pr]}\n")
+    assert loaded.issues
+
+
+def test_on_cap_does_not_reach_states_when_nothing_can_cap(tmp_path):
+    # build -> done has no agent cycle, so recovery can never be entered
+    loaded = _load_text(
+        tmp_path,
+        "on_cap: recovery\nstates:\n"
+        "  build: {shell: make, next: done}\n"
+        "  recovery: {shell: make, next: after}\n"
+        "  after: {shell: make, next: done}\n",
+    )
+    assert [w.path for w in loaded.warnings] == ["states.recovery", "states.after"]
+
+
+def test_on_cap_reaches_its_target_when_an_agent_cycle_can_cap(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "states:\n"
+        "  build: {shell: make, next: check}\n"
+        "  check: {shell: make, on: {pass: done, fail: build}}\n"
+        "  stuck: {human: true, moves: [build]}\n"
+        "  quiet: {shell: x, next: done, on_cap: stuck2}\n"
+        "  stuck2: {human: true, moves: [build]}\n",
+    )
+    # build sits on a cycle, but has no on_cap of its own: needs-human.
+    # quiet is never reached, so neither is its on_cap target.
+    assert [w.path for w in loaded.warnings] == [
+        "states.stuck",
+        "states.quiet",
+        "states.stuck2",
+    ]
+
+
+def test_state_on_cap_is_reached_when_its_state_is_on_a_cycle(tmp_path):
+    loaded = _load_text(
+        tmp_path,
+        "states:\n"
+        "  build: {shell: make, next: check, on_cap: stuck}\n"
+        "  check: {shell: make, on: {pass: done, fail: build}}\n"
+        "  stuck: {human: true, moves: [build]}\n",
+    )
+    assert loaded.ok and loaded.warnings == []

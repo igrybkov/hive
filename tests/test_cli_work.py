@@ -67,6 +67,20 @@ class TestValidate:
         assert "broken.yml:2:5: steps[0]" in result.output
         assert "ok  default" in result.output
 
+    def test_states_workflow(self, cli_runner: CycloptsTestRunner, tmp_path):
+        board = FIXTURES / "states" / "board.yml"
+        result = cli_runner.invoke(app, ["work", "validate", str(board)])
+        assert result.exit_code == 0, result.output
+        assert result.output.startswith("ok  board")
+
+    def test_broken_states_workflow(self, cli_runner: CycloptsTestRunner, tmp_path):
+        bad = tmp_path / "bad.yml"
+        shutil.copy(FIXTURES / "invalid" / "states_targets.yml", bad)
+        result = cli_runner.invoke(app, ["work", "validate", str(bad)])
+        assert result.exit_code == 1
+        assert 'next "arch-reveiw" is not a state' in result.output
+        assert result.output.rstrip().endswith("9 errors")
+
     def test_missing_path(self, cli_runner: CycloptsTestRunner, tmp_path):
         result = cli_runner.invoke(app, ["work", "validate", str(tmp_path / "nope")])
         assert result.exit_code == 1
