@@ -427,6 +427,21 @@ def test_ledger_visits_and_counts():
     }
 
 
+def test_ledger_entered_is_the_last_records_time():
+    assert Ledger([]).entered is None
+    first = _ledger((None, "dev", 1, "start"))
+    metas = [
+        ArtifactMeta(
+            ticket="local:1", workflow="w", step="@state", kind="state", round=1,
+            attempt=n, outcome="pass", created=created,
+            state_move=StateMove(from_=None, to="dev", visit=1, by="start"),
+        )
+        for n, created in ((2, "2026-12-10T10:00:00Z"), (1, "2026-12-10T09:00:00Z"))
+    ]  # fmt: skip
+    assert first.entered is not None
+    assert Ledger(metas).entered == "2026-12-10T10:00:00Z"
+
+
 def test_an_agent_state_that_goes_to_itself_runs_a_new_visit_each_time(repo):
     agent = FakeAgent()
     report = _run(repo, agent, "selfloop")
@@ -599,3 +614,20 @@ def test_comments_skip_a_state_no_longer_in_the_workflow(repo):
     assert report.state == "done"
     implement = next(c for c in agent.calls if c["step"] == "implement")
     assert "Ship it" in _prompt(implement)
+
+
+def test_feedback_before_a_removed_state_is_not_delivered_again(repo):
+    work_control.comment("local:1", "Old note", repo)
+    _run(repo, FakeAgent())  # planning took "Old note"; -> review
+    wf = repo / ".hive" / "workflows" / "review.yml"
+    text = wf.read_text().replace(
+        '  planning:\n    prompt: "Plan {{ ticket.title }}"\n    next: review\n', ""
+    )
+    wf.write_text(text.replace("moves: [planning, ", "moves: ["))
+    work_control.comment("local:1", "Ship it", repo)
+    work_control.move("local:1", "development", repo)
+    agent = FakeAgent()
+    _run(repo, agent)
+    implement = next(c for c in agent.calls if c["step"] == "implement")
+    assert "Ship it" in _prompt(implement)
+    assert "Old note" not in _prompt(implement)

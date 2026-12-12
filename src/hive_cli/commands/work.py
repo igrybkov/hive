@@ -317,7 +317,8 @@ def ask(
     """Ask the user a question (agents call this). Then stop working.
 
     The run pauses until `hive work answer`; the answer comes back to this
-    session as the next message.
+    session as the next message. On a GitHub ticket the question goes on
+    the issue; a reply comment answers it.
 
     Parameters
     ----------

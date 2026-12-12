@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -21,6 +22,19 @@ FIXTURES = Path(__file__).parent / "fixtures" / "github"
 
 def recorded(name: str) -> dict:
     return json.loads((FIXTURES / name).read_text())
+
+
+def now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+# Who is who: octo is the account gh runs as (hive; in token mode, the user).
+USERS = {
+    "octo": {"login": "octo", "id": 1, "type": "User"},
+    "alice": {"login": "alice", "id": 2, "type": "User"},
+    "mallory": {"login": "mallory", "id": 3, "type": "User"},
+    "ci-bot[bot]": {"login": "ci-bot[bot]", "id": 4, "type": "Bot"},
+}
 
 
 class FakeGitHub:
@@ -36,6 +50,15 @@ class FakeGitHub:
         self.mangle = lambda body: body  # how "GitHub" stores a new comment
         self.hide_comments = False  # a comment list that lags behind
         self._id = 2500000000
+        # login -> permission (collaborators/{login}/permission); else 404.
+        self.permissions: dict[str, str] = {
+            "octo": "admin",
+            "alice": "write",
+            "mallory": "read",
+        }
+        self.events: dict[int, list[dict]] = {}  # issue number -> events
+        self.reviews: dict[int, list[dict]] = {}  # PR number -> reviews
+        self._event_id = 9100000000
 
     # -- helpers for tests -------------------------------------------------
 
@@ -47,6 +70,33 @@ class FakeGitHub:
 
     def labels(self, number: int) -> list[str]:
         return [label["name"] for label in self.issues[number]["labels"]]
+
+    def comment(
+        self, number: int, body: str, login: str = "alice", created: str | None = None
+    ) -> dict:
+        """Someone else comments on an issue or a PR."""
+        c = self._new_comment(number, body, dict(USERS[login]))
+        c["created_at"] = c["updated_at"] = created or now()
+        return c
+
+    def label(self, number: int, name: str, login: str) -> None:
+        """Someone adds a label to an issue."""
+        self.repo_labels.add(name)
+        self._add_labels(number, [name], login)
+
+    def unlabel(self, number: int, name: str, login: str = "alice") -> None:
+        issue = self.issues[number]
+        if name in [x["name"] for x in issue["labels"]]:
+            issue["labels"] = [x for x in issue["labels"] if x["name"] != name]
+            self._labeled(number, name, login, "unlabeled")
+
+    def review(self, pr: int, state: str, login: str) -> None:
+        """Someone reviews a PR (state: APPROVED, CHANGES_REQUESTED...)."""
+        r = recorded("review_approved.json")
+        items = self.reviews.setdefault(pr, [])
+        r.update(id=8800000001 + len(items), state=state, submitted_at=now())
+        r["user"] = dict(USERS[login])
+        items.append(r)
 
     # -- the proc.run stand-in -------------------------------------------
 
@@ -83,6 +133,7 @@ class FakeGitHub:
         if user is not None:
             c["user"] = user
         c.update(
+            created_at=now(),
             id=self._id,
             body=self.mangle(body),
             html_url=f"https://github.com/{self.repo}/issues/{number}"
@@ -121,6 +172,12 @@ class FakeGitHub:
                 if int(num) not in self.issues:
                     raise _Http(404)
                 return copy.deepcopy(self.issues[int(num)])
+            case "GET", ["collaborators", login, "permission"]:
+                return self._permission(unquote(login))
+            case "GET", ["issues", num, "events"]:
+                return copy.deepcopy(self.events.get(int(num), []))
+            case "GET", ["pulls", num, "reviews"]:
+                return copy.deepcopy(self.reviews.get(int(num), []))
             case "GET", ["issues", num, "comments"]:
                 if self.hide_comments:
                     return []
@@ -130,11 +187,8 @@ class FakeGitHub:
             case "POST", ["issues", num, "labels"]:
                 return self._add_labels(int(num), body["labels"])
             case "DELETE", ["issues", num, "labels", name]:
-                issue = self.issues[int(num)]
-                issue["labels"] = [
-                    x for x in issue["labels"] if x["name"] != unquote(name)
-                ]
-                return issue["labels"]
+                self.unlabel(int(num), unquote(name), "octo")
+                return self.issues[int(num)]["labels"]
             case "POST", ["labels"]:
                 if body["name"] in self.repo_labels:
                     raise _Http(422)
@@ -152,14 +206,36 @@ class FakeGitHub:
                 return self._open_pull(body)
         raise AssertionError(f"FakeGitHub has no route for {method} {path}")
 
-    def _add_labels(self, number: int, names: list[str]):
+    def _add_labels(self, number: int, names: list[str], login: str = "octo"):
         for name in names:
             if name not in self.repo_labels:
                 raise _Http(422)
             issue = self.issues[number]
             if name not in [x["name"] for x in issue["labels"]]:
                 issue["labels"].append({"name": name})
+                self._labeled(number, name, login)
         return self.issues[number]["labels"]
+
+    def _labeled(
+        self, number: int, name: str, login: str, kind: str = "labeled"
+    ) -> None:
+        self._event_id += 1
+        event = recorded("issue_event_labeled.json")
+        event.update(id=self._event_id, created_at=now(), event=kind)
+        event["actor"] = dict(USERS[login])
+        event["label"] = {"name": name, "color": "5319e7"}
+        self.events.setdefault(number, []).append(event)
+
+    def _permission(self, login: str) -> dict:
+        if login not in self.permissions:
+            raise _Http(404)
+        name = "write" if self.permissions[login] == "write" else "read"
+        out = recorded(f"permission_{name}.json")
+        out.update(
+            permission=self.permissions[login], role_name=self.permissions[login]
+        )
+        out["user"] = dict(USERS.get(login, {"login": login, "id": 99}))
+        return out
 
     def _open_pull(self, body: dict) -> dict:
         pull = recorded("pull.json")

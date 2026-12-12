@@ -35,7 +35,31 @@ def test_hive_schema_has_strict_work_section():
         "forge_identity",
         "usage_limit_max_wait",
         "ticket_source",
+        "state_labels",
+        "answer_quiet_period",
     }
+
+
+def test_state_labels_take_issue_labels_only():
+    from hive_cli.config.work import WorkConfig
+
+    ok = WorkConfig.lenient(
+        {"state_labels": {"arch-review": {"type": "issue_label", "label": "arch"}}}
+    )
+    assert not ok._problems and ok.state_labels["arch-review"].label == "arch"
+    field = {"type": "project_field", "label": "x"}
+    assert WorkConfig.lenient({"state_labels": {"a": field}})._problems
+    extra = {"type": "issue_label", "label": "x", "color": "red"}
+    assert WorkConfig.lenient({"state_labels": {"a": extra}})._problems
+
+
+def test_answer_quiet_period_defaults_to_five_minutes_and_is_positive():
+    from hive_cli.config.work import WorkConfig
+
+    assert WorkConfig().answer_quiet_period == "5m"
+    assert WorkConfig.lenient({"answer_quiet_period": "0s"})._problems
+    assert WorkConfig.lenient({"answer_quiet_period": 0})._problems
+    assert not WorkConfig.lenient({"answer_quiet_period": "1h30m"})._problems
 
 
 def test_workflow_schema_forbids_unknown_keys_everywhere():

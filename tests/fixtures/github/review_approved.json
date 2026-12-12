@@ -1,0 +1,12 @@
+{
+  "id": 8800000001,
+  "node_id": "PRR_kwDOAbCdEf8",
+  "user": {"login": "alice", "id": 2, "type": "User"},
+  "body": "",
+  "state": "APPROVED",
+  "html_url": "https://github.com/acme/widgets/pull/12#pullrequestreview-8800000001",
+  "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/12",
+  "author_association": "COLLABORATOR",
+  "submitted_at": "2026-12-10T09:20:00Z",
+  "commit_id": "0123456789abcdef0123456789abcdef01234567"
+}

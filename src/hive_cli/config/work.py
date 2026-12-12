@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic_settings import SettingsConfigDict
@@ -77,6 +78,36 @@ class ForgeIdentityConfig(BaseModel):
         return self
 
 
+class IssueLabelSignal(BaseModel):
+    """Where a workflow state lives on a GitHub issue: a label."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["issue_label"]
+    label: str = Field(min_length=1)
+
+
+_DURATION = r"^(\d+h)?(\d+m)?(\d+s)?$"
+
+
+def _positive(value: int | str) -> int | str:
+    """A duration (seconds, or 30m, 1h): more than zero."""
+    if isinstance(value, int):
+        total = value
+    else:
+        units = {"h": 3600, "m": 60, "s": 1}
+        number, total = "", 0
+        for char in value:
+            if char.isdigit():
+                number += char
+            else:
+                total += int(number) * units[char]
+                number = ""
+    if total <= 0:
+        raise ValueError("a duration must be more than zero")
+    return value
+
+
 class WorkConfig(HiveBaseSettings):
     """Settings for `hive work`."""
 
@@ -99,8 +130,28 @@ class WorkConfig(HiveBaseSettings):
         description="Longest wait for an agent's usage limit to reset "
         "(seconds, or 30m, 6h). A later reset sends the ticket to a human.",
     )
+    state_labels: Annotated[
+        dict[str, IssueLabelSignal],
+        Field(
+            default_factory=dict,
+            description="Workflow state -> the GitHub label that holds it. "
+            "Unmapped states use hive:<state>.",
+        ),
+    ]
+    answer_quiet_period: (
+        int | Annotated[str, Field(pattern=_DURATION, min_length=2)]
+    ) = Field(
+        default="5m",
+        description="How long the replies to a question on a GitHub issue "
+        "must be quiet before they count as the answer (seconds, or 5m, 1h).",
+    )
     # Set when the YAML `work:` section was invalid and defaults stand in.
     _problems: list[str] = PrivateAttr(default_factory=list)
+
+    @field_validator("answer_quiet_period")
+    @classmethod
+    def _quiet_positive(cls, value: int | str) -> int | str:
+        return _positive(value)
 
     @classmethod
     def lenient(cls, value: object) -> WorkConfig:

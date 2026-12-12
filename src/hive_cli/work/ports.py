@@ -10,10 +10,15 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from ..core.errors import HiveError
 from .artifacts import Artifact
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from .signals import Facts
 
 
 class ClaimTaken(HiveError):
@@ -66,6 +71,42 @@ class TicketSource(Protocol):
         ...
 
     def list(self, status: TicketStatus | None = None) -> list[Ticket]: ...
+
+
+class StateSource(TicketSource, Protocol):
+    """A source that holds a `states:` ticket's workflow state and comments."""
+
+    def set_state(
+        self,
+        ticket_id: str,
+        state: str,
+        *,
+        marker: TicketStatus | None = None,
+        workflow: str | None = None,
+    ) -> None: ...
+
+    def comments(self, ticket_id: str) -> list[Comment]: ...
+
+
+class PlatformBoard(StateSource, Protocol):
+    """A state source on a platform (GitHub). Each method is optional:
+    services/work_states_board.py looks each one up and skips it when absent."""
+
+    def bind_states(self, names: Iterable[str]) -> None:
+        """Which states the run's workflow has: only their labels are states."""
+        ...
+
+    def label_of(self, state: str) -> str: ...
+
+    def move_actor(self, ticket_id: str, state: str) -> tuple[str, bool, str] | None:
+        """(login, counts, when) of who set the state last; None when unknown."""
+        ...
+
+    def signal_facts(self, ticket_id: str) -> Facts: ...
+
+    def post_once(self, ticket_id: str, kind: str, key: Any, body: str) -> bool:
+        """Post hive's comment unless one of this kind and key exists."""
+        ...
 
 
 class BacklogSource(TicketSource, Protocol):

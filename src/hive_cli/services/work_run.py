@@ -223,11 +223,6 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     wt = _worktree(branch, main_repo, opts.progress)
     store, run_dir = sources.store(wt, branch)
     source, model = load_workflow(ticket, main_repo, opts, store.all())
-    if model.states is not None and ticket.source != "local":
-        raise HiveError(
-            f"workflow {source.name} has states: it runs local tickets only so far",
-            hint="GitHub tickets on a states workflow come in a later release",
-        )
     if model.states is None:  # a states run checks each state it runs
         _check_agents(set(step_agents(model).values()), opts)
     run_id = opts.run_id or uuid.uuid4().hex[:8]

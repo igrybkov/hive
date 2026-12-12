@@ -1,0 +1,197 @@
+"""What hive reads from and writes to a ticket's conversation, for a
+`states:` workflow on a platform (GitHub). Pure.
+
+A `Remark` is one platform comment. `writer`: its author has write access
+(and the comment is not a bot's or a stray marked one); `hive`: hive's own
+marked comment. Only writers count:
+
+- feedback: writers' comments, minus the replies used as an answer, go to
+  the next agent state like local comments (`state.comments`);
+- answers: the writers' replies after a question comment answer it. They
+  count once the newest is `quiet` seconds old, or once a later hive
+  question or state comment closes the window. Claim, status and artifact
+  comments never close it: each run posts a new claim comment.
+
+hive posts two kinds of comment here: `question`, marker data `{"keys":
+[...]}` (the artifact keys of every question a run paused on, in one
+comment, so parallel steps share one answer window and one reply answers
+them all), and `state`, data `{"key": seq}` (the record's sequence
+number). `posted` finds them, so neither is posted twice.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from . import comments as codec
+from .ports import Comment
+
+SUMMARY_LIMIT = 4000
+_CLOSERS = frozenset({"question", "state"})
+
+
+@dataclass(frozen=True)
+class Remark:
+    id: int
+    login: str
+    writer: bool
+    hive: bool
+    body: str
+    created: str  # ISO 8601, UTC
+
+
+def _marker(remark: Remark) -> tuple[str, Any] | None:
+    return codec.read_marker(remark.body) if remark.hive else None
+
+
+def feedback(
+    remarks: Iterable[Remark], skip: frozenset[int] = frozenset()
+) -> list[Comment]:
+    """Writers' comments as ticket comments, oldest first; `skip`: ids used
+    as answers."""
+    out = [
+        Comment(r.id, f"@{r.login}: {r.body.strip()}", r.created)
+        for r in remarks
+        if r.writer and not r.hive and r.id not in skip
+    ]
+    return sorted(out, key=lambda c: c.number)
+
+
+def _seconds(created: str) -> float:
+    return datetime.fromisoformat(created).timestamp()
+
+
+def _keys(data: Any) -> list[tuple[str, int, int]]:
+    """The question keys in a question comment's marker data."""
+    out = []
+    for item in data.get("keys") or () if isinstance(data, dict) else ():
+        try:
+            step, round_, attempt = item
+            out.append((str(step), int(round_), int(attempt)))
+        except TypeError, ValueError:
+            continue
+    return out
+
+
+def answers(
+    remarks: Iterable[Remark], *, quiet: float, now: float
+) -> tuple[dict[tuple[str, int, int], str], frozenset[int]]:
+    """(answer by question key, the ids of the replies used)."""
+    ordered = sorted(remarks, key=lambda r: r.id)
+    out: dict[tuple[str, int, int], str] = {}
+    used: set[int] = set()
+    for index, remark in enumerate(ordered):
+        found = _marker(remark)
+        keys = _keys(found[1]) if found and found[0] == "question" else []
+        if not keys:
+            continue
+        replies, closed = _window(ordered[index + 1 :])
+        if not replies:
+            continue
+        if closed or now - _seconds(replies[-1].created) >= quiet:
+            text = "\n\n".join(f"@{r.login}: {r.body.strip()}" for r in replies)
+            out.update(dict.fromkeys(keys, text))
+            used |= {r.id for r in replies}
+    return out, frozenset(used)
+
+
+def _window(after: list[Remark]) -> tuple[list[Remark], bool]:
+    """The writers' replies up to the next hive question or state comment;
+    and whether one closed the window."""
+    replies = []
+    for remark in after:
+        found = _marker(remark)
+        if found and found[0] in _CLOSERS:
+            return replies, True
+        if remark.writer and not remark.hive:
+            replies.append(remark)
+    return replies, False
+
+
+def replies(remarks: Iterable[Remark]) -> frozenset[int]:
+    """The ids of every writer's reply in a question's window, answered or
+    not yet: an answer, never feedback as well."""
+    ordered = sorted(remarks, key=lambda r: r.id)
+    out: set[int] = set()
+    for index, remark in enumerate(ordered):
+        found = _marker(remark)
+        if found and found[0] == "question":
+            out |= {r.id for r in _window(ordered[index + 1 :])[0]}
+    return frozenset(out)
+
+
+def posted(remarks: Iterable[Remark], kind: str, key: Any) -> bool:
+    """Did hive post a comment of this kind and key? For `question`, `key`
+    is a list of question keys: posted when every one is in some question
+    comment."""
+    asked: set[tuple[str, int, int]] = set()
+    for remark in remarks:
+        found = _marker(remark)
+        if found and found[0] == kind and isinstance(found[1], dict):
+            if kind != "question" and found[1].get("key") == key:
+                return True
+            asked |= set(_keys(found[1]))
+    wanted = _keys({"keys": key}) if kind == "question" else []
+    return bool(wanted) and set(wanted) <= asked
+
+
+Question = tuple[tuple[str, int, int] | list, str, list[str]]  # key, text, options
+
+
+def question_body(questions: list[Question]) -> str:
+    """One comment for every question a run paused on."""
+    keys = [list(key) for key, _, _ in questions]
+    lines = [codec.marker("question", {"keys": keys})]
+    for key, question, options in questions:
+        lines += [f"**hive work asks** (step `{key[0]}`):", "", question.strip(), ""]
+        if options:
+            lines += ["Options: " + ", ".join(f"`{o}`" for o in options), ""]
+    lines.append("Reply in a comment; the run goes on once the replies are quiet.")
+    return "\n".join(lines) + "\n"
+
+
+def summary_of(body: str) -> str | None:
+    """The text after an artifact's `## Summary` heading, cut to fit."""
+    _, found, rest = body.partition("## Summary")
+    if not found:
+        return None
+    text = rest.strip()
+    if len(text) > SUMMARY_LIMIT:
+        text = text[:SUMMARY_LIMIT].rstrip() + "\n\n…(cut)"
+    return text or None
+
+
+def state_note(
+    seq: int, frm: str, to: str, why: str, summary: str | None, needs: str
+) -> str:
+    """The one comment per state change: the decision and what comes next."""
+    parts = [f"{codec.marker('state', {'key': seq})}\n**{frm} → {to}**: {why}"]
+    if summary:
+        parts.append(summary)
+    parts.append(f"Next: {needs}")
+    return "\n\n".join(parts) + "\n"
+
+
+def needs(
+    to: str,
+    *,
+    human: bool,
+    done: bool,
+    moves: list[str],
+    signals: list[str],
+    label_of: Callable[[str], str],
+) -> str:
+    """What the state `to` needs, in words."""
+    if done:
+        return "nothing; the ticket is done."
+    if not human:
+        return f"hive runs {to}."
+    ways = []
+    if moves:
+        labels = ", ".join(f"`{label_of(m)}` ({m})" for m in moves)
+        ways.append(f"a person with write access sets the label {labels}")
+    ways += signals
+    return f"{to} waits: " + "; or ".join(ways) + "." if ways else f"{to} waits."

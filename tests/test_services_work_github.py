@@ -163,10 +163,10 @@ class TestForgeStore:
         store.put_status("r2", comments.status_body("r2", []))
         assert len(gh.bodies(7)) == 2
 
-    def test_answers_are_local_only_for_now(self, gh):
+    def test_put_answer_points_to_the_issue(self, gh):
         store = _store()
         assert store.answers() == {}
-        with pytest.raises(HiveError, match="not supported"):
+        with pytest.raises(HiveError, match="reply to the question comment"):
             store.put_answer("implement", 1, 1, "yes")
         assert gh.bodies(7) == []
 
