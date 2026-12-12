@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.10.0 (2026-12-12)
+
+### Features
+
+- **work**: Add workflow states to the schema, validation and a pure state engine
+  ([#29](https://github.com/igrybkov/hive/pull/29),
+  [`002ba28`](https://github.com/igrybkov/hive/commit/002ba28e7f45f3397b6d864c33334e3ef9777a52))
+
+
 ## v0.9.0 (2026-12-11)
 
 ### Features
