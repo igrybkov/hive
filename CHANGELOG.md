@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.12.0 (2026-12-12)
+
+### Features
+
+- **work**: Add the /hive-workflow chat skill and chat takes of interactive states
+  ([#31](https://github.com/igrybkov/hive/pull/31),
+  [`0d81d12`](https://github.com/igrybkov/hive/commit/0d81d12f675d450895dfb52183ebd48f4d1c0315))
+
+
 ## v0.11.0 (2026-12-12)
 
 ### Features
