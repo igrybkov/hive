@@ -1,0 +1,10 @@
+# A later state reads an earlier state's artifact; a human state between them.
+defaults:
+  agent: claude
+states:
+  planning:
+    prompt: plan it
+    next: development
+  development:
+    prompt: "Follow {{ artifacts.planning.path }}"
+    next: done

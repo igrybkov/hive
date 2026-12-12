@@ -24,7 +24,7 @@ all_at_once.yml:16:21: steps[4].loop.fix.resume
   did you mean "implement"?
 all_at_once.yml:18:29: steps[4].steps[0].shell
   unknown template variable "tiket"
-  allowed: artifacts, feedback, findings, loop, pr, repo, step, ticket, workflow
+  allowed: artifacts, feedback, findings, loop, pr, repo, state, step, ticket, workflow
   did you mean "ticket"?
 all_at_once.yml:18:61: steps[4].steps[0].timeout
   cannot parse duration '5x'; use 30m, 1h or 90s

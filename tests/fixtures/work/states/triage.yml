@@ -1,0 +1,9 @@
+# The agent picks the next state (`hive work done --move`).
+defaults:
+  agent: claude
+states:
+  triage:
+    prompt: "Pick one: {{ state.moves | join(', ') }}"
+    moves: [quick, deep]
+  quick: {human: true, moves: [done]}
+  deep: {human: true, moves: [done]}

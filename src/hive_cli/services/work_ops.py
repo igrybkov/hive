@@ -19,8 +19,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from ..config import runtime
 from ..core.errors import HiveError
-from ..work import issues, yamlpos
-from ..work.artifacts import Artifact, Finding, FindingInput
+from ..work import issues, states, yamlpos
+from ..work.artifacts import RECORD_KINDS, Artifact, Finding, FindingInput
+from ..work.ports import Ticket
 from . import work_local
 
 _FINDINGS = TypeAdapter(list[FindingInput])
@@ -78,8 +79,13 @@ def done(
     verdict: Literal["pass", "fail"],
     summary_file: Path | None = None,
     findings_file: Path | None = None,
+    move: str | None = None,
 ) -> DoneNote:
+    """`move`: the next state an agent state with `moves:` picks (the runner
+    checks it against the list)."""
     rt = _need_step()
+    if move is not None and not move.strip():
+        raise HiveError("--move needs a state name")
     findings = read_findings(findings_file) if findings_file else []
     summary = ""
     if summary_file:
@@ -92,6 +98,8 @@ def done(
         "summary": summary,
         "findings": [f.model_dump(exclude_none=True) for f in findings],
     }
+    if move:
+        note["move"] = move.strip()
     out = _write_note(rt, note)
     return DoneNote(out, verdict, len(findings))
 
@@ -134,16 +142,25 @@ def latest_per_step(found: list[Artifact]) -> dict[str, Artifact]:
     latest: dict[str, Artifact] = {}
     order = sorted(found, key=lambda a: (a.meta.epoch, a.meta.round, a.meta.attempt))
     for item in order:
-        if item.meta.kind != "restart":
+        if item.meta.kind not in RECORD_KINDS:
             latest[item.meta.step] = item
     return latest
 
 
 def current_findings(found: list[Artifact]) -> list[tuple[str, Finding]]:
-    """Each step's latest artifact holds that step's current findings."""
+    """Each step's latest artifact holds that step's current findings; in a
+    `states:` run, only the newest visit of each state counts (`show` keeps
+    the history)."""
+    newest = states.last_visits(a.meta for a in found)
+
+    def counts(step: str) -> bool:
+        split = states.split_artifact_step(step)
+        return split is None or split[1] == newest[split[0]]
+
     return [
         (step, f)
         for step, art in sorted(latest_per_step(found).items())
+        if counts(step)
         for f in art.meta.findings
     ]
 
@@ -197,6 +214,26 @@ def answers(run_dir: Path) -> dict[tuple[str, int, int], str]:
     return work_local.LocalStore(run_dir).answers()
 
 
+def ticket_state(ticket: Ticket, found: list[Artifact]) -> str:
+    """A states ticket's state ("" for a steps workflow): its run has state
+    records."""
+    states = any(a.meta.kind == "state" for a in found)
+    return (ticket.state or "") if states else ""
+
+
+def show_state(ref: str, main_repo: Path | None) -> str:
+    """The state of a local ticket for `hive work show` ("" when none)."""
+    if main_repo is None or not ref.startswith("local:"):
+        return ""
+    run_dir = run_dir_for(ref, main_repo)
+    tickets = work_local.LocalTickets(run_dir.parent.parent / "tickets")
+    try:
+        ticket = tickets.get(ref.removeprefix("local:"))
+    except HiveError:
+        return ""
+    return ticket_state(ticket, artifacts(run_dir))
+
+
 @dataclass(frozen=True)
 class RunRow:
     ticket: str
@@ -207,6 +244,7 @@ class RunRow:
     last_outcome: str
     cost_usd: float
     claimed_by: str | None
+    state: str = ""  # a states workflow: the ticket's state
 
 
 @dataclass
@@ -274,7 +312,8 @@ def status(main_repo: Path) -> WorkStatus:
         run_dir = root / "runs" / ticket.id
         if not run_dir.is_dir():
             continue
-        found = [a for a in artifacts(run_dir) if a.meta.kind != "restart"]
+        every = artifacts(run_dir)
+        found = [a for a in every if a.meta.kind not in RECORD_KINDS]
         runs.append((ticket.status, found))
         last = max(found, key=lambda a: a.meta.created, default=None)
         claim = tickets.claims(ticket.id).read()
@@ -288,6 +327,7 @@ def status(main_repo: Path) -> WorkStatus:
                 last_outcome=last.meta.outcome if last else "",
                 cost_usd=sum(a.meta.cost_usd or 0 for a in found),
                 claimed_by=claim.owner if claim else None,
+                state=ticket_state(ticket, every),
             )
         )
     return WorkStatus(rows, workflow_summaries(runs))

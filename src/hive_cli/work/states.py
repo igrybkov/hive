@@ -49,6 +49,7 @@ from .models import (
     ShellStep,
     StepsState,
     Workflow,
+    agent_steps,
 )
 
 IMPLICIT_STATE = "steps"  # the one state of a plain `steps:` workflow
@@ -130,7 +131,7 @@ def next_state(
         return Transition("done", DONE, "the ticket is done")
     state = _state(workflow, current)
     if current == NEEDS_HUMAN or isinstance(state, HumanState):
-        return _human(workflow, current, state, move)
+        return _human(workflow, current, move)
     if outcome is None and not isinstance(state, PassState):
         raise ValueError(f"state {current} needs an outcome")
     target, reason = _route(state, outcome, move)
@@ -147,18 +148,35 @@ def _plain(outcome: StateOutcome | None) -> Transition:
     raise ValueError(f"state {IMPLICIT_STATE} needs an outcome")
 
 
-def _human(
-    workflow: Workflow, current: str, state: HumanState | None, move: str | None
-) -> Transition:
+def _human(workflow: Workflow, current: str, move: str | None) -> Transition:
     if move is None:
         return Transition("wait", current, f"{current} waits for a person")
-    if state is None:  # needs-human: a person may move it anywhere
-        allowed = [*(workflow.states or {}), DONE]
-    else:
-        allowed = [*state.moves, *state.on]
-    if move not in allowed:
+    if move not in allowed_moves(workflow, current):
         raise ValueError(f'"{move}" is not a move from {current}')
     return _arrive(move, f"moved from {current}")
+
+
+def allowed_moves(workflow: Workflow, current: str) -> list[str]:
+    """Where a move may take a ticket from `current`: a human state's moves
+    and signal targets, anywhere from needs-human, an agent state's
+    `moves:`. Nothing from done, nor from an agent state without moves."""
+    if current == DONE:
+        return []
+    if current == NEEDS_HUMAN:
+        return [*(workflow.states or {}), DONE]
+    state = _state(workflow, current)
+    if isinstance(state, HumanState):
+        return [*state.moves, *state.on]
+    return list(getattr(state, "moves", None) or [])
+
+
+def is_interactive(workflow: Workflow, name: str) -> bool:
+    """A state with an interactive agent step: a headless run stops there."""
+    pipeline = state_pipeline(workflow, name)
+    if pipeline is None:
+        return False
+    steps = agent_steps(pipeline).values()
+    return any((s.mode or pipeline.defaults.mode) == "interactive" for s in steps)
 
 
 def _route(

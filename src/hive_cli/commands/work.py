@@ -28,13 +28,18 @@ if TYPE_CHECKING:
     from ..services.work_run import Options, RunReport
 
 work_app = App(name="work", help="Drive tickets through agent workflows.")
+# move and comment (states workflows): lazy, so `help` stands in for the docstring.
+_BOARD = "hive_cli.commands.work_board"
+_MOVE = "Move a ticket to another state (a person's move); --force for any state."
+work_app.command(f"{_BOARD}:move", name="move", help=_MOVE)
+_COMMENT = "Leave feedback on a ticket. The next agent state gets it as input."
+work_app.command(f"{_BOARD}:comment", name="comment", help=_COMMENT)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
 ]
-HeadlessOpt = Annotated[
-    bool, Parameter(negative="", help="Run interactive steps headless too.")
-]
+_HEADLESS = "Run interactive steps headless too (a states workflow stops instead)."
+HeadlessOpt = Annotated[bool, Parameter(negative="", help=_HEADLESS)]
 # next/loop run unattended, so headless is their default.
 InteractiveOpt = Annotated[
     bool,
@@ -162,12 +167,7 @@ def schema() -> None:
 
 
 @work_app.command(name="config")
-def config(
-    ticket: str,
-    workflow: Annotated[
-        str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
-    ] = None,
-) -> None:
+def config(ticket: str, workflow: WorkflowOpt = None) -> None:
     """Show the workflow a ticket gets and why, and render every template.
 
     Nothing runs: this validates the workflow and prints each step's
@@ -178,9 +178,7 @@ def config(
     ticket
         Ticket reference: 123, #123 or gh:owner/repo#123.
     """
-    root = _repo_root()
-    if root is None:
-        _fail(HiveError("hive work config needs a git repository"))
+    root = _need_repo("hive work config")
     try:
         result = workflows.preview(ticket, root, workflow)
     except HiveError as exc:
@@ -240,6 +238,9 @@ def done(
     findings: Annotated[
         Path | None, Parameter(help="YAML or JSON list of findings.")
     ] = None,
+    move: Annotated[
+        str | None, Parameter(help="The next state, in a state with moves.")
+    ] = None,
 ) -> None:
     """End the current step (agents call this). Then stop working.
 
@@ -251,7 +252,7 @@ def done(
     from ..services import work_ops
 
     try:
-        note = work_ops.done(verdict, summary, findings)
+        note = work_ops.done(verdict, summary, findings, move)
     except HiveError as exc:
         _fail(exc)
     sys.stdout.write(
@@ -313,7 +314,8 @@ def show(ticket: str) -> None:
     except HiveError as exc:
         _fail(exc)
     found = work_ops.artifacts(run_dir)
-    sys.stdout.write(work_views.show(found, work_ops.answers(run_dir)))
+    state = work_ops.show_state(ticket, _repo_root())
+    sys.stdout.write(work_views.show(found, work_ops.answers(run_dir), state))
 
 
 @work_app.command(name="status")
@@ -321,9 +323,7 @@ def status() -> None:
     """List this repo's runs: status, last step, cost, and who runs them."""
     from ..services import work_ops
 
-    root = _repo_root()
-    if root is None:
-        _fail(HiveError("hive work status needs a git repository"))
+    root = _need_repo("hive work status")
     try:
         report = work_ops.status(root)
     except HiveError as exc:
@@ -513,8 +513,6 @@ def attach(
     ticket
         Ticket reference: local:ID.
     """
-    import os
-
     from ..services import work_control
 
     root = _need_repo("hive work attach")

@@ -1,0 +1,7 @@
+# An agent state that sends the ticket back to itself: each pass is a new visit.
+defaults:
+  agent: claude
+states:
+  build:
+    prompt: build it
+    next: build

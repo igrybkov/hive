@@ -1,0 +1,9 @@
+# A state for a person at a chat: a headless run stops before it.
+defaults:
+  agent: claude
+states:
+  planning:
+    mode: interactive
+    prompt: plan it
+    next: review
+  review: {human: true, moves: [planning, done]}

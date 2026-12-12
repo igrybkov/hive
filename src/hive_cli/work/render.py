@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import templates
+from . import states, templates
 from .actions import TEMPLATED_FIELDS, ActionStepBase
 from .lookup import WorkflowSource
 from .models import (
@@ -99,6 +99,7 @@ def base_context(
         "artifacts": {},
         "findings": [],
         "feedback": [],
+        "state": {"name": "", "visit": "", "moves": [], "comments": []},
     }
 
 
@@ -198,7 +199,16 @@ def _fields(step: Any, folder: Path) -> Iterator[tuple[str, str, bool]]:
 def render_all(
     model: WorkflowModel, source: WorkflowSource, base: dict[str, Any]
 ) -> list[Rendered]:
-    """Every templated field of every step, rendered in run order."""
+    """Every templated field of every step, rendered in run order. A states
+    workflow renders each state's pipeline, paths under the state's name."""
+    if model.states is not None:
+        return _render_states(model, source, base)
+    return _render_steps(model, source, base)
+
+
+def _render_steps(
+    model: WorkflowModel, source: WorkflowSource, base: dict[str, Any]
+) -> list[Rendered]:
     search = templates.search_paths(source.folder)
     preamble_file = source.folder / PREAMBLE_FILE
     preamble = (
@@ -218,23 +228,52 @@ def render_all(
             visit.step, (AgentStep, ShellStep, ActionStepBase)
         )
         if is_fix:
-            ctx["loop"] = {"round": 2, "max": visit.loop.max}
-            ctx["feedback"] = [
-                {
-                    "step": "<failed step>",
-                    "kind": "shell",
-                    "summary": "<last lines of its output>",
-                    "log_path": ".work/<failed step>.log",
-                    "findings": [],
-                }
-            ]
+            ctx.update(_fix_context(visit))
         fields = list(_fields(visit.step, source.folder))
         if isinstance(visit.step, AgentStep) or is_fix:
             fields.insert(0, ("preamble", preamble, False))
-        for label, text, shell in fields:
-            try:
-                rendered = templates.render(text, ctx, shell=shell, search=search)
-                out.append(Rendered(visit.path, label, rendered))
-            except templates.RenderError as exc:
-                out.append(Rendered(visit.path, label, None, str(exc)))
+        out += _render_fields(visit.path, fields, ctx, search)
+    return out
+
+
+def _render_fields(path: str, fields, ctx: dict[str, Any], search) -> list[Rendered]:
+    out = []
+    for label, text, shell in fields:
+        try:
+            rendered = templates.render(text, ctx, shell=shell, search=search)
+            out.append(Rendered(path, label, rendered))
+        except templates.RenderError as exc:
+            out.append(Rendered(path, label, None, str(exc)))
+    return out
+
+
+def _fix_context(visit: _Visit) -> dict[str, Any]:
+    """A fixer sees round 2 and one failed step."""
+    assert visit.loop is not None  # a fixer is always in a loop
+    failed = {
+        "step": "<failed step>",
+        "kind": "shell",
+        "summary": "<last lines of its output>",
+        "log_path": ".work/<failed step>.log",
+        "findings": [],
+    }
+    return {"loop": {"round": 2, "max": visit.loop.max}, "feedback": [failed]}
+
+
+def _render_states(
+    model: WorkflowModel, source: WorkflowSource, base: dict[str, Any]
+) -> list[Rendered]:
+    out: list[Rendered] = []
+    for name, state in (model.states or {}).items():
+        pipeline = states.state_pipeline(model, name)
+        if pipeline is None:
+            continue
+        moves = list(getattr(state, "moves", None) or [])
+        comment = {"number": 1, "text": "<a comment>", "created": ""}
+        ctx = {
+            **base,
+            "state": {"name": name, "visit": 1, "moves": moves, "comments": [comment]},
+        }
+        for item in _render_steps(pipeline, source, ctx):
+            out.append(replace(item, step=f"{name}/{item.step}"))
     return out

@@ -108,6 +108,11 @@ def _label(path: Path_, at_key: bool) -> str:
     return str(path[-1])
 
 
+# hive's own ticket statuses that are not states: a local ticket keeps its
+# state in the same `status:` field, so a state can't take these names.
+HIVE_STATUSES = ("ready", "in-progress", "needs-input", "failed")
+
+
 def _check_names(states: dict, located: Located, add: AddIssue) -> None:
     for name in states:
         if name in BUILTIN_STATES:
@@ -116,6 +121,13 @@ def _check_names(states: dict, located: Located, add: AddIssue) -> None:
                 f'state "{name}" is built in: hive provides it',
                 pos=located.key_pos(("states", name)),
                 hint="rename the state, or move to the built-in one",
+            )
+        elif name in HIVE_STATUSES:
+            add(
+                ("states", name),
+                f'state "{name}" is a hive ticket status',
+                pos=located.key_pos(("states", name)),
+                hint="rename the state, for example to todo or backlog",
             )
 
 

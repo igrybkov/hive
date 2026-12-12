@@ -39,6 +39,7 @@ VARIABLES: dict[str, tuple[str, ...] | None] = {
     "artifacts": None,
     "findings": None,
     "feedback": None,
+    "state": ("name", "visit", "moves", "comments"),
 }
 
 

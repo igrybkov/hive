@@ -1,0 +1,17 @@
+# planning -> review (a person) -> development -> done; approved passes through
+defaults:
+  agent: claude
+states:
+  planning:
+    prompt: "Plan {{ ticket.title }}"
+    next: review
+  review:
+    human: true
+    moves: [planning, development, approved]
+  approved:
+    next: development
+  development:
+    steps:
+      - {name: implement, prompt: "Implement {{ ticket.title }}"}
+      - {name: test, shell: "test -f feature.py"}
+    next: done

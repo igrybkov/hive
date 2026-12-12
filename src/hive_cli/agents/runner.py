@@ -167,3 +167,20 @@ class AgentRunner(Protocol):
     ) -> list[str]: ...
 
     def parse_line(self, line: str) -> list[AgentEvent]: ...
+
+
+def add_spend(first: StepResult, second: StepResult) -> StepResult:
+    """`second` (a resumed run, such as a nudge) with `first`'s spend added in."""
+    second.session_id = second.session_id or first.session_id
+    second.cost_usd = (
+        None
+        if first.cost_usd is None and second.cost_usd is None
+        else (first.cost_usd or 0.0) + (second.cost_usd or 0.0)
+    )
+    if first.premium_requests is not None or second.premium_requests is not None:
+        second.premium_requests = (first.premium_requests or 0.0) + (
+            second.premium_requests or 0.0
+        )
+    for key, value in first.tokens.items():
+        second.tokens[key] = second.tokens.get(key, 0) + value
+    return second

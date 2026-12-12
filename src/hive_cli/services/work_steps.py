@@ -26,6 +26,7 @@ from ..agents.runner import (
     StepRequest,
     StepResult,
     StopStep,
+    add_spend,
     clean_env,
 )
 from ..core import proc
@@ -65,6 +66,8 @@ class StepEnv:
     preamble_file: Path | None = None  # a folder workflow's preamble.md
     step_agents: dict[str, str] = field(default_factory=dict)  # path -> agent
     artifacts_ctx: dict[str, Any] = field(default_factory=dict)
+    # Other states' and earlier visits' artifacts, under the current ones.
+    retained_ctx: dict[str, Any] = field(default_factory=dict)
     sessions: dict[str, str] = field(default_factory=dict)  # step path -> id
     step_models: dict[str, str] = field(default_factory=dict)  # agent step path
     detached: proc.Detached = field(default_factory=proc.Detached)  # shell steps
@@ -74,6 +77,8 @@ class StepEnv:
     forge: Forge | None = None  # None: actions record a skip
     branch: str = ""
     shell_env_deny: tuple[str, ...] = ()  # env prefixes shell steps never get
+    # A state's earlier visit: step path -> its session, for a first try.
+    carried: dict[str, str] = field(default_factory=dict)
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -140,10 +145,13 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
 
 
 def resume_id(env: StepEnv, run: RunStep) -> str | None:
-    """The session to continue: `resume: self`'s (engine-picked) or fix.resume's."""
+    """The session to continue: `resume: self`'s (engine-picked), fix.resume's,
+    or, in a step's first try, its session from the state's earlier visit."""
     if run.resume_session:
         return run.resume_session
-    return env.sessions.get(run.resume) if run.resume else None
+    if run.resume:
+        return env.sessions.get(run.resume)
+    return env.carried.get(run.path) if (run.round, run.attempt) == (1, 1) else None
 
 
 def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
@@ -434,23 +442,6 @@ def _stderr_section(log: str) -> str:
     return f"\n## Agent stderr (last {STDERR_TAIL} lines)\n\n```\n{tail}\n```\n"
 
 
-def _merge(first: StepResult, second: StepResult) -> StepResult:
-    """The nudge's result, with the first run's spend added in."""
-    second.session_id = second.session_id or first.session_id
-    second.cost_usd = (
-        None
-        if first.cost_usd is None and second.cost_usd is None
-        else (first.cost_usd or 0.0) + (second.cost_usd or 0.0)
-    )
-    if first.premium_requests is not None or second.premium_requests is not None:
-        second.premium_requests = (first.premium_requests or 0.0) + (
-            second.premium_requests or 0.0
-        )
-    for key, value in first.tokens.items():
-        second.tokens[key] = second.tokens.get(key, 0) + value
-    return second
-
-
 def _iso(epoch: float | None, now: float) -> str | None:
     # A reset time that is not in the future would never be waited for, and
     # would not count as an error either: store none, so retries apply.
@@ -507,7 +498,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
             stderr_path(env.worktree, run.path, run.round, run.attempt, "nudge")
         )
         second = _launch(env, run, runner, req, again, lambda e: None, logs[-1])
-        result = _merge(result, second)
+        result = add_spend(result, second)
         note = read_outbox(outbox)
     if session_id:
         env.sessions[run.path] = session_id
@@ -530,6 +521,7 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
         findings=findings,
         question=(note or {}).get("question"),
         options=(note or {}).get("options", []),
+        move=(note or {}).get("move"),
     )
     body = f"## Summary\n\n{got.summary.strip()}\n" if got.summary else ""
     log = _read_logs(logs)

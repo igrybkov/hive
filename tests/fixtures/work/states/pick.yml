@@ -1,0 +1,11 @@
+# An agent step picks the move; a later step in the same state can pause.
+defaults:
+  agent: claude
+states:
+  triage:
+    steps:
+      - {name: pick, prompt: "Pick one"}
+      - {name: confirm, prompt: "Confirm"}
+    moves: [quick, deep]
+  quick: {human: true, moves: [done]}
+  deep: {human: true, moves: [done]}

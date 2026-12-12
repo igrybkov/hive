@@ -1,0 +1,420 @@
+"""Run a `states:` workflow: the ticket's state picks the pipeline to run.
+
+Under one claim, the run reads the ticket's state, runs that state's step
+pipeline (`states.state_pipeline`) with the same restart-and-advance loop a
+`steps:` workflow uses (work_run passes it in), and applies the transition
+(`states.next_state`). It goes on through agent states and stops at a human
+state, at done, at an interactive state when headless, or when a step
+pauses or is stopped. Nothing waits in a process: the claim goes, and the
+next run reads the state again.
+
+Each visit of a state sees only its own artifacts (`StateView`, keys
+`<state>@<visit>/<path>`), so the engine, restarts and fingerprints work
+on the pipeline as on a plain workflow. The state history is in the store
+too (work/ledger.py). A local ticket keeps its state in the frontmatter
+`status:` and hive's own status in the `hive:` marker; the state is written
+first, then the record, so a crash in between reads as a person's move
+(which only resets the visit count).
+
+A state that runs again resumes, in each agent step's first try, the
+session that step had in the state's previous visit (same agent). If that
+try errors (the agent no longer has the session), the retry starts fresh.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from ..core.errors import HiveError
+from ..work import engine, states
+from ..work.artifacts import Artifact, ArtifactMeta, StateMove
+from ..work.ledger import Ledger
+from ..work.models import BUILTIN_STATES, DONE, NEEDS_HUMAN, Workflow, step_agents
+from ..work.models import step_models as models_of
+from ..work.ports import Ticket
+from . import work_stops
+
+STOPPED_REASON = "stopped by `hive work stop`"
+
+
+class StateView:
+    """The artifact store as one visit of one state sees it: step paths
+    relative to the state's pipeline."""
+
+    def __init__(self, store: Any, state: str, visit: int):
+        self.store = store
+        self.prefix = f"{state}@{visit}/"
+        self.capabilities = store.capabilities
+        self.runner_only_env = getattr(store, "runner_only_env", ())
+
+    def _full(self, step: str) -> str:
+        return self.prefix + step
+
+    def put(self, artifact: Artifact, log: str | None = None) -> str:
+        meta = artifact.meta.model_copy(update={"step": self._full(artifact.meta.step)})
+        return self.store.put(artifact.model_copy(update={"meta": meta}), log=log)
+
+    def all(self) -> list[Artifact]:
+        out = []
+        for item in self.store.all():
+            if item.meta.step.startswith(self.prefix):
+                step = item.meta.step.removeprefix(self.prefix)
+                meta = item.meta.model_copy(update={"step": step})
+                out.append(item.model_copy(update={"meta": meta}))
+        return out
+
+    def log(self, step: str, round_: int, attempt: int) -> str | None:
+        return self.store.log(self._full(step), round_, attempt)
+
+    def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
+        self.store.put_answer(self._full(step), round_, attempt, text)
+
+    def answers(self) -> dict[tuple[str, int, int], str]:
+        return {
+            (step.removeprefix(self.prefix), r, a): text
+            for (step, r, a), text in self.store.answers().items()
+            if step.startswith(self.prefix)
+        }
+
+    def path_of(self, step: str, round_: int, attempt: int):
+        return self.store.path_of(self._full(step), round_, attempt)
+
+    def put_status(self, run_id: str, text: str) -> None:
+        self.store.put_status(run_id, text)
+
+
+def known(model: Workflow, name: str | None) -> bool:
+    return bool(name) and (name in (model.states or {}) or name in BUILTIN_STATES)
+
+
+def current_state(model: Workflow, ticket: Ticket, ledger: Ledger) -> str:
+    """The ticket's state: the platform's, else the last recorded one, else
+    the start (a fresh ticket's `ready`)."""
+    if known(model, ticket.state):
+        assert ticket.state is not None  # known() checked it
+        return ticket.state
+    return ledger.last.to if ledger.last else states.start_state(model)
+
+
+def current_view(store: Any, model: Workflow, ticket: Ticket):
+    """(view, pipeline) of the ticket's current state, read only; pipeline
+    None where hive runs nothing."""
+    ledger = Ledger(a.meta for a in store.all())
+    state = current_state(model, ticket, ledger)
+    last = ledger.last
+    visit = last.visit if last and last.to == state else ledger.visit_for(state)
+    return StateView(store, state, visit), states.state_pipeline(model, state)
+
+
+def check_move(model: Workflow, current: str, target: str, force: bool) -> None:
+    """Refuse a person's move to an unknown state, and, without `force`,
+    one the current state does not list."""
+    if not known(model, target):
+        names = ", ".join([*(model.states or {}), *BUILTIN_STATES])
+        raise HiveError(f'no state "{target}" in this workflow (states: {names})')
+    if force or target == current:
+        return
+    allowed = states.allowed_moves(model, current)
+    if target not in allowed:
+        moves = ", ".join(allowed) or "none"
+        raise HiveError(
+            f'"{target}" is not a move from {current} (moves: {moves})',
+            hint="pass --force to move it anyway",
+        )
+
+
+Pipeline = Callable[[Any, Workflow, Any, Any, list[str]], engine.Next]
+
+
+@dataclass
+class Drive:
+    """What one states run needs. `pipeline(env, model, store, opts,
+    approved)` runs a plain pipeline to its end or pause (work_run's restart
+    and loop)."""
+
+    env: Any  # work_steps.StepEnv
+    model: Workflow
+    store: Any
+    beat: Any  # work_local.Heartbeat
+    opts: Any  # work_run.Options
+    ticket: Ticket
+    tickets: Any  # LocalTickets
+    pipeline: Pipeline
+    # Startup checks for a state's agents, run once each, just before it runs.
+    check: Callable[[set[str]], None] = lambda agents: None
+    checked: set[str] = field(default_factory=set)
+    state: str = ""  # where the ticket is now
+    why: str = ""  # why this run moved it there
+    first: bool = True  # --from goes to the first visit only
+
+
+@dataclass(frozen=True)
+class Ended:
+    state: str
+    finished: str | None  # done | needs-human | None: waits or paused
+    reason: str
+    waiting: tuple[str, ...] = ()
+    questions: tuple[ArtifactMeta, ...] = ()
+    approved: list[str] = field(default_factory=list)
+
+
+def _ledger(d: Drive) -> Ledger:
+    return Ledger(a.meta for a in d.store.all())
+
+
+def _comments(d: Drive) -> list:
+    read = getattr(d.tickets, "comments", None)
+    return read(d.ticket.id) if read else []
+
+
+def _record(d: Drive, move: StateMove, why: str) -> None:
+    ledger = _ledger(d)
+    d.beat.check()
+    d.store.put(ledger.record(d.ticket.ref, d.env.workflow, move, why))
+
+
+def _enter(d: Drive, frm: str | None, to: str, by: str, why: str, capped=False):
+    """Set the platform state, then record the move."""
+    again = by == "agent" and frm == to  # its visit ended with an outcome
+    visit = _ledger(d).visit_for(to, again=again)
+    d.beat.check()
+    d.tickets.set_state(d.ticket.id, to, marker="in-progress", workflow=d.env.workflow)
+    count = max((c.number for c in _comments(d)), default=0)
+    move = StateMove(
+        from_=frm, to=to, visit=visit, by=by, capped=capped, comments=count
+    )  # type: ignore[arg-type]
+    _record(d, move, why)
+    d.state, d.why = to, why
+    if frm is not None:
+        d.opts.progress(f"⇒ {to}: {why}")
+
+
+def resolve(d: Drive) -> None:
+    """The state this run starts in. A platform state that differs from the
+    last record is a person's move: record it (it resets the visit count)."""
+    ledger = _ledger(d)
+    state = current_state(d.model, d.ticket, ledger)
+    last = ledger.last
+    if last is None:
+        _enter(d, None, state, "start", "the ticket entered the workflow")
+    elif state != last.to:
+        _enter(d, last.to, state, "human", "moved by a person")
+    else:
+        d.state = state
+
+
+def drive(d: Drive) -> Ended:
+    """Run states until the ticket stops; under the claim, with the marker
+    `in-progress` while it runs. The user's decision (`opts.record`) is
+    recorded first, before any write: it sees the current state's visit and
+    pipeline, or the whole workflow where hive runs nothing."""
+    # Read again under the claim: a person may have moved it since.
+    d.ticket = d.tickets.get(d.ticket.id)
+    if d.opts.record:
+        view, pipeline = current_view(d.store, d.model, d.ticket)
+        d.opts.record(view, pipeline or d.model)
+    resolve(d)
+    d.tickets.set_state(
+        d.ticket.id, d.state, marker="in-progress", workflow=d.env.workflow
+    )
+    try:
+        with work_stops.serving(d.env.run_id, d.env.stops) as warning:
+            if warning:
+                d.opts.progress(f"warning: {warning}")
+            ended = _walk(d)
+    except BaseException:
+        # The artifacts and the state hold the progress: ready to continue,
+        # unless another run holds the claim now.
+        if d.beat.lost is None:
+            with contextlib.suppress(HiveError):
+                d.beat.check()
+                d.tickets.set_state(d.ticket.id, d.state, workflow=d.env.workflow)
+        raise
+    d.beat.renew()
+    marker = "needs-input" if ended.waiting else None
+    d.tickets.set_state(d.ticket.id, ended.state, marker=marker)
+    return ended
+
+
+def _stop_here(d: Drive) -> Ended | None:
+    state = d.state
+    if d.opts.cancel.is_set():
+        return Ended(state, None, STOPPED_REASON)
+    if state == DONE:
+        return Ended(state, "done", d.why or "the ticket is done")
+    if states.is_human(d.model, state):
+        finished = NEEDS_HUMAN if state == NEEDS_HUMAN else None
+        waits = f"{state} waits for a person"
+        return Ended(state, finished, f"{d.why}; {waits}" if d.why else waits)
+    if d.opts.headless and states.is_interactive(d.model, state):
+        why = f"{state} is interactive: a headless run does not take it"
+        return Ended(state, None, why)
+    return None
+
+
+def _walk(d: Drive) -> Ended:
+    approved: list[str] = []
+    while True:
+        d.beat.check()
+        stop = _stop_here(d)
+        if stop:
+            return replace(stop, approved=approved)
+        pipeline = states.state_pipeline(d.model, d.state)
+        visits = _ledger(d).visits()
+        by = "agent"
+        if pipeline is None:  # no work here: on at once
+            moved = states.next_state(d.model, d.state, None, visits=visits)
+        elif problem := _check(d, pipeline):  # settled: a person looks at it
+            why = f"a startup check failed: {problem}"
+            moved = states.Transition("move", NEEDS_HUMAN, why)
+            by = "check"  # the visit did not run: it goes on when it is back
+        else:
+            nxt, move = _run_visit(d, pipeline, approved)
+            if not nxt.finished:
+                return _paused(d, pipeline, nxt, approved)
+            outcome = states.outcome_of(nxt.finished)
+            moved = states.next_state(
+                d.model, d.state, outcome, visits=visits, move=move
+            )
+            if outcome != "pass":  # why the steps did not pass
+                moved = replace(moved, reason=f"{nxt.reason}; {moved.reason}")
+        assert moved.state is not None  # a states workflow never "fails"
+        _enter(d, d.state, moved.state, by, moved.reason, moved.capped)
+
+
+def _check(d: Drive, pipeline: Workflow) -> str | None:
+    """Startup checks for the agents a state runs, once per run each: a
+    state that does not run needs none of its agents. The problem, if one
+    fails."""
+    agents = set(step_agents(pipeline).values()) - d.checked
+    if agents:
+        try:
+            d.check(agents)
+        except HiveError as error:
+            return " ".join(filter(None, (str(error), error.hint)))
+        d.checked |= agents
+    return None
+
+
+def _paused(d: Drive, pipeline: Workflow, nxt: engine.Next, approved) -> Ended:
+    view = StateView(d.store, d.state, _ledger(d).last.visit)  # type: ignore[union-attr]
+    metas = [a.meta for a in view.all()]
+    asked = engine.open_questions(
+        pipeline, metas, answers=view.answers(), error_retries=d.opts.error_retries
+    )
+    reason = nxt.reason
+    if nxt.waiting and not asked:
+        reason = f"{d.state} has interactive steps: `hive work approve` skips them"
+    return Ended(d.state, None, reason, nxt.waiting, tuple(asked), approved)
+
+
+def state_vars(d: Drive, visit: int, floor: int) -> dict[str, Any]:
+    """The `state` template variable: name, visit, moves (the agent's
+    choices), and the comments made since the last agent state."""
+    model = (d.model.states or {})[d.state]
+    comments = [c for c in _comments(d) if c.number > floor]
+    return {
+        "name": d.state,
+        "visit": visit,
+        "moves": list(getattr(model, "moves", None) or []),
+        "comments": [
+            {"number": c.number, "text": c.text, "created": c.created} for c in comments
+        ],
+    }
+
+
+def carried(store: Any, state: str, visit: int, pipeline: Workflow) -> dict[str, str]:
+    """Agent step path -> its session in the state's newest earlier visit
+    that has one, where it ran the same agent."""
+    agents = step_agents(pipeline)
+    best: dict[str, tuple[tuple, str]] = {}
+    for item in store.all():
+        split = states.split_artifact_step(item.meta.step)
+        m = item.meta
+        if not split or split[0] != state or split[1] >= visit:
+            continue
+        path = split[2]
+        if not m.session_id or agents.get(path) != m.agent:
+            continue
+        rank = (split[1], m.epoch, m.round, m.attempt)
+        if path not in best or rank > best[path][0]:
+            best[path] = (rank, m.session_id)
+    return {path: session for path, (_, session) in best.items()}
+
+
+def artifact_vars(item: Artifact, path: Any) -> dict[str, Any]:
+    """One entry of the template `artifacts` variable."""
+    return {
+        "meta": item.meta.model_dump(by_alias=True),
+        "body": item.body,
+        "path": str(path),
+    }
+
+
+def retained(store: Any, model: Workflow, state: str, visit: int) -> dict[str, Any]:
+    """Template `artifacts` from every other visit of every state: by step
+    name, the newest result that counts in its visit. The current visit's
+    own results go over these (work_run._refresh)."""
+    groups: dict[tuple[str, int], list[ArtifactMeta]] = {}
+    items: dict[tuple, Artifact] = {}
+    for item in store.all():
+        split = states.split_artifact_step(item.meta.step)
+        if split and split[:2] != (state, visit):
+            meta = item.meta.model_copy(update={"step": split[2]})
+            groups.setdefault(split[:2], []).append(meta)
+            items[(split[0], split[1], *meta.key)] = item
+    latest: dict[str, tuple[tuple, Artifact]] = {}
+    for (name, number), metas in groups.items():
+        # A state since removed from the workflow keeps its artifacts in
+        # the store; they no longer count.
+        pipeline = states.state_pipeline(model, name) if known(model, name) else None
+        for m in engine.current(pipeline, metas) if pipeline else ():
+            rank = (m.created, number, m.epoch, m.round, m.attempt)
+            step = m.step.rsplit("/", 1)[-1]
+            if step not in latest or rank > latest[step][0]:
+                latest[step] = (rank, items[(name, number, *m.key)])
+    return {
+        step: artifact_vars(item, store.path_of(*item.meta.key))
+        for step, (_, item) in latest.items()
+    }
+
+
+def _chosen_move(view: StateView, pipeline: Workflow) -> str | None:
+    """The newest move among the steps' effective results: each step's
+    newest that counts (a restart drops the rest), if it passed. A failed
+    round's move never routes a later pass."""
+    latest: dict[str, ArtifactMeta] = {}
+    counted = engine.current(pipeline, [a.meta for a in view.all()])
+    for m in sorted(counted, key=lambda m: (m.epoch, m.round, m.attempt)):
+        latest[m.step] = m  # each step's effective result: its newest
+    metas = [m for m in latest.values() if m.move and m.outcome == "pass"]
+    metas.sort(key=lambda m: (m.epoch, m.created, m.round, m.attempt))
+    return metas[-1].move if metas else None
+
+
+def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
+    """Run the current state's pipeline; (its Next, the agent's move)."""
+    ledger = _ledger(d)
+    visit = ledger.last.visit  # type: ignore[union-attr]  # resolve recorded one
+    view = StateView(d.store, d.state, visit)
+    # Only states that ran work took comments: not human, pass or done.
+    floor = ledger.comments_floor(
+        lambda s: known(d.model, s) and states.state_pipeline(d.model, s) is not None
+    )
+    env = replace(
+        d.env,
+        step_agents=step_agents(pipeline),
+        step_models=models_of(pipeline),
+        sessions={},
+        artifacts_ctx={},
+        retained_ctx=retained(d.store, d.model, d.state, visit),
+        carried=carried(d.store, d.state, visit, pipeline),
+        base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor)},
+    )
+    opts = d.opts if d.first else replace(d.opts, restart_from=None)
+    d.first = False
+    nxt = d.pipeline(env, pipeline, view, opts, approved)
+    return nxt, _chosen_move(view, pipeline)

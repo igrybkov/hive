@@ -486,10 +486,12 @@ Drive tickets through agent workflows.
 │ approve    Skip a paused interactive step (recorded as passed), then continue.                   │
 │ ask        Ask the user a question (agents call this). Then stop working.                        │
 │ attach     Print the command that reopens a step's agent session as a chat.                      │
+│ comment    Leave feedback on a ticket. The next agent state gets it as input.                    │
 │ config     Show the workflow a ticket gets and why, and render every template.                   │
 │ done       End the current step (agents call this). Then stop working.                           │
 │ findings   List the run's current findings (each step's latest artifact).                        │
 │ loop       Keep N tickets in flight; start the next ready one when one ends.                     │
+│ move       Move a ticket to another state (a person's move); --force for any state.              │
 │ new        Create a ticket from an idea, then start it.                                          │
 │ next       Claim the next ready ticket and run it.                                               │
 │ resume     Continue every run in flight on this machine, one after another.                      │
@@ -504,7 +506,8 @@ Drive tickets through agent workflows.
 │ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder), or a   │
 │                  GitHub issue: gh:owner/repo#N, #N or N.                                         │
 │ --workflow -w    Workflow name.                                                                  │
-│ --headless       Run interactive steps headless too. [default: False]                            │
+│ --headless       Run interactive steps headless too (a states workflow stops instead). [default: │
+│                  False]                                                                          │
 │ --from           Rerun from this top-level step.                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work workflows --help ===
@@ -544,6 +547,7 @@ End the current step (agents call this). Then stop working.
 │ *  --verdict   Did the step's task pass? [choices: pass, fail] [required]                        │
 │    --summary   Markdown file with what you did and why.                                          │
 │    --findings  YAML or JSON list of findings.                                                    │
+│    --move      The next state, in a state with moves.                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work findings --help ===
 Usage: hive work findings [OPTIONS] [ARGS]
@@ -600,7 +604,8 @@ Create a ticket from an idea, then start it.
 │ *  IDEA --idea    The first line is the title; the rest is the body. [required]                  │
 │    --source       Where to create the ticket. [choices: local] [default: local]                  │
 │    --workflow -w  Workflow name.                                                                 │
-│    --headless     Run interactive steps headless too. [default: False]                           │
+│    --headless     Run interactive steps headless too (a states workflow stops instead).          │
+│                   [default: False]                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work stop --help ===
 Usage: hive work stop [OPTIONS] TICKET
@@ -668,6 +673,26 @@ ready.
 │    --query        Only matching tickets. Local: words, and label:NAME.                           │
 │    --interactive  Pause at interactive steps (needs-input) instead of running them headless.     │
 │                   [default: False]                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work move --help ===
+Usage: hive work move [OPTIONS] TICKET STATE
+
+Move a ticket to another state (a person's move); --force for any state.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  STATE --state    The state to move it to. [required]                                          │
+│    --force          Move it even if the state does not list it. [default: False]                 │
+│    --workflow -w    Workflow name.                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work comment --help ===
+Usage: hive work comment TICKET TEXT
+
+Leave feedback on a ticket. The next agent state gets it as input.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TEXT --text      The feedback, in plain words. [required]                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

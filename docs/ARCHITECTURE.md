@@ -69,6 +69,7 @@ hive_cli/
            validate.py + issues.py (all issues in one pass: file:line:col, path, allowed, did-you-mean)
            validate_states.py (states: targets, start, built-in names, unreachable-state warnings)
            states.py (pure next_state(): the next state from an outcome, visits and moves; state pipelines; `<state>@<visit>/` artifact keys)
+           ledger.py (pure: a states ticket's history from its `state` records: visits, the visit count since a person's move, comment floors)
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
@@ -105,9 +106,12 @@ hive_cli/
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
+            work_states.py a `states:` run: read the ticket's state, run its pipeline through work_run's loop on a
+                         per-visit StateView of the store, apply next_state, record the move; stop at a human state
+            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap
             work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow)
-            work_control.py `hive work answer|approve|stop|resume|attach|new`: record the decision, then continue via work_run
+            work_control.py `hive work answer|approve|stop|resume|attach|new|move|comment`: record the decision, then continue via work_run
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             work_backlog.py `hive work next|loop`: claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
@@ -122,7 +126,7 @@ hive_cli/
            views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
-            pane.py tab.py ticket.py work.py
+            pane.py tab.py ticket.py work.py work_board.py (work move/comment, a lazy string target on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

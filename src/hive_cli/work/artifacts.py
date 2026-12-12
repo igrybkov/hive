@@ -17,7 +17,9 @@ from .common import AgentName, Severity
 
 Outcome = Literal["pass", "fail", "error", "needs_input"]
 FindingStatus = Literal["open", "fixed", "dismissed"]
-StepKind = Literal["agent", "shell", "action", "fix", "restart"]
+StepKind = Literal["agent", "shell", "action", "fix", "restart", "state"]
+# Records that are not step results: restarts and state changes.
+RECORD_KINDS = frozenset({"restart", "state"})
 BLOCKING = frozenset({"critical", "major"})
 # Errors that fail the same way every time: retrying only burns time.
 FATAL_ERRORS = frozenset({"startup", "bad_flag"})
@@ -64,6 +66,21 @@ class Finding(FindingInput):
         )
 
 
+class StateMove(BaseModel):
+    """A state record's change (see work/ledger.py): the ticket moved from
+    one state to another, entering `to` for its `visit`-th run."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    from_: str | None = Field(default=None, alias="from")
+    to: str
+    visit: int = Field(ge=1)
+    # check: a startup check failed before the state ran; its visit goes on.
+    by: Literal["start", "agent", "human", "check"]
+    capped: bool = False
+    comments: int = Field(default=0, ge=0)  # the ticket's comments by then
+
+
 class ArtifactMeta(BaseModel):
     """Artifact frontmatter."""
 
@@ -107,6 +124,9 @@ class ArtifactMeta(BaseModel):
     fingerprint: str | None = None
     tree: str | None = None
     restart_from: str | None = None
+    # States: the agent's `hive work done --move`, and a state record's change.
+    move: str | None = None
+    state_move: StateMove | None = None
 
     @property
     def key(self) -> tuple[str, int, int]:

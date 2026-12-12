@@ -1,0 +1,12 @@
+# A headless state, then an interactive state on another agent.
+defaults:
+  agent: claude
+states:
+  build:
+    prompt: build it
+    next: chat
+  chat:
+    mode: interactive
+    agent: codex
+    prompt: talk
+    next: done
