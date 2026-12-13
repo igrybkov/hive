@@ -247,6 +247,9 @@ def drive(d: Drive) -> Ended:
     if d.opts.record:
         view, pipeline = current_view(d.store, d.model, d.ticket)
         d.opts.record(view, pipeline or d.model)
+    # Before resolve may record a newer move: a crash may have lost the
+    # last record's comment.
+    board.recover_note(d)
     resolve(d)
     d.tickets.set_state(
         d.ticket.id, d.state, marker="in-progress", workflow=d.env.workflow

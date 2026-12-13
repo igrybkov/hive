@@ -236,8 +236,8 @@ def test_in_flight_ignores_stale_and_claimless_tickets(tmp_path):
 
 
 def test_unknown_source_is_a_clear_error(tmp_path):
-    with pytest.raises(HiveError, match="unknown ticket source 'github'"):
-        work_backlog.ticket_source("github", tmp_path)
+    with pytest.raises(HiveError, match="unknown ticket source 'jira'"):
+        work_backlog.ticket_source("jira", tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -897,3 +897,60 @@ def test_next_and_loop_run_headless_unless_interactive(repo, monkeypatch, argv):
     assert asked.exit_code == 0, asked.output
     assert "Running headless" not in asked.output
     assert seen == [True, False]
+
+
+# ---------------------------------------------------------------------------
+# Picking: agent states, never human or interactive ones
+# ---------------------------------------------------------------------------
+
+STATES_BOARD = (
+    "defaults: {agent: claude}\n"
+    "states:\n"
+    "  plan: {mode: interactive, prompt: plan it, next: work}\n"
+    "  work: {prompt: do it, next: review}\n"
+    "  review: {human: true, moves: [work, done]}\n"
+)
+
+
+@pytest.fixture
+def board(repo):
+    """Ticket 1 is ready (its start, plan, is interactive); 2 is new."""
+    (repo / ".hive" / "workflows" / "sb.yml").write_text(STATES_BOARD)
+    src = work_local.LocalTickets(work_local.work_root(repo) / "tickets")
+    src.create("Second", "two")
+    return repo, src
+
+
+def _board_opts(agent):
+    return work_run.Options(workflow="sb", runners=RUNNERS, launch=agent, headless=True)
+
+
+def test_next_picks_a_local_ticket_in_an_agent_state(board):
+    repo, src = board
+    src.set_state("2", "work")
+    agent = FakeAgent()
+    report = work_backlog.run_next(repo, _board_opts(agent))
+    assert report.ticket.id == "2"
+    assert [c["step"] for c in agent.calls] == ["work"]
+    assert src.get("2").state == "review"
+    assert src.get("1").status == "ready"
+
+
+def test_next_leaves_human_and_interactive_states_alone(board):
+    repo, src = board
+    src.set_state("2", "review")
+    agent = FakeAgent()
+    assert work_backlog.run_next(repo, _board_opts(agent)) is None
+    assert agent.calls == []
+    assert src.claims("1").read() is None and src.claims("2").read() is None
+
+
+def test_unclaim_restores_the_status_it_found(board):
+    repo, src = board
+    src.set_state("2", "work", marker="needs-input")
+    claimed = claim_next(src, pick=lambda t: t.id == "2")
+    assert claimed is not None and claimed.before == "needs-input"
+    assert src.get("2").status == "in-progress"
+    work_backlog.unclaim(src, claimed)
+    assert (src.get("2").status, src.get("2").state) == ("needs-input", "work")
+    assert src.claims("2").read() is None

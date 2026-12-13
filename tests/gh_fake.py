@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -37,6 +38,10 @@ USERS = {
 }
 
 
+def _as_is(body: str) -> str:
+    return body
+
+
 class FakeGitHub:
     def __init__(self, repo: str = "acme/widgets"):
         self.repo = repo
@@ -47,7 +52,7 @@ class FakeGitHub:
         self.repo_labels: set[str] = {"bug"}
         self.calls: list[tuple[str, str]] = []  # (method, path)
         self.fail_next: dict[tuple[str, str], int] = {}  # (method, path) -> HTTP
-        self.mangle = lambda body: body  # how "GitHub" stores a new comment
+        self.mangle = _as_is  # how "GitHub" stores a new comment
         self.hide_comments = False  # a comment list that lags behind
         self._id = 2500000000
         # login -> permission (collaborators/{login}/permission); else 404.
@@ -67,6 +72,30 @@ class FakeGitHub:
 
     def bodies(self, number: int) -> list[str]:
         return [c["body"] for c in self.comments.get(number, [])]
+
+    def add_issue(self, number: int, title: str, labels=()) -> dict:
+        """Another open issue, cloned from the recorded one."""
+        issue = recorded("issue.json")
+        issue.update(
+            number=number,
+            id=3301234500 + number,
+            title=title,
+            url=f"https://api.github.com/repos/{self.repo}/issues/{number}",
+            html_url=f"https://github.com/{self.repo}/issues/{number}",
+            labels=[],
+        )
+        self.issues[number] = issue
+        for name in labels:
+            self.label(number, name, "octo")
+        return issue
+
+    def searches(self) -> list[str]:
+        """The `q` of every search call, in order."""
+        return [
+            parse_qs(urlsplit(p).query)["q"][0]
+            for m, p in self.calls
+            if m == "GET" and p.startswith("search/issues")
+        ]
 
     def labels(self, number: int) -> list[str]:
         return [label["name"] for label in self.issues[number]["labels"]]
@@ -154,6 +183,8 @@ class FakeGitHub:
         query = parse_qs(url.query)
         if (method, url.path) == ("GET", "user"):
             return dict(recorded("comment.json")["user"])  # who gh runs as
+        if (method, url.path) == ("GET", "search/issues"):
+            return self._search(query)
         parts = url.path.split("/")[3:]  # after repos/owner/name
         match method, parts:
             case "GET", ["issues"]:
@@ -205,6 +236,34 @@ class FakeGitHub:
             case "POST", ["pulls"]:
                 return self._open_pull(body)
         raise AssertionError(f"FakeGitHub has no route for {method} {path}")
+
+    def _search(self, query: dict) -> dict:
+        """`search/issues`: `repo:`, `is:issue`, `is:open`, `label:"a","b"`
+        (any of them), and free words in the title or body."""
+        assert query.get("sort") == ["created"] and query.get("order") == ["asc"]
+        words = shlex.split(query["q"][0])
+        found = []
+        for issue in self.issues.values():
+            if all(self._matches(issue, w) for w in words):
+                found.append(copy.deepcopy(issue) | {"score": 1.0})
+        found.sort(key=lambda i: i["number"])
+        size = int(query.get("per_page", ["30"])[0])
+        page = int(query.get("page", ["1"])[0])
+        out = recorded("search_issues.json")
+        out.update(total_count=len(found), items=found[(page - 1) * size : page * size])
+        return out
+
+    def _matches(self, issue: dict, word: str) -> bool:
+        key, _, value = word.partition(":")
+        if key == "repo":
+            return value == self.repo
+        if key == "is":
+            return value == "issue" or issue["state"] == value
+        if key == "label":
+            names = {x["name"] for x in issue["labels"]}
+            return bool(names & set(value.split(",")))
+        text = f"{issue['title']} {issue.get('body') or ''}".lower()
+        return word.lower() in text
 
     def _add_labels(self, number: int, names: list[str], login: str = "octo"):
         for name in names:

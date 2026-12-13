@@ -370,3 +370,75 @@ def test_an_unlabeled_new_ticket_starts_now(repo, gh):
     gh.review(gh.pulls[0]["number"], "APPROVED", "alice")
     gh.reviews[gh.pulls[0]["number"]][-1]["submitted_at"] = _ago(5)
     assert _run(repo, FakeAgent(), workflow="wait").state == "waiting"
+
+
+def test_a_removed_signal_label_re_added_by_a_non_writer_does_not_fire(repo, gh):
+    """board.yml's arch-review moves on `hive:ready-for-dev`. A writer adds
+    it and takes it off again; a reader adds it back: no signal fires."""
+    shutil.copy(STATES / "board.yml", repo / ".hive" / "workflows" / "board.yml")
+    gh.label(7, "hive:arch-review", "alice")
+    first = _run(repo, FakeAgent(), workflow="board")
+    assert first.state == "arch-review"
+    gh.label(7, "hive:ready-for-dev", "alice")
+    gh.unlabel(7, "hive:ready-for-dev", "alice")
+    gh.label(7, "hive:ready-for-dev", "mallory")
+    agent = FakeAgent()
+    report = _run(repo, agent, workflow="board")
+    assert report.state == "arch-review"
+    assert agent.calls == []
+
+
+def test_a_state_comment_lost_after_its_record_is_posted_by_the_next_run(
+    repo, gh, monkeypatch
+):
+    from hive_cli.services import work_github_states
+
+    real = work_github_states.GitHubStateTickets.post_once
+    failed = []
+
+    def post_once(self, ticket_id, kind, key, body):
+        if kind == "state" and not failed:
+            failed.append(key)
+            raise HiveError("GitHub went away")  # after the record was stored
+        return real(self, ticket_id, kind, key, body)
+
+    monkeypatch.setattr(work_github_states.GitHubStateTickets, "post_once", post_once)
+    agent = FakeAgent()
+    with pytest.raises(HiveError, match="went away"):
+        _run(repo, agent)
+    assert _markers(gh, 7, "state") == []
+    report = _run(repo, agent)
+    assert report.state == "review"
+    assert _markers(gh, 7, "state") == [{"key": failed[0]}]
+    assert any("**planning → review**" in b for b in gh.bodies(7))
+    _run(repo, agent)  # and never twice
+    assert len(_markers(gh, 7, "state")) == 1
+
+
+def test_a_lost_state_comment_is_posted_before_a_waiting_move_is_recorded(
+    repo, gh, monkeypatch
+):
+    """The crash lost planning -> review's comment; alice moved the issue on
+    before the next run. That run posts both comments."""
+    from hive_cli.services import work_github_states
+
+    real = work_github_states.GitHubStateTickets.post_once
+    failed = []
+
+    def post_once(self, ticket_id, kind, key, body):
+        if kind == "state" and not failed:
+            failed.append(key)
+            raise HiveError("GitHub went away")
+        return real(self, ticket_id, kind, key, body)
+
+    monkeypatch.setattr(work_github_states.GitHubStateTickets, "post_once", post_once)
+    agent = FakeAgent()
+    with pytest.raises(HiveError, match="went away"):
+        _run(repo, agent)
+    gh.unlabel(7, "hive:review", "alice")
+    gh.label(7, "hive:development", "alice")
+    _run(repo, agent)
+    keys = [m["key"] for m in _markers(gh, 7, "state")]
+    assert failed[0] in keys
+    assert any("**planning → review**" in b for b in gh.bodies(7))
+    assert any("**review → development**" in b for b in gh.bodies(7))

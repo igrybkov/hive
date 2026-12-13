@@ -126,8 +126,15 @@ class BacklogSource(TicketSource, Protocol):
 
     def admission(self) -> AbstractContextManager[object]:
         """Held while a runner counts the runs in flight and claims more, so
-        two loops with `--max N` never both see a free slot and start 2N."""
+        two loops with `--max N` never both see a free slot and start 2N.
+        GitHub has none yet (a no-op): across hosts `--max` can overshoot."""
         ...
+
+    # Optional, looked up with getattr (GitHub has them, local tickets not):
+    #   refresh() -> None: forget the cached search; the next list() asks
+    #     the source again (one search per loop pass).
+    #   answered(ticket_id) -> bool: a needs-input ticket whose question
+    #     has a settled reply, so a runner may continue it.
 
 
 @dataclass(frozen=True)
@@ -190,9 +197,16 @@ class ClaimStore(Protocol):
 
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
         """Write a claim for `owner`; raises ClaimTaken when someone else
-        holds a live one. Local claims let `owner` take its own live claim
-        again (backlog mode hands a claim to its run that way); GitHub
-        claims do not yet."""
+        holds a live one. `owner` may take its own live claim again: it is
+        extended (backlog mode hands a claim to its run that way)."""
+        ...
+
+    def hand_over(
+        self, claim: Claim, owner: str, step: str, ttl: float, extra: dict[str, str]
+    ) -> Claim:
+        """Give `claim` to `owner` (a chat takes a run's claim, `done` takes
+        the chat's). Raises ClaimTaken when `claim.owner` does not hold the
+        ticket now. Two hand-overs of one claim never both win."""
         ...
 
     def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim: ...

@@ -130,7 +130,7 @@ def take(
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     """
     from ..services import work_chat, work_run
 
@@ -174,7 +174,7 @@ def release(
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     """
     from ..services import work_chat
 

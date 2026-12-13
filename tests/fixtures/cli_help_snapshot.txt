@@ -500,13 +500,13 @@ Drive tickets through agent workflows.
 │ config      Show the workflow a ticket gets and why, and render every template.                  │
 │ done        End the current step (agents call this). Then stop working.                          │
 │ findings    List the run's current findings (each step's latest artifact).                       │
-│ loop        Keep N tickets in flight; start the next ready one when one ends.                    │
+│ loop        Keep N tickets in flight; start the next one when one ends.                          │
 │ move        Move a ticket to another state (a person's move); --force for any state.             │
 │ new         Create a ticket from an idea, then start it.                                         │
-│ next        Claim the next ready ticket and run it.                                              │
+│ next        Claim the next ticket a worker may take and run it.                                  │
 │ plugin-dir  Print the folder of hive's Claude Code plugin (for --plugin-dir).                    │
 │ release     Give back an interactive state a chat session took.                                  │
-│ resume      Continue every run in flight on this machine, one after another.                     │
+│ resume      Continue every run in flight, one after another.                                     │
 │ schema      Print the workflow JSON Schema.                                                      │
 │ show        Show every artifact of a ticket's run, oldest first.                                 │
 │ status      List this repo's runs: status, last step, cost, and who runs them.                   │
@@ -644,12 +644,17 @@ Skip a paused interactive step (recorded as passed), then continue.
 │ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work resume --help ===
-Usage: hive work resume
+Usage: hive work resume [OPTIONS]
 
-Continue every run in flight on this machine, one after another.                                    
+Continue every run in flight, one after another.                                                    
 
 Picks in-progress tickets whose runner is gone (a crash or a reboot) and runs them headless,        
-interactive steps too. Paused, stopped, failed and needs-human runs wait for you.
+interactive steps too. Paused, stopped, failed and needs-human runs wait for you. With --source     
+github: origin's issues, and also needs-input ones whose question has a settled reply.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ --source  Ticket source: local (default) or github (origin's issues).                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work attach --help ===
 Usage: hive work attach [OPTIONS] TICKET
 
@@ -663,30 +668,33 @@ Print the command that reopens a step's agent session as a chat.
 === hive work next --help ===
 Usage: hive work next [OPTIONS]
 
-Claim the next ready ticket and run it.                                                             
+Claim the next ticket a worker may take and run it.                                                 
 
-The claim is read back, so two runners never take the same ticket: the one that lost moves on to the
-next ready ticket.
+It takes ready tickets, tickets in a headless agent state, and (on GitHub) needs-input tickets whose
+question has a settled reply; never human or interactive states. The claim is read back, so two     
+runners never take the same ticket: the one that lost moves on to the next.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ --source       Ticket source (default: local).                                                   │
-│ --query        Only matching tickets. Local: words, and label:NAME.                              │
+│ --source       Ticket source: local (default) or github (origin's issues).                       │
+│ --query        Only matching tickets. Local: words, and label:NAME. GitHub: a search string.     │
 │ --interactive  Pause at interactive steps (needs-input) instead of running them headless.        │
 │                [default: False]                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work loop --help ===
 Usage: hive work loop --max INT [OPTIONS]
 
-Keep N tickets in flight; start the next ready one when one ends.                                   
+Keep N tickets in flight; start the next one when one ends.                                         
 
-Runs counted at the ticket source take slots too, wherever they run. Stops when no ready ticket is  
-left. Ctrl+C (or hive work stop on any of its tickets) stops every run: the tickets go back to      
-ready.
+Picks tickets as hive work next does. Runs counted at the ticket source take slots too, wherever    
+they run. On GitHub the count comes from the same search (with --query, only matching tickets       
+count), and two loops on two machines can overshoot N for a moment. Stops when no ticket is left to 
+take. Ctrl+C (or hive work stop on any of its tickets) stops every run: the tickets go back to what 
+they were.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  --max          How many runs to keep in flight. [required]                                    │
-│    --source       Ticket source (default: local).                                                │
-│    --query        Only matching tickets. Local: words, and label:NAME.                           │
+│    --source       Ticket source: local (default) or github (origin's issues).                    │
+│    --query        Only matching tickets. Local: words, and label:NAME. GitHub: a search string.  │
 │    --interactive  Pause at interactive steps (needs-input) instead of running them headless.     │
 │                   [default: False]                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -716,7 +724,7 @@ Usage: hive work take [OPTIONS] TICKET
 Take a ticket's interactive state into this chat session.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket     Ticket reference: local:ID. [required]                                    │
+│ *  TICKET --ticket     Ticket reference: local:ID, #N or gh:owner/repo#N. [required]             │
 │    --workflow -w       Workflow name.                                                            │
 │    --force --no-force  Take over another chat's live take of the state. [default: False]         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -726,7 +734,7 @@ Usage: hive work release --take STR TICKET
 Give back an interactive state a chat session took.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │ *  --take           The id hive work take printed. [required]                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work plugin-dir --help ===

@@ -92,24 +92,32 @@ class GitHubStateTickets(work_github.GitHubTickets):
     def _state_of(self, labels: tuple[str, ...], number: int) -> str | None:
         held = [label for label in labels if label in self._labels]
         if len(held) > 1:  # two at once: the newest added wins
-            newest = self._newest(number)
-            seen = {
-                label: newest[label][0]
-                for label in held
-                if label in newest and newest[label][1]["event"] == "labeled"
-            }
-            if len(seen) < len(held):  # an addition is not listed yet: never guess
+            newest = self.newest_label(str(number), held)
+            if newest is None:  # an addition is not listed yet: never guess
                 raise HiveError(
                     f"#{number} has state labels {', '.join(held)} and GitHub "
                     "does not list which came last yet",
                     hint="run again in a moment, or remove one of the labels",
                 )
-            held = [max(seen, key=seen.__getitem__)]
+            held = [newest]
         return self._labels[held[0]] if held else None
 
-    def _raw_labels(self, ticket_id: str) -> list[str]:
+    def raw_labels(self, ticket_id: str) -> list[str]:
         data = self.gh.api("GET", f"repos/{self.repo}/issues/{ticket_id}")
         return [label["name"] for label in data.get("labels") or ()]
+
+    _raw_labels = raw_labels
+
+    def newest_label(self, ticket_id: str, labels: list[str]) -> str | None:
+        """Of `labels` (all on the issue), the one added last; None while
+        GitHub does not list the addition of each yet."""
+        newest = self._newest(ticket_id)
+        seen = {
+            label: newest[label][0]
+            for label in labels
+            if label in newest and newest[label][1]["event"] == "labeled"
+        }
+        return max(seen, key=seen.__getitem__) if len(seen) == len(labels) else None
 
     def _delete_label(self, ticket_id: str, label: str) -> None:
         base = f"repos/{self.repo}/issues/{ticket_id}/labels"
@@ -144,10 +152,22 @@ class GitHubStateTickets(work_github.GitHubTickets):
         if not any(label in self._labels for label in labels):
             super().set_status(ticket_id, status, workflow=workflow)
             return
-        want = None if status == "ready" else LABEL_PREFIX + status
+        self.set_marker(ticket_id, None if status == "ready" else status, labels)
+
+    def set_marker(
+        self,
+        ticket_id: str,
+        marker: TicketStatus | None,
+        labels: list[str],
+        states: frozenset[str] = frozenset(),
+    ) -> None:
+        """Only hive's marker label changes (None: no marker); a state label
+        stays. `labels`: the issue's labels now; `states`: state labels
+        beside the bound ones (a backlog knows every workflow's)."""
+        want = LABEL_PREFIX + marker if marker else None
+        keep = states | set(self._labels)
         for label in labels:
-            marker = work_github.status_label(label) and label not in self._labels
-            if marker and label != want:
+            if work_github.status_label(label) and label not in keep and label != want:
                 self._delete_label(ticket_id, label)
         if want and want not in labels:
             self._add_label(ticket_id, want)

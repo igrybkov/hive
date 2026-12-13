@@ -197,3 +197,24 @@ def test_resume_command_recovers_a_run_headless(repo, monkeypatch):
     assert result.exit_code == 0, result.output
     assert [c["step"] for c in fake.calls] == ["plan", "implement"]
     assert _ticket(repo).status == "done"
+
+
+def test_cli_resume_takes_source(repo, monkeypatch):
+    from hive_cli.services import work_control
+
+    seen = []
+
+    def resume_all(root, options, source=None):
+        seen.append(source)
+        return []
+
+    monkeypatch.setattr(work_control, "resume_all", resume_all)
+    runner = CycloptsTestRunner()
+    assert runner.invoke(app, ["work", "resume", "--source", "github"]).exit_code == 0
+    assert runner.invoke(app, ["work", "resume"]).exit_code == 0
+    assert seen == ["github", None]
+
+
+def test_cli_resume_reports_a_source_error(repo):
+    result = CycloptsTestRunner().invoke(app, ["work", "resume", "--source", "jira"])
+    assert result.exit_code == 1 and "unknown ticket source 'jira'" in result.output

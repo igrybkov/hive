@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,14 @@ import pytest
 
 if TYPE_CHECKING:
     from cyclopts import App
+
+
+def pytest_configure(config):
+    """Started with SIGINT ignored (a background job, a runner that starts
+    tests detached), Python installs no Ctrl+C handler, and the tests that
+    send SIGINT to themselves would see nothing. Put Python's own back."""
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 @dataclass

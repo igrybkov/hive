@@ -111,6 +111,24 @@ class Gh:
         pages = self._run([*argv, "--paginate", "--slurp"]) or []
         return [item for page in pages for item in page]
 
+    def search(self, q: str, page: int = 1) -> list[dict[str, Any]]:
+        """One page of `search/issues` (100, oldest first): one spawn."""
+        path = (
+            f"search/issues?q={quote(q, safe='')}&sort=created&order=asc&per_page=100"
+        )
+        if page > 1:
+            path += f"&page={page}"
+        try:
+            data = self.api("GET", path)
+        except GhError as exc:
+            if exc.status == 422:
+                raise HiveError(
+                    f"GitHub refused the search {q!r}: {exc}",
+                    hint="narrow it with --query",
+                ) from exc
+            raise
+        return list((data or {}).get("items") or [])
+
     def graphql(self, query: str, **variables: str) -> Any:
         argv = ["gh", "api", "graphql", "-f", f"query={query}"]
         for key, value in variables.items():
@@ -196,7 +214,15 @@ class GitHubTickets:
             source=self.name,
         )
 
+    def from_issue(self, data: dict[str, Any]) -> Ticket:
+        """A ticket from an issue as the API sends it (a search hit too)."""
+        return self._ticket(data)
+
     def get(self, ticket_id: str) -> Ticket:
+        return self.get_issue(ticket_id)[0]
+
+    def get_issue(self, ticket_id: str) -> tuple[Ticket, bool]:
+        """(the ticket, whether the issue is open)."""
         data = self.gh.api("GET", f"repos/{self.repo}/issues/{ticket_id}")
         if not isinstance(data, dict) or "number" not in data:
             raise HiveError(f"no issue {ticket_id} in {self.repo}")
@@ -205,7 +231,7 @@ class GitHubTickets:
                 f"#{ticket_id} in {self.repo} is a pull request, not an issue",
                 hint="hive work takes issues as tickets",
             )
-        return self._ticket(data)
+        return self._ticket(data), data.get("state", "open") == "open"
 
     def set_status(
         self, ticket_id: str, status: TicketStatus, *, workflow: str | None = None

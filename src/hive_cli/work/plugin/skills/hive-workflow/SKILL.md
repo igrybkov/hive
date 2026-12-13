@@ -97,6 +97,9 @@ chat or a pane again.
    - Feedback: `hive work comment <ref> "<feedback>"`. Then, if the user
      sends it back, `hive work move <ref> <state>`. The next agent state
      gets the comments as input.
+   - A GitHub ticket (`#10`, `gh:owner/repo#10`): `move` and `comment`
+     take local tickets only for now. Tell the user to change the state
+     label on the issue (the error names the labels) or to comment there.
 4. If the ticket moved to a state hive runs, go to section 2 again.
 
 ### "waits for an answer": a step asked a question
@@ -108,13 +111,17 @@ the background (it resumes the step that asked):
 hive work answer <ref> "<the answer>"
 ```
 
+On a GitHub ticket, tell the user to reply to hive's question comment on
+the issue instead: once the reply is quiet, the next run takes it as the
+answer.
+
 When it ends, tell the user where the run stopped, then go to section 2
 again.
 
 ### "a headless state", "run first", "not a local ticket" or "has no states"
 
-A GitHub ticket (`#10`) and a workflow without states cannot be taken into
-the chat yet. hive runs them like a headless state.
+A workflow without states cannot be taken into the chat. hive runs it
+like a headless state.
 
 Start the run in the background (the Bash tool's background mode), so the
 chat stays free:

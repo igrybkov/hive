@@ -1,0 +1,15 @@
+# A GitHub board a chat starts: planning is interactive (a chat takes it),
+# review waits for a person, development runs headless.
+defaults:
+  agent: claude
+states:
+  planning:
+    mode: interactive
+    prompt: "Plan {{ ticket.title }} with me"
+    next: review
+  review:
+    human: true
+    moves: [planning, development]
+  development:
+    prompt: "Implement {{ ticket.title }}"
+    next: done

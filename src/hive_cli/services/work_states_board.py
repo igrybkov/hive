@@ -13,6 +13,8 @@ its Drive; each one does nothing for a source without the optional method
   since the ticket entered it.
 - `note`: one comment per recorded state change: the decision, the
   summary of the visit that ended, and what the next state needs.
+  `recover_note` posts the last record's comment when a crash between
+  the record and the post lost it.
 - `post_questions`: a paused step's question as a comment; a writer's
   reply answers it (work/feedback.py).
 """
@@ -126,6 +128,24 @@ def note(d: Any, frm: str, to: str, by: str, why: str) -> None:
     summary = _summary(items, ledger) if by == "agent" else None
     body = feedback.state_note(ledger.seq, frm, to, why, summary, _needs(d, to))
     post(d.ticket.id, "state", ledger.seq, body)
+
+
+def recover_note(d: Any) -> None:
+    """The last record's comment, if it never got posted (post_once skips
+    one that exists). The `why` is in the record's body: `frm -> to: why`."""
+    if getattr(d.tickets, "post_once", None) is None:
+        return
+    items = d.store.all()
+    ledger = Ledger(a.meta for a in items if a.meta.step == STATE_STEP)
+    last = ledger.last
+    if last is None or last.by == "start" or last.from_ is None:
+        return
+    record = next(
+        a for a in items if a.meta.step == STATE_STEP and a.meta.attempt == ledger.seq
+    )
+    line = (feedback.summary_of(record.body) or "").splitlines()[0:1]
+    why = line[0].partition(": ")[2] if line else ""
+    note(d, last.from_, last.to, last.by, why)
 
 
 def post_questions(d: Any, state: str, visit: int, questions) -> None:
