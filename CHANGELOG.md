@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.14.0 (2026-12-13)
+
+### Features
+
+- **work**: Take GitHub tickets in backlog, resume and chat by claim owner
+  ([#33](https://github.com/igrybkov/hive/pull/33),
+  [`41bc0de`](https://github.com/igrybkov/hive/commit/41bc0de746a053c98756b01a9eb10ff730646f87))
+
+
 ## v0.13.0 (2026-12-12)
 
 ### Features

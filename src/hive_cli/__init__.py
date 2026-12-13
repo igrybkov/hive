@@ -1,3 +1,3 @@
 """Hive - Multi-agent worktree management CLI."""
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
