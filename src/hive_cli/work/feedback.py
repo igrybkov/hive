@@ -111,6 +111,21 @@ def _window(after: list[Remark]) -> tuple[list[Remark], bool]:
     return replies, False
 
 
+def settled(remarks: Iterable[Remark], *, quiet: float, now: float) -> bool:
+    """Did writers reply to hive's newest question, the newest reply at
+    least `quiet` seconds ago? (A later state comment: nothing is asked.)"""
+    ordered = sorted(remarks, key=lambda r: r.id)
+    for index in range(len(ordered) - 1, -1, -1):
+        found = _marker(ordered[index])
+        if not (found and found[0] in _CLOSERS):
+            continue
+        if found[0] != "question":
+            return False
+        replies, _ = _window(ordered[index + 1 :])
+        return bool(replies) and now - _seconds(replies[-1].created) >= quiet
+    return False
+
+
 def replies(remarks: Iterable[Remark]) -> frozenset[int]:
     """The ids of every writer's reply in a question's window, answered or
     not yet: an answer, never feedback as well."""

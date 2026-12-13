@@ -192,12 +192,10 @@ def run_dir_for(ticket: str | None, main_repo: Path | None) -> Path:
         )
     if main_repo is None:
         raise HiveError("not inside a git repository")
-    if ref.startswith(("gh:", "#")):
-        raise HiveError(
-            f"{ref}: only local runs can be read here so far",
-            hint="a GitHub run's artifacts are comments on its issue and pull "
-            "request; inside a step, the runner's mirror is used",
-        )
+    if ref.startswith(("gh:", "#")):  # a bare id stays a local ticket
+        from . import work_sources  # GitHub refs only: keep `done` light
+
+        return work_sources.run_dir_of(ref, main_repo)
     from ..config import get_settings
 
     cfg = get_settings().work.checked()

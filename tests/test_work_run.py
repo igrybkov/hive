@@ -302,6 +302,9 @@ class TestCommands:
         assert any_.exit_code == 1 and "F1" in any_.output
         shown = runner.invoke(app, ["work", "show", "local:1"])
         assert "## implement  round 1, attempt 1: pass" in shown.output
+        bare = runner.invoke(app, ["work", "show", "1"])  # a bare id is local
+        assert bare.exit_code == 0, bare.output
+        assert "## implement  round 1, attempt 1: pass" in bare.output
         status = runner.invoke(app, ["work", "status"])
         assert "local:1" in status.output and "done" in status.output
 

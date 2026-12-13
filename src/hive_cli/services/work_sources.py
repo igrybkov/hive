@@ -6,7 +6,8 @@ store and forge, chosen from the ticket ref and `work.artifacts.backend`.
                            `local` or `forge` store
 
 A GitHub ticket's store also takes answers from the issue's reply
-comments (`TicketAnswers`) on a `states:` workflow.
+comments (`TicketAnswers`) on a `states:` workflow. `github_backlog`
+builds the GitHub source for backlog mode (`--source github`).
 
 The `forge` store keeps a mirror in `<worktree>/.work/artifacts/`. It is a
 cache, the forge is the truth. Agents read the mirror (`hive work findings`
@@ -15,8 +16,11 @@ inside a step) without any forge credentials.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
+import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -26,7 +30,7 @@ from typing import Any
 from .. import git
 from ..config import get_settings
 from ..core.errors import HiveError
-from ..git import github
+from ..git import github, worktree_paths
 from ..work import artifacts as art
 from ..work import render
 from ..work.common import parse_duration
@@ -34,14 +38,17 @@ from ..work.ports import ClaimStore, Forge, Ticket, TicketSource
 from . import (
     handoffs,
     work_github,
+    work_github_backlog,
     work_github_claims,
     work_github_states,
     work_local,
+    work_pick,
     work_s3,
 )
 from . import tickets as ticket_refs
 
 MIRROR = ".work/artifacts"
+COPY_TTL = 3600.0  # seconds a `show` copy of forge artifacts is kept
 
 # (worktree, branch) -> (store, run dir: where steps find artifacts as
 # files). The store is an ArtifactStore with path_of(); put_status() too
@@ -235,10 +242,7 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
 
     def _github_store(wt: Path, branch: str):
         if backend == "s3":
-            raise HiveError(
-                "the s3 artifact store takes local tickets for now",
-                hint="use backend: local or forge for GitHub tickets",
-            )
+            raise _S3_GITHUB
         if backend == "local":
             run_dir = root / "runs" / f"gh-{repo_key(repo)}-{ref.number}"
             return work_local.LocalStore(run_dir), run_dir
@@ -262,6 +266,59 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
     )
 
 
+_S3_GITHUB = HiveError(
+    "the s3 artifact store takes local tickets for now",
+    hint="use backend: local or forge for GitHub tickets",
+)
+
+
+def github_backlog(main_repo: Path) -> work_github_backlog.GitHubBacklog:
+    """origin's issues as a backlog source."""
+    cfg = get_settings().work.checked()
+    if cfg.artifacts.backend == "s3":
+        raise _S3_GITHUB  # every run would fail on it: say so before claiming
+    repo = origin_repo(main_repo)
+    if not repo:
+        raise HiveError(
+            "--source github: origin is not a GitHub repository",
+            hint="run it in a clone of the GitHub repo whose issues to take",
+        )
+    gh = work_github.Gh(main_repo)
+    overrides = {state: s.label for state, s in cfg.state_labels.items()}
+    tickets = work_github_states.GitHubStateTickets(gh, repo, overrides)
+    return work_github_backlog.GitHubBacklog(
+        gh,
+        repo,
+        tickets,
+        claims_gh=work_github.Gh(main_repo),
+        search_labels=work_pick.search_labels(main_repo, tickets.label_of),
+        state_labels=work_pick.state_labels(main_repo, tickets.label_of),
+        quiet=parse_duration(cfg.answer_quiet_period),
+        recorded=lambda ticket: _recorded_workflow(gh, repo, ticket, main_repo),
+    )
+
+
+def _recorded_workflow(
+    gh: work_github.Gh, repo: str, ticket: Ticket, main_repo: Path
+) -> str | None:
+    """The workflow of a GitHub ticket's newest artifact, read from the
+    store its runs use: the local run folder, or (forge) the issue's
+    comments and those of its branch's pull requests, as a run reads them."""
+    backend, root = _backend(main_repo)
+    if backend == "forge":
+        branch = ticket_branch("github", ticket.ref, ticket.id, ticket.title, main_repo)
+        forge = work_github.GitHubForge(gh, origin_repo(main_repo) or repo)
+        store: Any = work_github.ForgeStore(
+            gh, repo, int(ticket.id), lambda: forge.prs(branch)
+        )
+    else:
+        store = work_local.LocalStore(
+            root / "runs" / f"gh-{repo_key(repo)}-{ticket.id}"
+        )
+    latest = max(store.all(), key=lambda a: a.meta.created, default=None)
+    return latest.meta.workflow if latest else None
+
+
 def ticket_branch(
     source: str, ref: str, ticket_id: str, title: str, main_repo: Path
 ) -> str:
@@ -277,6 +334,60 @@ def ticket_branch(
     prefix = render.branch_prefix(source, ticket_id, scope)
     found = sorted(b for b in git.get_all_branches(main_repo) if b.startswith(prefix))
     return found[0] if found else render.branch_name(source, ticket_id, title, scope)
+
+
+def run_dir_of(ref: str, main_repo: Path) -> Path:
+    """Where a GitHub ticket's artifacts are files on this machine: the run
+    folder (`local` store), or the mirror in the ticket's worktree (`forge`
+    store), with no GitHub call. A forge ticket with no worktree here (a
+    fresh clone, a run elsewhere) is read from its comments into a copy."""
+    try:
+        parsed = ticket_refs.parse_ref(ref)
+    except HiveError:
+        raise HiveError(
+            f"not a ticket reference: {ref!r}",
+            hint="use local:<id>, gh:owner/repo#N, #N or N",
+        ) from None
+    origin = origin_repo(main_repo)
+    repo = canonical(parsed.repo) if parsed.repo else origin
+    if not repo:
+        raise HiveError(
+            f"#{parsed.number}: origin is not a GitHub repository",
+            hint="name the repo: gh:owner/repo#N",
+        )
+    backend, root = _backend(main_repo)
+    if backend != "forge":
+        return root / "runs" / f"gh-{repo_key(repo)}-{parsed.number}"
+    gh_ref = f"gh:{repo}#{parsed.number}"
+    branch = ticket_branch("github", gh_ref, str(parsed.number), "", main_repo)
+    mirror = worktree_paths.compute_worktree_path(branch, main_repo) / MIRROR
+    if mirror.is_dir():
+        return mirror
+    return _forge_copy(repo, parsed.number, main_repo, root / "forge-copies")
+
+
+def _forge_copy(repo: str, number: int, main_repo: Path, under: Path) -> Path:
+    """The forge artifacts of an issue and its branch's pull requests,
+    written into a folder of this call's own under `under` (read only on
+    GitHub). Copies older than COPY_TTL are removed, never a fresh one,
+    so a concurrent reader keeps its copy."""
+    gh = work_github.Gh(main_repo)
+    issue = gh.api("GET", f"repos/{repo}/issues/{number}")
+    ref = f"gh:{repo}#{number}"
+    title = issue.get("title") or ""
+    branch = ticket_branch("github", ref, str(number), title, main_repo)
+    forge = work_github.GitHubForge(gh, origin_repo(main_repo) or repo)
+    store = work_github.ForgeStore(gh, repo, number, lambda: forge.prs(branch))
+    under.mkdir(parents=True, exist_ok=True)
+    for old in under.iterdir():
+        with contextlib.suppress(OSError):  # another call may remove it first
+            if old.stat().st_mtime < time.time() - COPY_TTL:
+                shutil.rmtree(old, ignore_errors=True)
+    copy = Path(tempfile.mkdtemp(prefix=f"gh-{repo_key(repo)}-{number}-", dir=under))
+    local = work_local.LocalStore(copy)
+    for artifact in store.all():
+        local.put(artifact, store.log(*artifact.meta.key))
+    return copy
 
 
 def open_ticket(ref: str, main_repo: Path) -> Sources:

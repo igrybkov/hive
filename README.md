@@ -598,20 +598,44 @@ refused. A passed check is remembered in
 
 #### Backlog mode
 
-`hive work next` claims the first ready ticket and runs it. `--query`
-narrows the pick: for local tickets, every word must appear in the title or
-body, and `label:NAME` needs that label. A claim is read back after it is
-written, so two runners never take the same ticket. The one that lost moves
-on to the next ready ticket.
+`hive work next` claims the first ticket a worker may take and runs it:
+a ready ticket, a `states:` ticket in an agent state that is not
+interactive (with no hive marker on it), or, on GitHub, a needs-input
+ticket whose question has a settled reply. It never takes a ticket in a
+human or interactive state, or one that is in progress, failed, done or
+needs-human. `--query` narrows the pick: for local tickets, every word
+must appear in the title or body, and `label:NAME` needs that label. A
+claim is read back after it is written, so two runners never take the
+same ticket. The one that lost moves on to the next ticket.
 
 `hive work loop --max N` keeps N tickets in flight. When one ends, it starts
-the next ready ticket. It counts runs at the ticket source, so runs started
+the next one. It counts runs at the ticket source, so runs started
 elsewhere take slots too. When those hold every slot, the loop checks the
-source again every 15 s. It stops when no ready ticket is left. Ctrl+C
+source again every 15 s. It stops when no ticket is left to take. Ctrl+C
 stops every run like `hive work stop`: it kills their agents, releases the
-claims and puts the tickets back to ready. `hive work stop` on any ticket the
-loop runs stops the whole loop the same way. Backlog mode takes local
-tickets for now.
+claims and puts the tickets back to what they were. `hive work stop` on any
+ticket the loop runs stops the whole loop the same way. A ticket the loop
+ran is not picked again until its status or labels change.
+
+`--source github` takes origin's issues instead of local tickets (on
+`next`, `loop` and `resume`; the default stays local). Each loop pass makes
+one GitHub search for open issues with `hive:ready`, `hive:in-progress`,
+`hive:needs-input`, or the label of a headless agent state of any
+workflow, oldest first, 100 per page; when a full page holds nothing to
+take, the next pass reads the next page, so a loop looks at every match
+before it stops. Runs in flight on pages it already read keep their slots,
+and after a run from a later page the loop reads the first page again
+before it stops. `--query` adds GitHub search terms. A
+fresh issue with no hive label is never picked: add `hive:ready`. The
+in-flight count comes from the same search, so with `--query` only
+matching issues count. There is no admission lock across machines yet:
+claims stay strict per ticket, but two loops on two machines can overshoot
+`--max` for a moment. The search index can lag by seconds; every claim
+reads the issue again before it counts.
+
+`hive work resume --source github` continues origin's in-progress issues
+whose run is gone (its claim expired, or its process died on this
+machine), and needs-input issues whose question has a settled reply.
 
 Both commands run unattended, so they are headless by default: interactive
 steps run without a pane, and the first line says so. Pass `--interactive`
@@ -890,9 +914,13 @@ per state change: the decision, the summary of the visit that ended, and
 what the next state needs. A states run posts no per-run status comment.
 With `backend: forge`, step results are still stored as comments.
 
-For now `hive work take`, `next`, `loop`, `resume`, `answer`, `move` and
-`comment` take local tickets only; on GitHub, people label and comment on
-the issue itself and rerun `hive work gh:owner/repo#N`.
+`hive work take`, `done --ticket`, `release`, `next`, `loop` and `resume`
+take GitHub tickets (the last three with `--source github`). `answer`,
+`move`, `comment`, `approve`, `stop` and `attach` take local tickets only
+for now; on GitHub, people label, comment and reply on the issue itself.
+`hive work show` and `findings` read a GitHub ticket's artifacts from its
+run folder, or with `backend: forge` from the copy in its worktree; with
+no worktree on this machine, they read the issue's and its PRs' comments.
 
 Validation checks that every target names a state, that `start` exists,
 that `on:` on an agent state has only `pass` and `fail`, and that a human
@@ -927,7 +955,8 @@ The skill holds no state: it only calls hive commands.
   records the result as the step's artifact, and moves the ticket on when
   the state is finished.
 - At a human state, it shows what needs review and records your answer
-  with `hive work move` or `hive work comment`.
+  with `hive work move` or `hive work comment`. On a GitHub ticket it asks
+  you to change the state label or comment on the issue instead.
 
 A take holds the ticket's claim for the chat, so no runner runs the state
 twice. The claim has no process behind it: only its expiry (8 hours) or
@@ -936,7 +965,11 @@ it. A second take of a live take fails; `hive work take <ticket> --force`
 takes it over, for example from a new session. The earlier chat's take id
 then stops working, so its late `done` is refused. An expired take is
 taken over without `--force`. A take runs no step: a state's headless
-steps run first, in the background run.
+steps run first, in the background run. On a GitHub ticket the claim is a
+comment on the issue: `done` and `release` find it by its owner from
+their own process, so they work in a new shell or session. `take`
+creates the ticket's worktree when it is missing; `done` and `release`
+need it.
 
 #### Templates
 

@@ -10,6 +10,7 @@ from hive_cli.services import work_github as wg
 from hive_cli.services import work_github_claims as wc
 from hive_cli.services import work_local
 from hive_cli.work import comments
+from hive_cli.work.ports import Claim, ClaimTaken
 
 REPO = "acme/widgets"
 STARTED = "Mon Dec 10 09:00:00 2026"
@@ -237,3 +238,151 @@ def test_read_back_that_never_shows_our_claim_fails_closed(gh):
         with pytest.raises(HiveError, match="did not show this run's claim"):
             _claims(sleep=lambda s: None).acquire(owner, "start", 60)
     assert gh.comments.get(7, []) == []  # both deleted their posts
+
+
+# ---------------------------------------------------------------------------
+# Claims by owner: a fresh process finds its own claim comment
+# ---------------------------------------------------------------------------
+
+
+def test_a_fresh_instance_renews_and_releases_by_owner(gh):
+    claim = _claims().acquire("box:42:r1", "start", 60)
+    other = _claims(Clock(1010.0))
+    renewed = other.renew(claim, 60, step="implement")
+    assert renewed.expires == 1070.0
+    assert _claim_markers(gh)[0]["step"] == "implement"
+    _claims().release(renewed)
+    assert _claim_markers(gh) == [{}]
+    assert gh.count("POST", "/comments$") == 1
+
+
+def test_acquire_by_the_holder_extends_in_place(gh):
+    _claims().acquire("box:42:r1", "start", 60)
+    again = _claims(Clock(1030.0)).acquire("box:42:r1", "start", 60)
+    assert again.expires == 1090.0
+    (data,) = _claim_markers(gh)
+    assert data["expires"] == 1090.0
+    assert gh.count("POST", "/comments$") == 1
+
+
+def test_hand_over_from_a_fresh_instance_moves_the_claim(gh):
+    claim = _claims().acquire("box:42:r1", "start", 60)
+    mine = _claims().hand_over(claim, "box:chat:abc", "plan", 600, {"mode": "chat"})
+    assert mine.owner == "box:chat:abc" and mine.extra["mode"] == "chat"
+    assert [d["owner"] for d in _claim_markers(gh)] == ["box:chat:abc"]
+    assert _claims().read().owner == "box:chat:abc"
+    renewed = _claims(Clock(1100.0)).renew(mine, 60)
+    assert renewed.owner == "box:chat:abc"
+
+
+def test_hand_over_refuses_another_owners_claim(gh):
+    _claims().acquire("other:1:r0", "start", 60)
+    mine = Claim(owner="box:42:r1", step="start", expires=1060.0)
+    with pytest.raises(ClaimTaken, match="held by other:1:r0"):
+        _claims().hand_over(mine, "box:chat:abc", "plan", 600, {})
+    assert [d["owner"] for d in _claim_markers(gh)] == ["other:1:r0"]
+
+
+def test_two_hand_overs_racing_one_wins(gh, monkeypatch):
+    """B posts between A's check and A's post: exactly one wins, and the
+    loser's comment is gone."""
+    claim = _claims().acquire("box:chat:t1", "plan", 600)
+    a, b = _claims(), _claims()
+    real_create = wg.Comments.create
+    calls = []
+
+    def create(self, number, body):
+        calls.append(body)
+        if len(calls) == 1:
+            monkeypatch.setattr(wg.Comments, "create", real_create)
+            b.hand_over(claim, "box:2:release", "plan", 60, {})  # B first
+        return real_create(self, number, body)
+
+    monkeypatch.setattr(wg.Comments, "create", create)
+    with pytest.raises(ClaimTaken):
+        a.hand_over(claim, "box:1:done", "plan", 60, {})
+    assert [d["owner"] for d in _claim_markers(gh)] == ["box:2:release"]
+
+
+def test_hand_over_of_an_expired_unreplaced_chat_claim_works(gh):
+    claim = _claims().acquire("box:chat:abc", "plan", 60)
+    late = _claims(Clock(5000.0))
+    mine = late.hand_over(claim, "box:9:done", "plan", 60, {})
+    assert mine.owner == "box:9:done"
+    assert [d["owner"] for d in _claim_markers(gh)] == ["box:9:done"]
+
+
+def test_release_by_a_fresh_instance_never_touches_another_owner(gh):
+    _claims().acquire("a:1:ra", "start", 60)
+    before = gh.bodies(7)
+    _claims().release(Claim(owner="b:1:rb", step="start", expires=0.0))
+    assert gh.bodies(7) == before
+
+
+def test_a_chat_claim_on_another_host_is_stale_only_by_expiry(gh):
+    _claims(host="laptop").acquire("laptop:chat:abc", "plan", 600)
+    here = _claims(host="box", alive=lambda pid: False)
+    held = here.read()
+    assert held.owner == "laptop:chat:abc" and not here.stale(held)
+    assert _claims(Clock(2000.0), host="box").stale(held)
+
+
+def test_a_released_claim_is_not_found_by_owner(gh):
+    claims = _claims()
+    claim = claims.acquire("box:42:r1", "start", 60)
+    claims.release(claim)
+    fresh = _claims()
+    with pytest.raises(HiveError, match="holds no claim comment"):
+        fresh.renew(claim, 60)
+
+
+def test_a_late_hand_over_after_the_take_was_consumed_and_released_loses(
+    gh, monkeypatch
+):
+    """`done` and `release` both read the chat claim; `release` hands it
+    over, tidies up and releases before `done` posts: `done` must lose."""
+    claim = _claims().acquire("box:chat:t1", "plan", 600)
+    real_create = wg.Comments.create
+    calls = []
+
+    def create(self, number, body):
+        calls.append(body)
+        if len(calls) == 1:
+            monkeypatch.setattr(wg.Comments, "create", real_create)
+            rel = _claims()
+            mine = rel.hand_over(claim, "box:2:release", "plan", 60, {})
+            rel.release(mine)  # release is over before done posts
+        return real_create(self, number, body)
+
+    monkeypatch.setattr(wg.Comments, "create", create)
+    with pytest.raises(ClaimTaken, match="handed over meanwhile"):
+        _claims().hand_over(claim, "box:1:done", "plan", 60, {})
+    assert _claim_markers(gh) == [{}]
+    assert _claims().read() is None
+
+
+def test_a_release_keeps_naming_a_replaced_claim_it_could_not_delete(gh, monkeypatch):
+    """The hand-over won but GitHub refused to delete the chat's comment;
+    then the new owner released. The chat's claim must stay dead, and a
+    later release that can delete it tidies up."""
+    claim = _claims().acquire("box:chat:t1", "plan", 600)
+    chat_id = gh.comments[7][0]["id"]
+    real_delete = wg.Comments.delete
+    broken = {"on": True}
+
+    def delete(self, cid):
+        if broken["on"] and cid == chat_id:
+            raise wg.GhError("GitHub failed", 502)
+        return real_delete(self, cid)
+
+    monkeypatch.setattr(wg.Comments, "delete", delete)
+    mine = _claims().hand_over(claim, "box:2:release", "plan", 60, {})
+    _claims().release(mine)
+    assert _claims().read() is None  # not the chat's old claim again
+    assert len(gh.comments[7]) == 2
+    with pytest.raises(ClaimTaken):  # the take was consumed
+        _claims().hand_over(claim, "box:1:done", "plan", 60, {})
+    broken["on"] = False
+    fresh = _claims().acquire("box:3:run", "start", 60)
+    _claims().release(fresh)
+    assert _claim_markers(gh) == [{}]

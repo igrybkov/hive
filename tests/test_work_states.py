@@ -516,3 +516,12 @@ def test_a_one_step_agent_state_needs_a_prompt(prompt):
         return
     with pytest.raises(ValidationError, match="prompt"):
         Workflow.model_validate(raw)
+
+
+def test_pickable_takes_headless_agent_states_only():
+    wf = board()
+    assert states.pickable(wf, "development")
+    assert states.pickable(wf, "code-review")
+    assert states.pickable(wf, "ready-for-dev")  # no work: hive moves it on
+    for name in ("planning", "arch-review", "qa", "done", "needs-human"):
+        assert not states.pickable(wf, name), name

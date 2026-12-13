@@ -102,7 +102,9 @@ hive_cli/
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history)
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments
-            work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease
+            work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place
+            work_github_backlog.py GitHubBacklog: origin's issues as a BacklogSource; one `search/issues` per loop pass (snapshot until refresh), claims, settled replies, marker-only undo beside a state label; no cross-host admission lock yet
+            work_pick.py Picker: which tickets a headless worker takes (ready, headless agent states, needs-input with a settled reply); the labels a GitHub backlog searches for
             work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers)
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
             work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder), probe() refusing buckets that overwrite; boto3 imported lazily (extra hive-cli[s3])
@@ -120,9 +122,10 @@ hive_cli/
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow)
             work_control.py `hive work answer|approve|stop|resume|attach|new|move|comment`: record the decision, then continue via work_run
             work_chat.py `hive work take|release|done --ticket --take`: a chat session takes an interactive state under a
-                         chat claim (expiry only, no pid), records its result as the step's artifact, settles the state
+                         chat claim (expiry only, no pid), records its result as the step's artifact, settles the state;
+                         local and GitHub tickets (each entry point binds the workflow's states first)
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
-            work_backlog.py `hive work next|loop`: claim + read back on the BacklogSource/ClaimStore protocols,
+            work_backlog.py `hive work next|loop` (local or `--source github`): claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
                          run goes through work_run.run with the claim's run id, its Cancel under the loop's
             registry.py  OPS: name → service callable (the surface exposed over the control socket and to external UIs)

@@ -26,6 +26,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import get_args
 
 import yaml
 
@@ -121,11 +122,12 @@ class LocalTickets:
     def set_status(
         self, ticket_id: str, status: TicketStatus, *, workflow: str | None = None
     ) -> None:
-        """A `states:` ticket that carries a hive marker keeps its state:
-        the status goes to the marker (`ready` clears it)."""
+        """A `states:` ticket keeps its state: when it carries a hive marker,
+        or its `status:` names a state (no hive status), the status goes to
+        the marker (`ready` clears it)."""
         ticket = self.get(ticket_id)
         front, _ = self._front(self._path(ticket_id))
-        if MARKER in front:
+        if MARKER in front or ticket.state not in get_args(TicketStatus):
             marker = None if status == "ready" else status
             self._write(ticket, ticket.state or "ready", marker, workflow)
         else:

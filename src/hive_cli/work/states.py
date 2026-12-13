@@ -103,6 +103,12 @@ def _is_agent(workflow: Workflow, name: str) -> bool:
     return name not in BUILTIN_STATES and not is_human(workflow, name)
 
 
+def pickable(workflow: Workflow, name: str) -> bool:
+    """A headless worker takes a ticket here: an agent state that is not
+    interactive."""
+    return _is_agent(workflow, name) and not is_interactive(workflow, name)
+
+
 def outcome_of(finished: str | None) -> StateOutcome | None:
     """A pipeline's outcome from `engine.advance(...).finished`; None while
     it still runs."""

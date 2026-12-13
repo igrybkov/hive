@@ -447,13 +447,27 @@ def approve(ticket: str) -> None:
     _report(report)
 
 
+_Source = Annotated[
+    str | None,
+    Parameter(help="Ticket source: local (default) or github (origin's issues)."),
+]
+_Query = Annotated[
+    str | None,
+    Parameter(
+        help="Only matching tickets. Local: words, and label:NAME. "
+        "GitHub: a search string."
+    ),
+]
+
+
 @work_app.command(name="resume")
-def resume() -> None:
-    """Continue every run in flight on this machine, one after another.
+def resume(*, source: _Source = None) -> None:
+    """Continue every run in flight, one after another.
 
     Picks in-progress tickets whose runner is gone (a crash or a reboot) and
     runs them headless, interactive steps too. Paused, stopped, failed and
-    needs-human runs wait for you.
+    needs-human runs wait for you. With --source github: origin's issues,
+    and also needs-input ones whose question has a settled reply.
     """
     from ..services import work_control
 
@@ -461,8 +475,11 @@ def resume() -> None:
     # Headless until Phase 3b reopens tabs: nobody watches a recovered run,
     # so an interactive step must not pause it out of in-progress.
     shared = _options(headless=True)
-    with _stoppable(shared):
-        items = work_control.resume_all(root, lambda: shared)
+    try:
+        with _stoppable(shared):
+            items = work_control.resume_all(root, lambda: shared, source=source)
+    except HiveError as exc:
+        _fail(exc)
     sys.stdout.write(work_views.resumed(items, cwd=Path.cwd()))
     if any(
         i.error or (i.report and i.report.finished in ("failed", "needs-human"))
@@ -503,13 +520,6 @@ def attach(
     os.execvp(plan.argv[0], plan.argv)
 
 
-_Source = Annotated[str | None, Parameter(help="Ticket source (default: local).")]
-_Query = Annotated[
-    str | None,
-    Parameter(help="Only matching tickets. Local: words, and label:NAME."),
-]
-
-
 @work_app.command(name="next")
 def next_ticket(
     *,
@@ -517,10 +527,12 @@ def next_ticket(
     query: _Query = None,
     interactive: InteractiveOpt = False,
 ) -> None:
-    """Claim the next ready ticket and run it.
+    """Claim the next ticket a worker may take and run it.
 
-    The claim is read back, so two runners never take the same ticket: the
-    one that lost moves on to the next ready ticket.
+    It takes ready tickets, tickets in a headless agent state, and (on
+    GitHub) needs-input tickets whose question has a settled reply; never
+    human or interactive states. The claim is read back, so two runners
+    never take the same ticket: the one that lost moves on to the next.
     """
     from ..services import work_backlog
 
@@ -546,11 +558,14 @@ def loop(
     query: _Query = None,
     interactive: InteractiveOpt = False,
 ) -> None:
-    """Keep N tickets in flight; start the next ready one when one ends.
+    """Keep N tickets in flight; start the next one when one ends.
 
-    Runs counted at the ticket source take slots too, wherever they run.
-    Stops when no ready ticket is left. Ctrl+C (or `hive work stop` on any
-    of its tickets) stops every run: the tickets go back to ready.
+    Picks tickets as `hive work next` does. Runs counted at the ticket
+    source take slots too, wherever they run. On GitHub the count comes
+    from the same search (with --query, only matching tickets count), and
+    two loops on two machines can overshoot N for a moment. Stops when no
+    ticket is left to take. Ctrl+C (or `hive work stop` on any of its
+    tickets) stops every run: the tickets go back to what they were.
     """
     from ..services import work_backlog
 

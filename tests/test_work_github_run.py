@@ -7,6 +7,8 @@ Real git: a worktree, the runner's commits, and a push to a local bare
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import time
 from dataclasses import replace
@@ -368,10 +370,54 @@ def test_final_label_is_written_before_the_claim_is_released(repo, gh):
     assert _markers(gh, 7, "claim") == [{}]
 
 
-def test_show_and_findings_say_github_runs_are_not_readable_yet(repo):
+@pytest.mark.parametrize("backend", ["local", "forge"])
+def test_show_reads_a_github_runs_artifacts_on_this_machine(repo, gh, backend):
+    """The local store's run folder, or the forge store's mirror in the
+    ticket's worktree: no GitHub call."""
+    _backend(repo, backend)
+    _run(repo, FakeAgent())
+    calls = len(gh.calls)
+    runner = CycloptsTestRunner()
+    for ref in (REF, "gh:Acme/Widgets#7"):
+        result = runner.invoke(app, ["work", "show", ref])
+        assert result.exit_code == 0, result.output
+        assert "implement" in result.output
+    assert len(gh.calls) == calls
+
+
+def test_show_of_a_forge_run_without_a_worktree_here_reads_its_comments(repo, gh):
+    """A fresh clone: no worktree, no mirror. The artifacts come from the
+    issue's and the PR's comments, and GitHub is only read."""
+    _backend(repo, "forge")
+    _run(repo, FakeAgent())
+    mirrors = list((Path(repo).parent / ".worktrees").rglob(".work/artifacts"))
+    assert mirrors
+    for mirror in mirrors:
+        shutil.rmtree(mirror)
+    writes = len([m for m, _ in gh.calls if m != "GET"])
     result = CycloptsTestRunner().invoke(app, ["work", "show", REF])
-    assert result.exit_code == 1
-    assert "only local runs can be read here so far" in result.output
+    assert result.exit_code == 0, result.output
+    assert "implement" in result.output
+    assert len([m for m, _ in gh.calls if m != "GET"]) == writes
+
+
+def test_each_forge_read_gets_its_own_copy(repo, gh):
+    """Two reads at once never delete each other's copy; a copy older
+    than COPY_TTL goes."""
+    _backend(repo, "forge")
+    first = work_sources.run_dir_of(REF, repo)
+    second = work_sources.run_dir_of(REF, repo)
+    assert first != second and first.is_dir() and second.is_dir()
+    old = time.time() - work_sources.COPY_TTL - 1
+    os.utime(first, (old, old))
+    work_sources.run_dir_of(REF, repo)
+    assert not first.exists() and second.is_dir()
+
+
+def test_show_of_a_fresh_forge_ticket_lists_nothing(repo, gh):
+    _backend(repo, "forge")
+    result = CycloptsTestRunner().invoke(app, ["work", "show", REF])
+    assert result.exit_code == 0, result.output
 
 
 def test_a_lease_that_lapses_before_the_final_label_leaves_it(repo, gh, monkeypatch):

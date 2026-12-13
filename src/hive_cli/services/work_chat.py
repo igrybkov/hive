@@ -15,6 +15,13 @@ gone at once, and no runner takes the state meanwhile. `done` and
 like any step, after hive commits the worktree), then gives the claim
 back. The next run (`hive work <ticket> --headless`) reads it and moves on.
 `release` gives the claim back with nothing recorded.
+
+A GitHub ticket (`#10`, `gh:owner/repo#10`) works the same way: its claim
+is a marker comment that `done` and `release` find by owner from their
+own process. `take` provisions the ticket's worktree; `done` and
+`release` need it. Each entry point binds the workflow's states on the
+source before it reads the ticket, so its state label and the answers in
+its replies read right.
 """
 
 from __future__ import annotations
@@ -29,19 +36,24 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..agents import runners as agent_runners
+from ..config import get_settings
 from ..core.errors import HiveError
+from ..git import worktree_paths
 from ..work import engine, skills, states
 from ..work.artifacts import Artifact, ArtifactMeta, Finding
 from ..work.models import DONE
 from ..work.ports import Claim, ClaimTaken
 from . import (
     work_commits,
+    work_github,
     work_local,
     work_restart,
     work_run,
     work_sources,
     work_states,
+    work_states_board,
     work_steps,
+    worktrees,
 )
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent / "work" / "plugin"
@@ -187,17 +199,45 @@ def render_skill(body: str, args: str, skill_dir: Path) -> str:
 @dataclass(frozen=True)
 class _Ticket:
     ticket: Any
-    tickets: work_local.LocalTickets
-    store: Any  # LocalStore or S3Store
-    claims: work_local.LocalClaims
+    tickets: Any  # LocalTickets, or GitHubStateTickets
+    store: Any  # the runner's store: LocalStore, S3Store, a GitHub one
+    claims: Any  # LocalClaims, or GitHubClaims
 
 
-def _open(ref: str, main_repo: Path) -> _Ticket:
+def _open(ref: str, main_repo: Path, take: bool = False) -> _Ticket:
+    if not ref.startswith("local:"):
+        return _open_platform(ref, main_repo, take)
     root, tickets = work_sources.local_sources(main_repo)
     ticket = tickets.get(work_sources.parse_local_ref(ref))
     # The runner's store (s3 too), so the next run reads what `done` wrote.
     store = work_sources.local_store(ticket.id, root / "runs" / ticket.id)
     return _Ticket(ticket, tickets, store, tickets.claims(ticket.id))
+
+
+def _open_platform(ref: str, main_repo: Path, take: bool) -> _Ticket:
+    """A GitHub ticket, with the store its runs use (in its worktree)."""
+    sources = work_sources.open_ticket(ref, main_repo)
+    branch = work_run.branch_for(sources.ticket, main_repo)
+    wt = worktree_paths.compute_worktree_path(branch, main_repo)
+    if not wt.is_dir():
+        if not take:
+            raise HiveError(
+                f"no worktree for {ref}",
+                hint=f"take its interactive state first: `hive work take {ref}`",
+            )
+        # Only the forge store keeps files in the worktree; with the others
+        # the take's run creates it, once the state proves takeable.
+        if get_settings().work.checked().artifacts.backend == "forge":
+            wt = worktrees.provision(branch, main_repo)
+    store, _ = sources.store(wt, branch)
+    return _Ticket(sources.ticket, sources.tickets, store, sources.claims)
+
+
+def _bound(t: _Ticket, model: Any) -> Any:
+    """The ticket read again with the workflow's states bound on its source
+    (a GitHub ticket's state is the label of one of them)."""
+    work_states_board.bind(t.tickets, model)
+    return t.tickets.get(t.ticket.id)
 
 
 def _check_takeable(ref: str, model: Any, view: Any, pipeline: Any) -> None:
@@ -211,18 +251,23 @@ def _check_takeable(ref: str, model: Any, view: Any, pipeline: Any) -> None:
         if pipeline
         else []
     )
+    local = ref.startswith("local:")
     if asked:
         q = asked[0]
         raise HiveError(
             f"{ref} waits for an answer: {q.step} asked: {q.question}",
-            hint=f'answer it with `hive work answer {ref} "<answer>"`',
+            hint=f'answer it with `hive work answer {ref} "<answer>"`'
+            if local
+            else work_github.REPLY_ON_GITHUB,
         )
     if states.is_human(model, state):
         moves = ", ".join(states.allowed_moves(model, state)) or "none"
         raise HiveError(
             f"{ref} is in {state}: {state} waits for a person (moves: {moves})",
             hint=f"see it with `hive work show {ref}`, then `hive work move` "
-            "or `hive work comment`",
+            "or `hive work comment`"
+            if local
+            else "on GitHub, a person with write access changes its state label",
         )
     headless = f"run `hive work {ref} --headless`"
     if not states.is_interactive(model, state):
@@ -246,7 +291,7 @@ def take(
     """Hand the current state's waiting interactive step to a chat session.
     A live take of another chat is taken over only with `force`; an expired
     one always."""
-    t = _open(ref, main_repo)
+    t = _open(ref, main_repo, take=True)
     _, model = work_run.load_workflow(t.ticket, main_repo, opts, t.store.all())
     if model.states is None:
         raise HiveError(
@@ -263,7 +308,7 @@ def take(
                 "that chat's `hive work done` is then refused",
             )
         t.claims.release(held)
-    view, pipeline = work_states.current_view(t.store, model, t.ticket)
+    view, pipeline = work_states.current_view(t.store, model, _bound(t, model))
     _check_takeable(t.ticket.ref, model, view, pipeline)
     chat = Take()
     # Runners given: no startup checks. The chat runs the step, not its agent.
@@ -402,9 +447,10 @@ def _record(
 def _settle(t: _Ticket, claim: Claim, mine: Claim, main_repo: Path) -> str:
     """Apply the state's transition if the chat's step ended its visit;
     the ticket's state after it."""
-    ticket = t.tickets.get(t.ticket.id)
     opts = work_run.Options(workflow=claim.extra["workflow"])
-    source, model = work_run.load_workflow(ticket, main_repo, opts, t.store.all())
+    found = t.store.all()
+    source, model = work_run.load_workflow(t.ticket, main_repo, opts, found)
+    ticket = _bound(t, model)
     beat = work_local.Heartbeat(t.claims, mine)
     moved = work_states.settle(t.store, model, ticket, t.tickets, source.name, beat)
     state = moved or ticket.state or ticket.status
@@ -427,8 +473,19 @@ def release(ref: str, main_repo: Path, take_id: str) -> str:
             hint="see who works on it with `hive work status`",
         ) from exc
     try:
-        ticket = t.tickets.get(t.ticket.id)
-        t.tickets.set_state(ticket.id, ticket.state or ticket.status)
+        ticket = _released_ticket(t, claim, main_repo)
+        took = states.split_artifact_step(claim.step)
+        state = ticket.state or (took[0] if took else ticket.status)
+        t.tickets.set_state(ticket.id, state)
     finally:
         t.claims.release(mine)
     return claim.step
+
+
+def _released_ticket(t: _Ticket, claim: Claim, main_repo: Path) -> Any:
+    """The ticket now; a platform ticket with its workflow's states bound."""
+    if not hasattr(t.tickets, "bind_states"):
+        return t.tickets.get(t.ticket.id)
+    opts = work_run.Options(workflow=claim.extra["workflow"])
+    _, model = work_run.load_workflow(t.ticket, main_repo, opts, t.store.all())
+    return _bound(t, model)

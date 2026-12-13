@@ -24,6 +24,7 @@ import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentRunner, StepRequest
@@ -34,7 +35,16 @@ from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.ledger import Ledger
 from ..work.models import Workflow
 from ..work.ports import ArtifactStore, Comment, Ticket
-from . import registry, work_local, work_run, work_sources, work_states, work_stops
+from . import (
+    registry,
+    work_backlog,
+    work_local,
+    work_pick,
+    work_run,
+    work_sources,
+    work_states,
+    work_stops,
+)
 
 
 @dataclass(frozen=True)
@@ -55,11 +65,6 @@ def _open(ref: str, main_repo: Path) -> _Run:
         work_local.LocalStore(run_dir),
         tickets.claims(ticket.id),
     )
-
-
-def _live_claim(run: _Run):
-    claim = run.claims.read()
-    return claim if claim and not run.claims.stale(claim) else None
 
 
 # ---------------------------------------------------------------------------
@@ -233,46 +238,75 @@ class Resumed:
 
 
 def resume_all(
-    main_repo: Path, options: Callable[[], work_run.Options]
+    main_repo: Path,
+    options: Callable[[], work_run.Options],
+    source: str | None = None,
 ) -> list[Resumed]:
     """Continue every `in-progress` run whose runner is gone (a crash, a
     closed terminal, a reboot), one after another. Paused and stopped runs
     wait for the user (answer, approve, or `hive work <ticket>`), and so do
-    needs-human and failed ones: rerunning them is a paid retry."""
-    _, tickets = work_sources.local_sources(main_repo)
+    needs-human and failed ones: rerunning them is a paid retry. On GitHub
+    (`source="github"`) a needs-input ticket whose question has a settled
+    reply continues too: the reply is its answer."""
+    if source in (None, "local"):
+        tickets: Any = work_sources.local_sources(main_repo)[1]
+    else:
+        tickets = work_backlog.ticket_source(source, main_repo)
+    if refresh := getattr(tickets, "refresh", None):
+        refresh()
+    pick = work_pick.Picker(main_repo, tickets)
+    found = [
+        t
+        for t in _every_page(tickets)
+        if t.status == "in-progress" or (t.status == "needs-input" and pick(t))
+    ]
     out = []
-    for ticket in tickets.list("in-progress"):
+    for ticket in found:
         opts = options()
         if opts.cancel.is_set():
-            break  # stopped: leave the rest in progress for next time
-        out.append(_resume_one(ticket.ref, main_repo, opts))
+            break  # stopped: leave the rest for next time
+        out.append(_resume_one(tickets, ticket, main_repo, opts))
     return out
+
+
+def _every_page(tickets: Any) -> list[Ticket]:
+    """Every ticket the source lists, all pages of a GitHub search."""
+    found = list(tickets.list(None))
+    turn = getattr(tickets, "turn_page", None)
+    while turn and turn():
+        found += tickets.list(None)
+    return found
 
 
 class _NotInFlight(HiveError):
     pass
 
 
-def _still_in_flight(tickets: work_local.LocalTickets, ticket_id: str) -> None:
-    status = tickets.get(ticket_id).status
-    if status != "in-progress":
-        raise _NotInFlight(f"no longer in progress (it is {status})")
+def _gone(status: str, was: str) -> str:
+    """Why a ticket whose status changed is skipped."""
+    if was == "in-progress":
+        return f"no longer in progress (it is {status})"
+    return f"no longer {was} (it is {status})"
 
 
-def _resume_one(ref: str, main_repo: Path, opts: work_run.Options) -> Resumed:
+def _resume_one(
+    tickets: Any, ticket: Ticket, main_repo: Path, opts: work_run.Options
+) -> Resumed:
     """One ticket, checked again now (the list is old by now) and once more
     under the run's claim: another runner may have ended it meanwhile."""
-    run = _open(ref, main_repo)
-    claim = _live_claim(run)
-    if claim:
+    ref, was = ticket.ref, ticket.status
+    claims = tickets.claims(ticket.id)
+    claim = claims.read()
+    if claim and not claims.stale(claim):
         return Resumed(ref, skipped=f"running ({claim.owner})")
-    if run.ticket.status != "in-progress":
-        return Resumed(
-            ref, skipped=f"no longer in progress (it is {run.ticket.status})"
-        )
+    status = tickets.get(ticket.id).status
+    if status != was:
+        return Resumed(ref, skipped=_gone(status, was))
 
     def check(store, model) -> None:
-        _still_in_flight(run.tickets, run.ticket.id)
+        now = tickets.get(ticket.id).status
+        if now != was:
+            raise _NotInFlight(_gone(now, was))
 
     try:
         report = work_run.run(ref, main_repo, replace(opts, record=check))

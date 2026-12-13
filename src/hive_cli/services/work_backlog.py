@@ -1,7 +1,8 @@
 """Backlog mode: `hive work next` and `hive work loop --max N`.
 
-Coded against the BacklogSource and ClaimStore protocols (work/ports.py),
-so a forge source can plug in later. A forge claim is a marker comment,
+Coded against the BacklogSource and ClaimStore protocols (work/ports.py):
+local tickets, or GitHub issues with `--source github`
+(work_github_backlog.py). A forge claim is a marker comment,
 which is not an atomic write: two runners can both "acquire" it. So every
 claim is read back, and the runner that does not see itself as the owner
 moves on to the next ticket. The source arbitrates who wins (see
@@ -10,9 +11,13 @@ sharing out the same free slots.
 
 Each claimed ticket runs through `work_run.run` with the claim's run id, so
 the run takes the claim over (same owner) and everything a run does applies:
-recorded decisions, stops, approvals, lease checks. Local tickets only for
-now: GitHub tickets need a search, an admission lock, and claims that a run
-can take over by owner.
+recorded decisions, stops, approvals, lease checks.
+
+Which tickets a worker picks is work_pick's rule: ready ones, ones in a
+headless agent state, and needs-input ones with a settled reply. A source
+with `refresh()` (GitHub) searches once per loop pass. A ticket a run of
+this loop ended is not picked again until its status or labels change: a
+run may follow another workflow than the one its labels suggest now.
 """
 
 from __future__ import annotations
@@ -27,22 +32,26 @@ from ..core import sigint
 from ..core.cancel import Cancel
 from ..core.errors import HiveError
 from ..work.ports import BacklogSource, Claim, ClaimStore, ClaimTaken, Ticket
-from . import work_local, work_run, work_sources
+from . import work_local, work_pick, work_run, work_sources
 
 CLAIM_TTL = work_local.CLAIM_TTL
 # How often a loop looks at the source for a slot freed by a run it does not
 # own (another loop, another machine). Its own runs wake it at once.
 POLL = 15.0
-SOURCES = ("local",)
+SOURCES = ("local", "github")
+Pick = Callable[[Ticket], bool]
+
+
+def _ready(ticket: Ticket) -> bool:
+    return ticket.status == "ready"
 
 
 def ticket_source(name: str | None, main_repo: Path) -> BacklogSource:
     """The ticket source named on the command line (default: local)."""
+    if name == "github":
+        return work_sources.github_backlog(main_repo)
     if name not in (None, "local"):
-        raise HiveError(
-            f"unknown ticket source {name!r} (known: {', '.join(SOURCES)})",
-            hint="backlog mode takes local tickets for now",
-        )
+        raise HiveError(f"unknown ticket source {name!r} (known: {', '.join(SOURCES)})")
     from ..config import get_settings
 
     if get_settings().work.checked().artifacts.backend == "forge":
@@ -59,6 +68,7 @@ class Claimed:
     ticket: Ticket
     claim: Claim
     run_id: str
+    before: str = "ready"  # the status it had: an undo sets it back
 
 
 def _owns(claims: ClaimStore, owner: str) -> bool:
@@ -66,10 +76,14 @@ def _owns(claims: ClaimStore, owner: str) -> bool:
     return back is not None and back.owner == owner
 
 
-def try_claim(source: BacklogSource, ticket: Ticket, owner: str) -> Claim | None:
-    """Claim one ticket: acquire, read back, check it is still ready. Returns
-    None when someone else got it first; never steals a live claim."""
+def try_claim(
+    source: BacklogSource, ticket: Ticket, owner: str, pick: Pick = _ready
+) -> tuple[Claim, str] | None:
+    """Claim one ticket: acquire, read back, check it may still be picked.
+    (claim, the status it had), or None when someone else got it first;
+    never steals a live claim."""
     claims = source.claims(ticket.id)
+    fresh: Ticket | None = None
     try:
         claim = claims.acquire(owner, "start", CLAIM_TTL)
     except ClaimTaken:
@@ -85,16 +99,17 @@ def try_claim(source: BacklogSource, ticket: Ticket, owner: str) -> Claim | None
             # touches another owner's claim), so it cannot win later.
             claims.release(claim)
             return None
-        if source.get(ticket.id).status != "ready":
+        fresh = source.get(ticket.id)
+        if not pick(fresh):
             # Taken, run and finished between our list() and our claim.
             claims.release(claim)
             return None
         source.set_status(ticket.id, "in-progress")
     except BaseException:
         # Ctrl+C or an error halfway: leave no claim and no stranded ticket.
-        _undo(source, ticket.id, claim.owner)
+        _undo(source, ticket.id, claim.owner, fresh.status if fresh else "ready")
         raise
-    return claim
+    return claim, fresh.status
 
 
 def claim_next(
@@ -104,23 +119,27 @@ def claim_next(
     skip: frozenset[str] | set[str] = frozenset(),
     new_run_id: Callable[[], str] = lambda: uuid.uuid4().hex[:8],
     owner_of: Callable[[str], str] = work_local.owner_id,
+    pick: Pick = _ready,
 ) -> Claimed | None:
-    """Claim the first ready ticket nobody else holds; None when there is
-    none. The ticket is `in-progress` and the claim ours on return."""
-    for ticket in source.list("ready", query):
-        if ticket.id in skip:
+    """Claim the first ticket `pick` takes that nobody else holds; None when
+    there is none. The ticket is `in-progress` and the claim ours on return."""
+    for ticket in source.list(None, query):
+        if ticket.id in skip or not pick(ticket):
             continue
         run_id = new_run_id()
-        claim = try_claim(source, ticket, owner_of(run_id))
-        if claim is not None:
-            return Claimed(ticket, claim, run_id)
+        got = try_claim(source, ticket, owner_of(run_id), pick)
+        if got is not None:
+            return Claimed(ticket, got[0], run_id, got[1])
     return None
 
 
-def _undo(source: BacklogSource, ticket_id: str, owner: str) -> None:
+def _undo(
+    source: BacklogSource, ticket_id: str, owner: str, before: str = "ready"
+) -> None:
     """Take the claim (again: a run that failed early has released it
     already, with the ticket still in progress), set an in-progress ticket
-    back to ready, then release. Someone else's live claim: leave it all."""
+    back to what it was (needs-input, else ready), then release. Someone
+    else's live claim: leave it all."""
     claims = source.claims(ticket_id)
     try:
         claim = claims.acquire(owner, "start", CLAIM_TTL)
@@ -131,23 +150,24 @@ def _undo(source: BacklogSource, ticket_id: str, owner: str) -> None:
         # runner could claim and start it, and our late "ready" would hide
         # that run from in_flight().
         if source.get(ticket_id).status == "in-progress":
-            source.set_status(ticket_id, "ready")
+            back = "needs-input" if before == "needs-input" else "ready"
+            source.set_status(ticket_id, back)
     finally:
         claims.release(claim)
 
 
 def unclaim(source: BacklogSource, claimed: Claimed) -> None:
     """Undo a claim whose run did not end on its own: put an in-progress
-    ticket back to ready, then release the claim, unless someone else holds
-    it now."""
-    _undo(source, claimed.ticket.id, claimed.claim.owner)
+    ticket back to what it was, then release the claim, unless someone else
+    holds it now."""
+    _undo(source, claimed.ticket.id, claimed.claim.owner, claimed.before)
 
 
-def in_flight(source: BacklogSource) -> list[Ticket]:
+def in_flight(source: BacklogSource, query: str | None = None) -> list[Ticket]:
     """Tickets running anywhere: in progress with a live claim. A runner that
     was killed leaves a stale claim behind; that ticket takes no slot."""
     out = []
-    for ticket in source.list("in-progress"):
+    for ticket in source.list("in-progress", query):
         claims = source.claims(ticket.id)
         claim = claims.read()
         if claim is not None and not claims.stale(claim):
@@ -174,6 +194,11 @@ class LoopReport:
 
 # A run: (claimed ticket, stop flag) -> its end state (done, failed, ...).
 Start = Callable[[Claimed, Cancel], str]
+_Seen = tuple[str, frozenset[str]]
+
+
+def _seen(ticket: Ticket) -> _Seen:
+    return ticket.status, frozenset(ticket.labels)
 
 
 @dataclass
@@ -187,9 +212,42 @@ class _Loop:
     on_finish: Callable[[Finished], None]
     claim: Callable[..., Claimed | None]
     poll: float
+    pick: Pick = _ready
     running: dict[Future[str], Claimed] = field(default_factory=dict)
     skip: set[str] = field(default_factory=set)
     report: LoopReport = field(default_factory=LoopReport)
+    # Tickets a run of this loop ended -> (status, labels) right after it
+    # (read live; None when that read failed): not picked again while those
+    # stay. A search index may lag, so a change is confirmed live first.
+    ran: dict[str, _Seen | None] = field(default_factory=dict)
+    # This page cycle started a run or waited for a slot: pages may have
+    # shifted or replies settled since, so the first page is read again.
+    again: bool = False
+
+    def picks(self, ticket: Ticket) -> bool:
+        """`pick`, except a ticket this loop ran that has not changed since."""
+        if ticket.id not in self.ran or ticket.status == "needs-input":
+            return self.pick(ticket)
+        if self.ran[ticket.id] is None:
+            self.ran[ticket.id] = _seen(ticket)
+        if _seen(ticket) == self.ran[ticket.id]:
+            return False
+        fresh = self.source.get(ticket.id)  # the snapshot may be stale
+        if _seen(fresh) == self.ran[ticket.id]:
+            return False
+        del self.ran[ticket.id]  # moved since: pick it like any other
+        return self.pick(fresh)
+
+    def _ended(self, ticket_id: str) -> None:
+        try:
+            self.ran[ticket_id] = _seen(self.source.get(ticket_id))
+        except HiveError:
+            self.ran[ticket_id] = None  # the next snapshot is the baseline
+
+    def _count_query(self) -> str | None:
+        """A searching source counts runs from the same search (one per
+        pass, `--query` applies); the local folder counts every ticket."""
+        return self.query if hasattr(self.source, "refresh") else None
 
     def run_one(self, claimed: Claimed) -> str:
         try:
@@ -200,10 +258,15 @@ class _Loop:
 
     def fill(self, pool: ThreadPoolExecutor) -> None:
         """Start tickets until N run, counted at the source. Counting and
-        claiming happen under the source's admission lock."""
+        claiming happen under the source's admission lock; a source with
+        `refresh` searches once for the whole pass."""
+        if len(self.running) >= self.max_runs:
+            return
         with self.source.admission():
+            if refresh := getattr(self.source, "refresh", None):
+                refresh()
             free = min(
-                self.max_runs - len(in_flight(self.source)),
+                self.max_runs - len(in_flight(self.source, self._count_query())),
                 self.max_runs - len(self.running),
             )
             for _ in range(free):
@@ -216,9 +279,14 @@ class _Loop:
         with sigint.deferred():
             if self.cancel.is_set():
                 return False  # stopping: claim nothing more
-            claimed = self.claim(self.source, query=self.query, skip=self.skip)
+            running = {c.ticket.id for c in self.running.values()}
+            claimed = self.claim(
+                self.source, query=self.query, skip=self.skip | running,
+                pick=self.picks,
+            )  # fmt: skip
             if claimed is None:
                 return False
+            self.again = True
             try:
                 self.on_start(claimed.ticket)
                 self.running[pool.submit(self.run_one, claimed)] = claimed
@@ -228,9 +296,23 @@ class _Loop:
         return True
 
     def waiting(self) -> bool:
-        """Ready tickets this loop may still start, once a slot frees up."""
-        ready = self.source.list("ready", self.query)
-        return any(t.id not in self.skip for t in ready)
+        """Tickets this loop may still start, once a slot frees up. A
+        source with pages (GitHub) looks at each before it says none, and
+        looks again from the first when, on a later page, it started a run
+        or waited for a slot (a reply may have settled, or a ticket that
+        left the search moved the rest up a page)."""
+        found = self.source.list(None, self.query)
+        if any(t.id not in self.skip and self.picks(t) for t in found):
+            self.again = True
+            return True
+        turn = getattr(self.source, "turn_page", None)
+        if turn is None:
+            return False
+        paged = getattr(self.source, "page", 1) > 1
+        if turn():
+            return True
+        again, self.again = paged and self.again, False
+        return again
 
     def step(self, wait_for) -> bool:
         """Wait for a run to end or for the next look at the source; False
@@ -259,6 +341,7 @@ class _Loop:
             ref = claimed.ticket.ref
             try:
                 item = Finished(ref, future.result())
+                self._ended(claimed.ticket.id)
             except Exception as exc:
                 # It went back to ready; do not pick it again in this loop.
                 self.skip.add(claimed.ticket.id)
@@ -280,13 +363,16 @@ def loop(
     claim: Callable[..., Claimed | None] = claim_next,
     cancel: Cancel | None = None,
     poll: float = POLL,
+    pick: Pick = _ready,
 ) -> LoopReport:
-    """Keep `max_runs` tickets in flight until no ready ticket is left.
+    """Keep `max_runs` tickets in flight until no ticket `pick` takes is left.
 
     The count comes from the ticket source, so runs from another loop or
-    machine take slots too; the loop waits for those to end when ready
-    tickets remain. On Ctrl+C every run stops like `hive work stop`: its
-    agents are killed, its ticket goes back to ready, its claim is released.
+    machine take slots too; the loop waits for those to end when tickets
+    remain. On GitHub there is no admission lock across machines yet, so
+    two loops there can overshoot `--max` for a moment. On Ctrl+C every run
+    stops like `hive work stop`: its agents are killed, its ticket goes
+    back to what it was, its claim is released.
     """
     if max_runs < 1:
         raise HiveError("--max must be 1 or more")
@@ -300,6 +386,7 @@ def loop(
         on_finish,
         claim,
         poll,
+        pick,
     )
     with ThreadPoolExecutor(max_workers=max_runs) as pool:
         try:
@@ -339,15 +426,22 @@ def run_next(
     source: str | None = None,
     query: str | None = None,
 ) -> work_run.RunReport | None:
-    """Claim the next ready ticket and run it; None when nothing is ready."""
+    """Claim the next ticket a worker may take and run it; None when there
+    is none."""
     tickets = ticket_source(source, main_repo)
+    pick = work_pick.Picker(main_repo, tickets, opts.workflow)
     claimed: Claimed | None = None
     try:
         # Ctrl+C waits until `claimed` is set, so this block cleans it up.
         with sigint.deferred():
             # Under the admission lock: a loop's count of runs never misses ours.
             with tickets.admission():
-                claimed = claim_next(tickets, query=query)
+                if refresh := getattr(tickets, "refresh", None):
+                    refresh()
+                claimed = claim_next(tickets, query=query, pick=pick)
+                turn = getattr(tickets, "turn_page", None)
+                while claimed is None and turn and turn():  # the next page
+                    claimed = claim_next(tickets, query=query, pick=pick)
         if claimed is None:
             return None
         opts.progress(f"claimed {claimed.ticket.ref}: {claimed.ticket.title}")
@@ -400,4 +494,5 @@ def run_loop(
         wait_for=wait_for,
         cancel=opts.cancel,
         poll=poll,
+        pick=work_pick.Picker(main_repo, tickets, opts.workflow),
     )

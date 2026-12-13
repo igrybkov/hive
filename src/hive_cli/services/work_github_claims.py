@@ -11,11 +11,21 @@ runners never edit the same claim comment to take it:
   Of the rest, the oldest live claim wins (comment ids only grow, so every
   runner agrees). A loser deletes its own comment; the winner deletes the
   ones it replaced, so one claim comment remains.
+- acquire by the owner that holds the live claim already (backlog mode
+  hands its claim to the run this way) renews that claim in place.
+- hand_over moves a claim to a new owner the way acquire takes one: a new
+  comment that replaces the old, read back, oldest live wins. So two
+  hand-overs that race (`done` against `release`) never both win.
 - renew edits only the winner's own comment, in place. It checks the last
   confirmed expiry before and after the write, so it never sends an
   extension once the lease may have passed to another runner. A claim that
   replaces ours stops the run. A GitHub failure keeps the last confirmed
   expiry; a comment that is gone or names someone else stops the run.
+
+Each instance keeps the comment id of every owner it wrote for. Another
+process finds its owner's comment by owner (the newest one nobody
+replaced, expired or not), so renew, release and hand_over work from a
+fresh process: a chat's `done` runs in another process than its `take`.
 
 Staleness follows LocalClaims: past expiry, or on this host a dead or
 reused pid. Only comments by hive's own account count (work_github).
@@ -39,15 +49,36 @@ _NOTE = "hive work: {text}"
 READ_BACK_WAITS = (1.0, 2.0, 4.0)  # seconds; far inside any claim's lease
 
 
-def claim_body(claim: Claim | None) -> str:
+def claim_body(claim: Claim | None, replaces: str = "") -> str:
+    """A claim's comment; None: released. A released claim keeps the ids it
+    replaced while their comments may still be there (`replaces`)."""
     if claim is None:
         text = _NOTE.format(text="no run holds this ticket.")
-        return comments.marker("claim", {}) + "\n" + text
+        data = {"extra": {"replaces": replaces}} if replaces else {}
+        return comments.marker("claim", data) + "\n" + text
     note = f"`{claim.owner}` runs this ticket (step `{claim.step}`)."
     return comments.marker("claim", claim.__dict__) + "\n" + _NOTE.format(text=note)
 
 
-def _as_claim(data: Any) -> Claim | None:
+class _Released:
+    """A released claim that still names the claims it replaced: no holder
+    (falsy), but those claims stay dead."""
+
+    owner = ""
+
+    def __init__(self, extra: dict[str, str]):
+        self.extra = extra
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def _as_claim(data: Any) -> Any:
+    """A Claim; a falsy _Released; or None (released, or not a claim)."""
+    if isinstance(data, dict) and "owner" not in data:
+        extra = data.get("extra")
+        ok = isinstance(extra, dict) and extra.get("replaces")
+        return _Released({"replaces": str(extra["replaces"])}) if ok else None
     try:
         return Claim(**data) if data else None
     except TypeError:
@@ -61,7 +92,7 @@ def _replaces(claim: Claim) -> set[int]:
 
 def replaced(found) -> set[int]:
     """Comment ids that some claim replaced: dead whatever they say now."""
-    return {cid for _, c in found if c for cid in _replaces(c)}
+    return {cid for _, c in found if c is not None for cid in _replaces(c)}
 
 
 def _parse(comment: dict[str, Any]) -> Claim | None:
@@ -89,7 +120,7 @@ class GitHubClaims:
         self.alive = alive
         self.started = started
         self.sleep = sleep
-        self._id: int | None = None  # our claim comment, once acquired
+        self._ids: dict[str, int] = {}  # owner -> its claim comment
 
     def _all(self) -> list[tuple[int, Claim | None]]:
         """Claim comments (hive's account only), oldest first."""
@@ -117,6 +148,28 @@ class GitHubClaims:
         live = self._live(self._all())
         return live[0][1] if live else None
 
+    def _find(self, owner: str) -> int | None:
+        """The newest claim comment of `owner` that no claim replaced,
+        expired ones too: an expired claim of ours is still ours to end."""
+        found = self._all()
+        dead = replaced(found)
+        ids = [cid for cid, c in found if c and c.owner == owner and cid not in dead]
+        return ids[-1] if ids else None
+
+    def _comment_of(self, claim: Claim) -> int | None:
+        if claim.owner not in self._ids:
+            cid = self._find(claim.owner)
+            if cid is None:
+                return None
+            self._ids[claim.owner] = cid
+        return self._ids[claim.owner]
+
+    def _holder(self, found) -> tuple[int, Claim] | None:
+        """The oldest claim nobody replaced, live or expired."""
+        dead = replaced(found)
+        held = [(cid, c) for cid, c in found if c and cid not in dead]
+        return held[0] if held else None
+
     def acquire(self, owner: str, step: str, ttl: float) -> Claim:
         before = self._all()
         live = self._live(before)
@@ -126,19 +179,47 @@ class GitHubClaims:
                 f"ticket is claimed by {held.owner} (step {held.step})",
                 hint="wait for it, or stop that run first",
             )
+        if live:  # ours already (backlog mode hands it to the run): extend it
+            self._ids[owner] = live[0][0]
+            return self.renew(live[0][1], ttl, step=step)
         claim = work_local.new_claim(owner, step, self.clock() + ttl, self.started)
+        return self._post(claim, before)
+
+    def hand_over(
+        self, claim: Claim, owner: str, step: str, ttl: float, extra: dict[str, str]
+    ) -> Claim:
+        """Give `claim` to `owner`; ClaimTaken when `claim.owner` does not
+        hold the ticket (another owner's claim, live or expired, came first)."""
+        before = self._all()
+        held = self._holder(before)
+        if held is None or held[1].owner != claim.owner:
+            who = held[1].owner if held else "nobody"
+            raise ClaimTaken(f"the claim is held by {who}, not {claim.owner}")
+        mine = work_local.new_claim(owner, step, self.clock() + ttl, self.started)
+        mine = replace(mine, extra={**mine.extra, **extra})
+        return self._post(mine, before, held)
+
+    def _post(self, claim: Claim, before, held=None) -> Claim:
+        """Post `claim`, replacing every claim comment in `before`; read back,
+        and keep it only when it is the oldest live one. A hand-over (`held`:
+        the claim it takes) also needs that claim still there, with no other
+        claim posted after it: one that was, took it first, even if it was
+        released since."""
         gone = [str(cid) for cid, c in before if c]  # every one is dead now
         if gone:
             claim = replace(claim, extra={**claim.extra, "replaces": ",".join(gone)})
         mine = int(self.comments.create(self.number, claim_body(claim))["id"])
-        found = self._read_back(mine, owner)
+        found = self._read_back(mine, claim.owner)
+        if held is not None and self._consumed(found, held, mine):
+            self.comments.delete(mine)
+            raise ClaimTaken(f"{held[1].owner}'s claim was handed over meanwhile")
         live = self._live(found, mine)
         if live[0][0] != mine:
             self.comments.delete(mine)
             raise ClaimTaken(
                 f"lost the race for this ticket's claim to {live[0][1].owner}"
             )
-        self._id = mine
+        self._ids[claim.owner] = mine
         for cid, _ in found:  # older claims are dead, replaced or released
             if cid < mine:
                 try:
@@ -146,6 +227,13 @@ class GitHubClaims:
                 except GhError:
                     pass
         return claim
+
+    @staticmethod
+    def _consumed(found, held: tuple[int, Claim], mine: int) -> bool:
+        current = dict(found).get(held[0])
+        if current is None or current.owner != held[1].owner:
+            return True  # deleted or changed: its successor tidied up
+        return any(held[0] < cid < mine for cid, _ in found)
 
     def _read_back(self, mine: int, owner: str) -> list[tuple[int, Claim | None]]:
         """All claim comments, once GitHub's list shows ours with our owner.
@@ -185,18 +273,18 @@ class GitHubClaims:
                 f"this ticket's claim expired {when}; another run may hold it now"
             )
 
-    def _replacer(self) -> Claim | None:
+    def _replacer(self, cid: int) -> Claim | None:
         """A claim that replaced ours: the runner that took the ticket over."""
-        assert self._id is not None
         for _, other in self._all():
-            if other and self._id in _replaces(other):
+            if other is not None and cid in _replaces(other):
                 return other
         return None
 
     def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim:
         """Extend our claim. `claim` is the last confirmed one: its expiry
         bounds every renewal."""
-        if self._id is None:
+        cid = self._comment_of(claim)
+        if cid is None:
             raise HiveError("this run holds no claim comment")
         self._expired(claim, "before it was renewed")
         updated = Claim(
@@ -208,12 +296,12 @@ class GitHubClaims:
             extra=claim.extra,
         )
         try:
-            self._check(claim, self.comments.get(self._id))
+            self._check(claim, self.comments.get(cid))
             # The GET may have taken past the deadline: never send a late
             # extension (a replaced claim stays dead even if one lands).
             self._expired(claim, "while it was renewed")
-            self._check(claim, self.comments.edit(self._id, claim_body(updated)))
-            rival = self._replacer()
+            self._check(claim, self.comments.edit(cid, claim_body(updated)))
+            rival = self._replacer(cid)
         except GhError as exc:
             if exc.status == 404:
                 raise HiveError("this ticket's claim comment is gone") from exc
@@ -224,10 +312,28 @@ class GitHubClaims:
         return updated
 
     def release(self, claim: Claim) -> None:
-        if self._id is None:
-            return
+        """End `claim.owner`'s claim; never another owner's."""
         try:
-            self._check(claim, self.comments.get(self._id))
-            self.comments.edit(self._id, claim_body(None))
+            cid = self._comment_of(claim)
+            if cid is None:
+                return
+            comment = self.comments.get(cid)
+            self._check(claim, comment)  # ours, not taken over or released
+            current = _parse(comment)
+            self.comments.edit(cid, claim_body(None, self._leftovers(current)))
         except HiveError:
             pass  # gone or taken over: nothing of ours to release
+
+    def _leftovers(self, current: Claim) -> str:
+        """The claims ours replaced whose comments are still there and could
+        not be deleted now: the released comment keeps naming them."""
+        if not _replaces(current):
+            return ""
+        left = []
+        for cid, _ in self._all():
+            if cid in _replaces(current):
+                try:
+                    self.comments.delete(cid)
+                except GhError:
+                    left.append(str(cid))
+        return ",".join(left)

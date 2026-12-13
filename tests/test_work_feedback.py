@@ -139,3 +139,20 @@ def test_one_reply_answers_every_question_of_one_comment():
     found, _ = fb.answers([question, _r(11, "sqlite on 5432")], quiet=300, now=NOW)
     assert found == {KEY: "@alice: sqlite on 5432", other: "@alice: sqlite on 5432"}
     assert "Which db?" in body and "Which port?" in body
+
+
+def test_settled_needs_quiet_writer_replies_to_the_newest_question():
+    recent = "2026-12-10T09:58:00Z"
+    state = _r(20, comments.marker("state", {"key": 3}), "octo", False, True)
+    assert not fb.settled([_question()], quiet=300, now=NOW)
+    assert not fb.settled(
+        [_question(), _r(11, "x", created=recent)], quiet=300, now=NOW
+    )
+    assert fb.settled([_question(), _r(11, "sqlite")], quiet=300, now=NOW)
+    reader = _r(11, "yes", login="mallory", writer=False)
+    assert not fb.settled([_question(), reader], quiet=300, now=NOW)
+    # A later state comment is the newest hive comment: no question waits.
+    assert not fb.settled([_question(), _r(11, "sqlite"), state], quiet=300, now=NOW)
+    # A newer question needs its own reply.
+    later = _question(id_=30, key=("planning@1/planning", 1, 2))
+    assert not fb.settled([_question(), _r(11, "a"), later], quiet=300, now=NOW)
