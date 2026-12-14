@@ -8,7 +8,9 @@ Rules for every agent (plan, "Rules for all three"):
 - the environment is built from an allowlist, never by stripping a parent
   session's variables;
 - `hive work done|ask|findings` are always allowed, `git push` is always
-  denied, and agents get no forge or storage credentials.
+  denied, and agents get no forge or storage credentials (`NEVER`);
+- an agent's own login key passes only by exact name, and only when the
+  host opts in (`work.agent_auth`, `AUTH_ENV`), for example in a pod.
 """
 
 from __future__ import annotations
@@ -39,17 +41,31 @@ BASE_ENV_ALLOW: tuple[str, ...] = (
     "XDG_RUNTIME_DIR",
     "HIVE_WORK_*",
 )
+# Never passed to an agent, whatever an agent's auth grants.
+NEVER: tuple[str, ...] = ("GH_TOKEN", "GITHUB_TOKEN", "AWS_*", "HIVE_GITHUB_APP_KEY")
 # Never passed, even when a pattern above (or an agent's list) matches.
 ENV_DENY: tuple[str, ...] = (
     "CLAUDECODE",
     "CLAUDE_CODE_*",
     "CLAUDE_PID",
     "CLAUDE_EFFORT",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "AWS_*",
-    "HIVE_GITHUB_APP_KEY",
+    *NEVER,
 )
+# work.agent_auth mode -> the exact names that login needs. A granted name
+# passes ENV_DENY (CLAUDE_CODE_OAUTH_TOKEN is a CLAUDE_CODE_* name), never NEVER.
+AUTH_ENV: dict[str, dict[str, tuple[str, ...]]] = {
+    "claude": {
+        "login": (),
+        "oauth_token": ("CLAUDE_CODE_OAUTH_TOKEN",),
+        "api_key": ("ANTHROPIC_API_KEY",),
+    },
+    "codex": {"login": (), "api_key": ("CODEX_API_KEY",)},
+}
+
+
+def auth_grants(agent: str, mode: str) -> tuple[str, ...]:
+    """The names an agent's login `mode` lets through; () when unknown."""
+    return AUTH_ENV.get(agent, {}).get(mode, ())
 
 
 def _matches(name: str, patterns: tuple[str, ...]) -> bool:
@@ -60,15 +76,20 @@ def clean_env(
     parent: Mapping[str, str],
     allow: tuple[str, ...] = (),
     extra: Mapping[str, str] | None = None,
+    *,
+    grant: tuple[str, ...] = (),
 ) -> dict[str, str]:
-    """Allowlisted copy of `parent`, plus `extra` (step env, HIVE_WORK_*)."""
+    """Allowlisted copy of `parent`, plus `extra` (step env, HIVE_WORK_*).
+    `grant`: exact names (an agent's login) that pass ENV_DENY, not NEVER."""
     patterns = BASE_ENV_ALLOW + allow
     env = {
         k: v
         for k, v in parent.items()
-        if _matches(k, patterns) and not _matches(k, ENV_DENY)
+        if (k in grant and not _matches(k, NEVER))
+        or (_matches(k, patterns) and not _matches(k, ENV_DENY))
     }
-    env.update(extra or {})
+    # A step's own env may not bring a forge or cloud key back either.
+    env.update({k: v for k, v in (extra or {}).items() if not _matches(k, NEVER)})
     return env
 
 

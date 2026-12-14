@@ -202,6 +202,8 @@ class _Ticket:
     tickets: Any  # LocalTickets, or GitHubStateTickets
     store: Any  # the runner's store: LocalStore, S3Store, a GitHub one
     claims: Any  # LocalClaims, or GitHubClaims
+    # A store shared across hosts: push(worktree) shares the chat's commit.
+    push: Any = None
 
 
 def _open(ref: str, main_repo: Path, take: bool = False) -> _Ticket:
@@ -217,7 +219,7 @@ def _open(ref: str, main_repo: Path, take: bool = False) -> _Ticket:
 def _open_platform(ref: str, main_repo: Path, take: bool) -> _Ticket:
     """A GitHub ticket, with the store its runs use (in its worktree)."""
     sources = work_sources.open_ticket(ref, main_repo)
-    branch = work_run.branch_for(sources.ticket, main_repo)
+    branch = work_run.branch_for(sources.ticket, main_repo, sources.shared)
     wt = worktree_paths.compute_worktree_path(branch, main_repo)
     if not wt.is_dir():
         if not take:
@@ -230,7 +232,11 @@ def _open_platform(ref: str, main_repo: Path, take: bool) -> _Ticket:
         if get_settings().work.checked().artifacts.backend == "forge":
             wt = worktrees.provision(branch, main_repo)
     store, _ = sources.store(wt, branch)
-    return _Ticket(sources.ticket, sources.tickets, store, sources.claims)
+    push = None
+    if sources.shared and sources.forge:
+        forge = sources.forge
+        push = lambda worktree: forge.push(worktree, branch)  # noqa: E731
+    return _Ticket(sources.ticket, sources.tickets, store, sources.claims, push)
 
 
 def _bound(t: _Ticket, model: Any) -> Any:
@@ -436,6 +442,8 @@ def _record(
             hint="fix the cause (for example unlock the signing agent), then "
             "run the same `hive work done` again",
         )
+    if t.push:  # the next state may run on another host
+        t.push(worktree)
     artifact.meta.tree = work_restart.tree_stamp(worktree)
     try:
         t.store.put(artifact)

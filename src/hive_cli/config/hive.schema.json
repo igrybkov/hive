@@ -1,5 +1,34 @@
 {
   "$defs": {
+    "AgentAuthConfig": {
+      "additionalProperties": false,
+      "description": "How agents log in on this host. `login`: the agent's own login on\ndisk (the default). A pod has no browser, so it passes a token or key\nfrom the environment, by that exact name only.",
+      "properties": {
+        "claude": {
+          "default": "login",
+          "description": "login: Claude's own login. oauth_token: pass CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`). api_key: pass ANTHROPIC_API_KEY (billed per use).",
+          "enum": [
+            "login",
+            "oauth_token",
+            "api_key"
+          ],
+          "title": "Claude",
+          "type": "string"
+        },
+        "codex": {
+          "default": "login",
+          "description": "login: $CODEX_HOME/auth.json. api_key: pass CODEX_API_KEY.",
+          "enum": [
+            "login",
+            "api_key"
+          ],
+          "title": "Codex",
+          "type": "string"
+        }
+      },
+      "title": "AgentAuthConfig",
+      "type": "object"
+    },
     "AgentConfig": {
       "description": "Configuration for a specific AI coding agent.\n\nAttributes:\n    resume_args: Arguments to add for resume functionality.\n    skip_permissions_args: Arguments to add for skip-permissions mode.\n    extra_args: Arguments always appended to the agent command.\n    extra_dirs_flag: CLI flag the agent uses for additional directories\n        (e.g., \"--add-dir\" for Claude, \"--directory\" for Cursor).\n    profile: Config-dir profile support configuration.\n    hooks: How hive wires this agent's hook mechanism to `hive-hook`.\n    prompt_args: How to start a session with a first prompt; \"{prompt}\"\n        is replaced by the text. [] = the agent gets the task brief some\n        other way (Claude: a SessionStart hook) or not at all.",
       "properties": {
@@ -587,6 +616,9 @@
       "additionalProperties": false,
       "description": "Settings for `hive work`.",
       "properties": {
+        "agent_auth": {
+          "$ref": "#/$defs/AgentAuthConfig"
+        },
         "answer_quiet_period": {
           "anyOf": [
             {
@@ -607,6 +639,14 @@
         },
         "forge_identity": {
           "$ref": "#/$defs/ForgeIdentityConfig"
+        },
+        "shell_env_deny": {
+          "description": "Env names (globs allowed) that shell steps never get, for example GH_TOKEN on a background worker. Shell steps run code the agents wrote. The names work.agent_auth lets through for agents and the s3 store's AWS_* keys are always left out.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Shell Env Deny",
+          "type": "array"
         },
         "state_labels": {
           "additionalProperties": {

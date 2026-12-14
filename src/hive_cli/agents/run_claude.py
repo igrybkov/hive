@@ -13,8 +13,9 @@ DENY = ("Bash(git push *)", "Bash(git push)")
 class ClaudeRunner:
     name = "claude"
     presets_session_id = True
-    # ANTHROPIC_API_KEY stays out: it bypasses the subscription (opt in per
-    # workflow, later). CLAUDE_CONFIG_DIR carries hive's profile isolation.
+    # ANTHROPIC_API_KEY stays out: it bypasses the subscription. A host opts
+    # in with work.agent_auth (runner.AUTH_ENV). CLAUDE_CONFIG_DIR carries
+    # hive's profile isolation.
     env_allow = ("CLAUDE_CONFIG_DIR",)
     fatal_exit_codes: frozenset[int] = frozenset()
 

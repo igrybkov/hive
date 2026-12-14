@@ -122,3 +122,17 @@ class TestWorkModels:
     def test_unknown_work_key_rejected(self):
         with pytest.raises(ValidationError):
             WorkConfig.model_validate({"artifact": {"backend": "local"}})
+
+
+def test_agent_auth_defaults_and_rejects_unknown_modes():
+    auth = WorkConfig().agent_auth
+    assert (auth.claude, auth.codex) == ("login", "login")
+    bad = WorkConfig.lenient({"agent_auth": {"claude": "bogus"}})
+    with pytest.raises(HiveError, match=r"work\.agent_auth\.claude"):
+        bad.checked()
+
+
+def test_shell_env_deny_defaults_to_nothing():
+    assert WorkConfig().shell_env_deny == []
+    cfg = WorkConfig.lenient({"shell_env_deny": ["GH_TOKEN", "GITHUB_*"]})
+    assert cfg.checked().shell_env_deny == ["GH_TOKEN", "GITHUB_*"]

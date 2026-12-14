@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import socket
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -141,9 +142,9 @@ class Options:
     chat: Any = None
 
 
-def branch_for(ticket: Ticket, main_repo: Path) -> str:
+def branch_for(ticket: Ticket, main_repo: Path, shared: bool = False) -> str:
     return work_sources.ticket_branch(
-        ticket.source, ticket.ref, ticket.id, ticket.title, main_repo
+        ticket.source, ticket.ref, ticket.id, ticket.title, main_repo, shared
     )
 
 
@@ -219,7 +220,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     """Start or continue a ticket's run until it finishes or pauses."""
     sources = work_sources.open_ticket(ref, main_repo)
     ticket, tickets = sources.ticket, sources.tickets
-    branch = branch_for(ticket, main_repo)
+    branch = branch_for(ticket, main_repo, sources.shared)
     wt = _worktree(branch, main_repo, opts.progress)
     store, run_dir = sources.store(wt, branch)
     source, model = load_workflow(ticket, main_repo, opts, store.all())
@@ -236,6 +237,8 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
         # other run writes to the folder meanwhile.
         if check_mirror := getattr(store, "check_mirror", None):
             check_mirror()
+        if sources.shared:  # another host pushed while it held the claim
+            work_sources.sync_ticket_branch(ticket, main_repo, branch)
         sources.guard(beat.check)  # every forge write: only within the lease
         base = render.base_context(
             render.TicketVars(
@@ -276,7 +279,8 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             stops=CancelGroup(opts.cancel),
             forge=sources.forge,
             branch=branch,
-            shell_env_deny=getattr(store, "runner_only_env", ()),
+            shell_env_deny=work_checks.shell_deny(store),
+            shared=sources.shared,
         )
 
         def set_status(status: TicketStatus, **kw: str) -> None:
@@ -421,12 +425,13 @@ def _headless_runs(nxt: engine.Next, model, opts: Options) -> list:
     return [r for r in nxt.runs if r not in paused]
 
 
-def _stamped(artifact: Artifact, marks: Marks, tree: str) -> Artifact:
+def _stamped(artifact: Artifact, marks: Marks, tree: str, host=None) -> Artifact:
     meta = artifact.meta.model_copy(
         update={
             "epoch": marks.epoch,
             "fingerprint": marks.prints.get(artifact.meta.step),
             "tree": tree,
+            "host": host if artifact.meta.session_id else None,
         }
     )
     return artifact.model_copy(update={"meta": meta})
@@ -481,10 +486,12 @@ def _publish(env, store, beat, runs, results, opts: Options, marks) -> bool:
     # uncommitted for takeover.
     finished = [a for a, _ in results if a.meta.error_kind != STOPPED]
     stopped = [a.meta.step for a, _ in results if a.meta.error_kind == STOPPED]
-    if finished:
-        work_commits.commit_batch(env.worktree, finished, stopped)
+    committed = finished and work_commits.commit_batch(env.worktree, finished, stopped)
+    if committed and env.shared and env.forge:  # before its results are stored
+        env.forge.push(env.worktree, env.branch)
     tree = work_restart.tree_stamp(env.worktree)
-    results = [(_stamped(a, marks, tree), log) for a, log in results]
+    host = socket.gethostname() if env.shared else None
+    results = [(_stamped(a, marks, tree, host), log) for a, log in results]
     for run, (artifact, log) in zip(runs, results):
         beat.check()
         _store(store, artifact, log, opts)

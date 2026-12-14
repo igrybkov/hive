@@ -631,3 +631,30 @@ def test_feedback_before_a_removed_state_is_not_delivered_again(repo):
     implement = next(c for c in agent.calls if c["step"] == "implement")
     assert "Ship it" in _prompt(implement)
     assert "Old note" not in _prompt(implement)
+
+
+MIXED = """
+defaults: {agent: claude}
+states:
+  build:
+    prompt: build it
+    next: planning
+  planning:
+    steps:
+      - {name: research, prompt: research it}
+      - {name: grill, mode: interactive, prompt: talk}
+    next: review
+  review: {human: true, moves: [planning, done]}
+"""
+
+
+def test_a_headless_run_never_launches_an_interactive_step_it_reaches(repo):
+    """Into an interactive state from a headless one: the headless steps
+    before the chat step run (the settled rule, see test_work_chat), the
+    interactive step parks for a person and never runs headless."""
+    (repo / ".hive" / "workflows" / "mixed.yml").write_text(MIXED)
+    agent = FakeAgent()
+    report = _run(repo, agent, "mixed")
+    assert [c["step"] for c in agent.calls] == ["build", "research"]
+    assert (report.state, report.finished) == ("planning", None)
+    assert "planning is interactive" in report.reason
