@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.16.0 (2026-12-14)
+
+### Features
+
+- **work**: Answer, move, comment, approve, stop and attach on GitHub refs
+  ([#36](https://github.com/igrybkov/hive/pull/36),
+  [`6b6ba1a`](https://github.com/igrybkov/hive/commit/6b6ba1a1a9414984bdd3afadf6fb718c1aeb17ff))
+
+
 ## v0.15.1 (2026-12-14)
 
 ### Bug Fixes
