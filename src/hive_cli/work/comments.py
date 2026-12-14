@@ -44,6 +44,12 @@ def read_marker(body: str) -> tuple[str, Any] | None:
         return None
 
 
+def without_marker(body: str) -> str:
+    """The text after a leading hive marker (the body itself if none)."""
+    match = _MARKER.match(body)
+    return body[match.end() :] if match else body
+
+
 # ---------------------------------------------------------------------------
 # Artifacts
 # ---------------------------------------------------------------------------

@@ -3,20 +3,26 @@
 
 A `Remark` is one platform comment. `writer`: its author has write access
 (and the comment is not a bot's or a stray marked one); `hive`: hive's own
-marked comment. Only writers count:
+marked comment; `answer`: a `hive:answer` comment by hive's account or a
+writer. Only writers count:
 
 - feedback: writers' comments, minus the replies used as an answer, go to
   the next agent state like local comments (`state.comments`);
 - answers: the writers' replies after a question comment answer it. They
   count once the newest is `quiet` seconds old, or once a later hive
-  question or state comment closes the window. Claim, status and artifact
+  question or state comment closes the window. An `answer` comment joins
+  the replies and closes the window at once. Claim, status and artifact
   comments never close it: each run posts a new claim comment.
 
-hive posts two kinds of comment here: `question`, marker data `{"keys":
+hive posts three kinds of comment here: `question`, marker data `{"keys":
 [...]}` (the artifact keys of every question a run paused on, in one
 comment, so parallel steps share one answer window and one reply answers
-them all), and `state`, data `{"key": seq}` (the record's sequence
-number). `posted` finds them, so neither is posted twice.
+them all); `state`, data `{"key": seq}` (the record's sequence number);
+and `answer`, data `{"key": [step, round, attempt]}` (`hive work answer`:
+its text and the replies before it answer every key of the question
+comment that asked that key, even after a state comment closed its
+window; an answer never answers another question comment).
+`posted` finds the first two, so neither is posted twice.
 """
 
 from __future__ import annotations
@@ -41,10 +47,15 @@ class Remark:
     hive: bool
     body: str
     created: str  # ISO 8601, UTC
+    answer: bool = False  # a `hive:answer` comment by hive's account or a writer
 
 
 def _marker(remark: Remark) -> tuple[str, Any] | None:
-    return codec.read_marker(remark.body) if remark.hive else None
+    return codec.read_marker(remark.body) if remark.hive or remark.answer else None
+
+
+def _said(remark: Remark) -> str:
+    return f"@{remark.login}: {codec.without_marker(remark.body).strip()}"
 
 
 def feedback(
@@ -84,26 +95,67 @@ def answers(
     out: dict[tuple[str, int, int], str] = {}
     used: set[int] = set()
     for index, remark in enumerate(ordered):
-        found = _marker(remark)
-        keys = _keys(found[1]) if found and found[0] == "question" else []
+        keys = _question_keys(remark)
         if not keys:
             continue
-        replies, closed = _window(ordered[index + 1 :])
+        replies, closed = _window(ordered[index + 1 :], keys)
         if not replies:
             continue
         if closed or now - _seconds(replies[-1].created) >= quiet:
-            text = "\n\n".join(f"@{r.login}: {r.body.strip()}" for r in replies)
+            text = "\n\n".join(_said(r) for r in replies)
             out.update(dict.fromkeys(keys, text))
             used |= {r.id for r in replies}
+    _late_answers(ordered, out, used)
     return out, frozenset(used)
 
 
-def _window(after: list[Remark]) -> tuple[list[Remark], bool]:
-    """The writers' replies up to the next hive question or state comment;
-    and whether one closed the window."""
+def _question_keys(remark: Remark) -> list[tuple[str, int, int]]:
+    found = _marker(remark)
+    return _keys(found[1]) if found and found[0] == "question" else []
+
+
+def _answer_key(remark: Remark) -> tuple[str, int, int] | None:
+    found = _marker(remark)
+    if not (found and found[0] == "answer" and isinstance(found[1], dict)):
+        return None
+    keys = _keys({"keys": [found[1].get("key")]})
+    return keys[0] if keys else None
+
+
+def _late_answers(
+    ordered: list[Remark], out: dict[tuple[str, int, int], str], used: set[int]
+) -> None:
+    """Answer comments outside their question's window (a state comment
+    closed it: the ticket moved away and back, and the same question is
+    open again, not posted twice). The key names the question comment;
+    the answer answers its keys that have none yet."""
+    asked: list[list[tuple[str, int, int]]] = []
+    for remark in ordered:
+        if keys := _question_keys(remark):
+            asked.append(keys)
+            continue
+        key = _answer_key(remark)
+        if key is None or key in out or remark.id in used:
+            continue
+        group = next((g for g in reversed(asked) if key in g), None)
+        if group is not None:
+            out.update({k: _said(remark) for k in group if k not in out})
+            used.add(remark.id)
+
+
+def _window(
+    after: list[Remark], keys: list[tuple[str, int, int]]
+) -> tuple[list[Remark], bool]:
+    """The writers' replies up to the next hive question or state comment,
+    or up to and with an answer comment for one of `keys`; and whether one
+    closed the window. An answer for another question is skipped."""
     replies = []
     for remark in after:
         found = _marker(remark)
+        if found and found[0] == "answer":
+            if _answer_key(remark) in keys:
+                return [*replies, remark], True
+            continue
         if found and found[0] in _CLOSERS:
             return replies, True
         if remark.writer and not remark.hive:
@@ -113,17 +165,29 @@ def _window(after: list[Remark]) -> tuple[list[Remark], bool]:
 
 def settled(remarks: Iterable[Remark], *, quiet: float, now: float) -> bool:
     """Did writers reply to hive's newest question, the newest reply at
-    least `quiet` seconds ago? (A later state comment: nothing is asked.)"""
+    least `quiet` seconds ago, or did an answer comment close it? (A later
+    state comment: nothing is asked, unless an answer after it answers a
+    question late.)"""
     ordered = sorted(remarks, key=lambda r: r.id)
     for index in range(len(ordered) - 1, -1, -1):
         found = _marker(ordered[index])
         if not (found and found[0] in _CLOSERS):
             continue
         if found[0] != "question":
-            return False
-        replies, _ = _window(ordered[index + 1 :])
-        return bool(replies) and now - _seconds(replies[-1].created) >= quiet
+            return _late_after(ordered, index, quiet=quiet, now=now)
+        # Only an answer closes it here.
+        replies, closed = _window(ordered[index + 1 :], _keys(found[1]))
+        return bool(replies) and (
+            closed or now - _seconds(replies[-1].created) >= quiet
+        )
     return False
+
+
+def _late_after(ordered: list[Remark], index: int, *, quiet: float, now: float) -> bool:
+    """An answer after the newest state comment that answers a question
+    late (the ticket moved away and back): a run would take it."""
+    _, used = answers(ordered, quiet=quiet, now=now)
+    return any(r.id in used for r in ordered[index + 1 :] if _answer_key(r))
 
 
 def replies(remarks: Iterable[Remark]) -> frozenset[int]:
@@ -132,9 +196,8 @@ def replies(remarks: Iterable[Remark]) -> frozenset[int]:
     ordered = sorted(remarks, key=lambda r: r.id)
     out: set[int] = set()
     for index, remark in enumerate(ordered):
-        found = _marker(remark)
-        if found and found[0] == "question":
-            out |= {r.id for r in _window(ordered[index + 1 :])[0]}
+        if keys := _question_keys(remark):
+            out |= {r.id for r in _window(ordered[index + 1 :], keys)[0]}
     return frozenset(out)
 
 
@@ -166,6 +229,11 @@ def question_body(questions: list[Question]) -> str:
             lines += ["Options: " + ", ".join(f"`{o}`" for o in options), ""]
     lines.append("Reply in a comment; the run goes on once the replies are quiet.")
     return "\n".join(lines) + "\n"
+
+
+def answer_body(key: tuple[str, int, int], text: str) -> str:
+    """`hive work answer`'s comment: it answers the question at once."""
+    return f"{codec.marker('answer', {'key': list(key)})}\n{text.strip()}\n"
 
 
 def summary_of(body: str) -> str | None:

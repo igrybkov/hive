@@ -185,7 +185,8 @@ class GitHubStateTickets(work_github.GitHubTickets):
     def _remark(self, item: dict[str, Any], me: int, writers: bool) -> Remark:
         user = item.get("user") or {}
         body = item.get("body") or ""
-        marked = codec.read_marker(body) is not None
+        found = codec.read_marker(body)
+        marked = found is not None
         login = str(user.get("login") or "")
         person = not marked and user.get("type") != "Bot" and bool(login)
         return Remark(
@@ -195,6 +196,28 @@ class GitHubStateTickets(work_github.GitHubTickets):
             hive=marked and user.get("id") == me,
             body=body,
             created=str(item.get("created_at") or ""),
+            answer=self._answer_counts(found, user, me, writers),
+        )
+
+    def _answer_counts(
+        self,
+        found: tuple[str, Any] | None,
+        user: dict[str, Any],
+        me: int,
+        writers: bool,
+    ) -> bool:
+        """An answer comment counts by hive's account or a writer (another
+        machine's `hive work answer`); a reader's forged one never does."""
+        if not found or found[0] != "answer":
+            return False
+        login = str(user.get("login") or "")
+        if user.get("id") == me:
+            return True
+        return (
+            writers
+            and user.get("type") != "Bot"
+            and bool(login)
+            and self.access.writer(login)
         )
 
     def remarks(
@@ -215,6 +238,40 @@ class GitHubStateTickets(work_github.GitHubTickets):
         self, ticket_id: str, quiet: float, now: float
     ) -> dict[tuple[str, int, int], str]:
         return feedback.answers(self.remarks(ticket_id), quiet=quiet, now=now)[0]
+
+    def require_writer(self, what: str) -> None:
+        """Refuse `what` when hive's own GitHub identity has no write
+        access: its moves, comments and answers would not count."""
+        login = self.gh.viewer_login()
+        if not self.access.writer(login):
+            raise HiveError(
+                f"@{login} cannot {what} in {self.repo}: it has no write access",
+                hint="hive acts as the account gh is logged in to (`gh auth "
+                "status`); use one with write access to the repo",
+            )
+
+    def post_answer(self, ticket_id: str, key: tuple[str, int, int], text: str) -> None:
+        """hive's answer to an open question: it closes the question's reply
+        window at once. If GitHub does not list the new comment yet, the run
+        pauses again (the question is not posted twice) and the next run
+        reads the answer."""
+        self.require_writer("answer questions")
+        work_github.Comments(self.gh, self.repo).create(
+            int(ticket_id), feedback.answer_body(key, text)
+        )
+
+    def add_comment(self, ticket_id: str, text: str) -> Comment:
+        """Feedback as a plain comment by hive's account (in token mode, the
+        user's own). A hive marker would forge one of hive's comments."""
+        if text.lstrip().startswith("<!-- hive:"):
+            raise HiveError("a comment cannot start with a hive marker (`<!-- hive:`)")
+        data = work_github.Comments(self.gh, self.repo).create(int(ticket_id), text)
+        return Comment(
+            int(data["id"]),
+            text,
+            str(data.get("created_at") or ""),
+            url=str(data.get("html_url") or ""),
+        )
 
     def post_once(self, ticket_id: str, kind: str, key: Any, body: str) -> bool:
         """Post hive's comment unless one of this kind and key exists."""

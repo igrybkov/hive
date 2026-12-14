@@ -506,6 +506,7 @@ hive work resume               # continue runs whose runner died (crash, reboot)
 
 hive work comment local:1 "Split it in two"   # feedback for the next agent state
 hive work move local:1 planning               # move a states ticket (--force: any state)
+hive work answer '#10' "Use sqlite"           # GitHub refs too: posts the answer on the issue
 
 hive ticket new "Add login" --source local    # make a ticket only (local or github); print its ref
 hive work take local:1         # a chat takes the interactive state; prints its prompt and take id
@@ -948,22 +949,29 @@ newest PR, made after the ticket entered the state). `pr_label` and
 `project_field` are not read yet: a run refuses a workflow that uses them.
 
 Writers' comments on the issue and on its PRs are feedback, as
-`hive work comment` is for a local ticket. Bots and hive's own comments
-never are.
+`hive work comment` is. Bots and hive's own comments never are.
 
 When a step asks a question (`hive work ask`), the run posts it as a
 comment and sets `hive:needs-input`. Parallel steps that ask in the same
 run share one comment, and a reply answers them all. Writers' replies to it are the answer.
 They count once the newest reply is `answer_quiet_period` old (default 5
-minutes); the next run of the ticket then goes on. hive posts one comment
+minutes); the next run of the ticket then goes on. `hive work answer`
+posts a marked answer comment instead, which counts at once and resumes
+the step in the same run. hive posts one comment
 per state change: the decision, the summary of the visit that ended, and
 what the next state needs. A states run posts no per-run status comment.
 With `backend: forge`, step results are still stored as comments.
 
 `hive work take`, `done --ticket`, `release`, `next`, `loop` and `resume`
-take GitHub tickets (the last three with `--source github`). `answer`,
-`move`, `comment`, `approve`, `stop` and `attach` take local tickets only
-for now; on GitHub, people label, comment and reply on the issue itself.
+take GitHub tickets (the last three with `--source github`). So do
+`answer`, `move`, `comment`, `approve`, `stop` and `attach`. `answer`
+posts the answer on the issue. `move` sets the state label, and refuses
+while a run or a chat holds the ticket. `move`, `comment`, `answer` and
+`approve` need write access for the account hive acts as (`gh auth
+status`); without it they refuse, since a reader's moves and comments
+would not count. `stop` stops a runner on this machine; for one on
+another host it names that host. `attach` works on the machine that ran
+the step.
 `hive work show` and `findings` read a GitHub ticket's artifacts from its
 run folder, or with `backend: forge` from the copy in its worktree; with
 no worktree on this machine, they read the issue's and its PRs' comments.

@@ -156,3 +156,98 @@ def test_settled_needs_quiet_writer_replies_to_the_newest_question():
     # A newer question needs its own reply.
     later = _question(id_=30, key=("planning@1/planning", 1, 2))
     assert not fb.settled([_question(), _r(11, "a"), later], quiet=300, now=NOW)
+
+
+# ---------------------------------------------------------------------------
+# hive:answer: `hive work answer` on a GitHub ticket
+# ---------------------------------------------------------------------------
+
+K2 = ("planning@1/b", 1, 1)
+FRESH = "2026-12-10T09:59:59Z"  # 1 s before NOW: far from quiet
+
+
+def _two_questions(id_=10) -> Remark:
+    body = fb.question_body([(KEY, "Which db?", []), (K2, "Which cache?", [])])
+    return _r(id_, body, login="octo", writer=False, hive=True)
+
+
+def _answer(id_, text, login="octo", hive=True, answer=True, created=FRESH):
+    body = fb.answer_body(KEY, text)
+    return Remark(id_, login, False, hive, body, created, answer=answer)
+
+
+def test_a_hive_answer_closes_the_window_at_once():
+    remarks = [_two_questions(), _answer(11, "Use sqlite")]
+    found, used = fb.answers(remarks, quiet=300, now=NOW)
+    assert found == {KEY: "@octo: Use sqlite", K2: "@octo: Use sqlite"}
+    assert used == {11}
+    assert fb.feedback(remarks, skip=fb.replies(remarks)) == []
+
+
+def test_writer_replies_before_an_answer_join_it():
+    remarks = [
+        _question(),
+        _r(11, "maybe pg", created=FRESH),
+        _answer(12, "Use sqlite", login="alice", hive=False),
+    ]
+    found, used = fb.answers(remarks, quiet=300, now=NOW)
+    assert found == {KEY: "@alice: maybe pg\n\n@alice: Use sqlite"}
+    assert used == {11, 12}
+
+
+def test_an_answer_marker_that_does_not_count_is_ignored():
+    remarks = [
+        _question(),
+        _answer(11, "yes", login="mallory", hive=False, answer=False),
+    ]
+    assert fb.answers(remarks, quiet=300, now=NOW) == ({}, frozenset())
+    assert not fb.settled(remarks, quiet=300, now=NOW)
+    assert fb.feedback(remarks) == []
+
+
+def test_settled_right_after_an_answer():
+    remarks = [_question(), _answer(11, "Use sqlite")]
+    assert fb.settled(remarks, quiet=300, now=NOW)
+    assert not fb.settled([_question(), _r(11, "x", created=FRESH)], quiet=300, now=NOW)
+
+
+def test_answer_body_round_trips():
+    body = fb.answer_body(KEY, "  x  ")
+    assert comments.read_marker(body) == ("answer", {"key": list(KEY)})
+    assert comments.without_marker(body) == "\nx\n"
+    assert comments.without_marker("plain") == "plain"
+
+
+def test_an_answer_after_a_closed_window_answers_its_question():
+    """The ticket moved away (a state comment closed the window) and back:
+    the same question is open again and is not posted twice. The answer
+    names its key, so it still answers that question comment."""
+    state = _r(11, comments.marker("state", {"key": 3}), login="octo",
+               writer=False, hive=True)  # fmt: skip
+    remarks = [_two_questions(), state, _answer(12, "Use sqlite")]
+    found, used = fb.answers(remarks, quiet=300, now=NOW)
+    assert found == {KEY: "@octo: Use sqlite", K2: "@octo: Use sqlite"}
+    assert used == {12}
+
+
+def test_a_late_answer_for_a_key_never_asked_is_ignored():
+    other = ("review@1/x", 1, 1)
+    body = fb.answer_body(other, "hm")
+    remarks = [_question(), Remark(11, "octo", False, True, body, FRESH, answer=True)]
+    assert fb.answers(remarks, quiet=300, now=NOW) == ({}, frozenset())
+
+
+def test_settled_sees_a_late_answer_after_a_state_comment():
+    """The backlog picks the ticket up once the late answer is listed, as
+    the run that reads it (answers) would take it."""
+    state = _r(11, comments.marker("state", {"key": 3}), login="octo",
+               writer=False, hive=True)  # fmt: skip
+    assert not fb.settled([_question(), state], quiet=300, now=NOW)
+    late = [_question(), state, _answer(12, "Use sqlite")]
+    assert fb.settled(late, quiet=300, now=NOW)
+    # An answer to a question already answered before the state comment
+    # is not a new one.
+    later = _r(13, comments.marker("state", {"key": 4}), login="octo",
+               writer=False, hive=True)  # fmt: skip
+    early = [_question(), _answer(12, "a"), later]
+    assert not fb.settled(early, quiet=300, now=NOW)

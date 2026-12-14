@@ -480,7 +480,7 @@ def test_a_refused_take_leaves_no_worktree(repo, gh):
     gh.add_issue(9, "Review me", labels=["wf:chat", "hive:review"])
     with pytest.raises(HiveError, match="waits for a person") as info:
         _take(repo, f"gh:{REPO}#9")
-    assert "state label" in info.value.hint
+    assert "hive work move" in info.value.hint
     ticket = work_sources.open_ticket(f"gh:{REPO}#9", repo).ticket
     branch = work_run.branch_for(ticket, repo)
     assert not worktree_paths.compute_worktree_path(branch, repo).exists()
@@ -640,6 +640,63 @@ def test_a_run_on_an_earlier_page_keeps_its_slot(repo, gh, monkeypatch):
     assert started[0][1] > 6  # only once the other run was over
 
 
+def test_a_live_run_on_page_one_ending_before_the_page_two_search_is_not_missed(
+    repo, gh, monkeypatch
+):
+    """Page 1 holds nothing to take but another loop's live run. That run
+    ends while the loop turns to page 2, so its issue leaves the search and
+    the runnable one moves up to page 1: page 2 is empty. The loop sees the
+    search shrank and looks at page 1 again."""
+    gh.add_issue(99, "Busy", ["hive:development", "hive:in-progress"])
+    claim = gh._new_comment(
+        99, wc.claim_body(Claim(owner="otherhost:1:live", step="x", expires=9e9))
+    )
+    for number in range(100, 199):  # 99 more: page 1 is full
+        gh.add_issue(number, f"Waits {number}", ["hive:planning", "hive:needs-input"])
+    gh.add_issue(300, "Runnable", ["hive:ready"])
+    real = wg.Gh.search
+    ended = []
+
+    def search(self, q, page=1):
+        if page == 2 and not ended:  # the other run ends now
+            ended.append(True)
+            claim["body"] = wc.claim_body(None)
+            gh.unlabel(99, "hive:in-progress", "octo")
+            gh.unlabel(99, "hive:development", "octo")
+        return real(self, q, page)
+
+    monkeypatch.setattr(wg.Gh, "search", search)
+    started = []
+    work_backlog.run_loop(
+        repo,
+        1,
+        _opts(FakeAgent()),
+        source="github",
+        on_start=lambda t: started.append(t.id),
+        poll=0.01,
+    )
+    assert started == ["300"]
+
+
+def test_turn_page_starts_over_when_the_search_shrank(repo, gh):
+    for number in range(100, 200):  # page 1 is full
+        gh.add_issue(number, f"Waits {number}", ["hive:planning", "hive:needs-input"])
+    gh.add_issue(300, "Runnable", ["hive:ready"])
+    source = work_sources.github_backlog(repo)
+    assert len(source.list(None)) == 100
+    assert source.turn_page() and source.page == 2
+    assert [t.id for t in source.list(None)] == ["300"]
+    assert not source.turn_page() and source.page == 1  # no shrink: done
+    source.refresh()
+    source.list(None)
+    assert source.turn_page() and source.page == 2
+    gh.unlabel(100, "hive:needs-input", "octo")
+    gh.unlabel(100, "hive:planning", "octo")  # left page 1: 300 moved up
+    assert source.list(None) == []
+    assert source.turn_page() and source.page == 1  # look again from page 1
+    assert "300" in [t.id for t in source.list(None)]
+
+
 def test_a_reply_on_page_one_during_a_page_two_run_is_picked(repo, gh):
     """Issue 8 waits for a reply on page 1; the loop runs issue 300 from
     page 2, and alice replies meanwhile. The loop goes back to page 1."""
@@ -712,3 +769,18 @@ def test_take_and_done_run_as_two_processes(repo, gh, tmp_path):
     assert set(after.labels(10)) == {"wf:chat", "hive:review"}
     assert _markers(after, 10, "claim") == [{}]
     assert any("**planning → review**" in b for b in after.bodies(10))
+
+
+def test_a_late_answer_is_answered_once_github_lists_it(repo, gh):
+    """Asked, moved away (a state comment), moved back: `hive work answer`
+    posted, but GitHub listed the comment late, so the run paused again.
+    Once listed, the backlog picks the ticket up like a settled reply."""
+    key = ("planning@1/planning", 1, 1)
+    gh._new_comment(7, feedback.question_body([(key, "Which db?", [])]))
+    gh._new_comment(7, comments.marker("state", {"key": 3}) + "\nmoved\n")
+    gh._new_comment(7, feedback.answer_body(key, "Use sqlite"))
+    source = work_sources.github_backlog(repo)
+    gh.hide_comments = True  # not listed yet
+    assert not source.answered("7")
+    gh.hide_comments = False
+    assert source.answered("7")

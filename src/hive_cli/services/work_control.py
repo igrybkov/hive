@@ -14,14 +14,23 @@ leaving the ticket `in-progress` with a dead claim, so `hive work resume`
 continues it. The stopped runner kills its agents, stores each stopped
 step as an `error` artifact with `error_kind: stopped` (the session id
 stays, for `attach`), releases the claim and leaves the ticket `ready`.
+
+GitHub refs (`#N`, `gh:owner/repo#N`) work too (work_open opens them).
+`answer` posts a `hive:answer` comment on the issue; `move` sets the state
+label; `comment` comments on the issue. Those and `approve` first check
+that hive's own GitHub identity has write access: a reader's would not
+count. `stop` signals a runner on this host only and names a holder on
+another host. `attach` needs the ticket's worktree on this machine.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import socket
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -34,37 +43,32 @@ from ..work import engine
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.ledger import Ledger
 from ..work.models import Workflow
-from ..work.ports import ArtifactStore, Comment, Ticket
+from ..work.ports import ArtifactStore, Claim, Comment, Ticket
 from . import (
     registry,
     work_backlog,
     work_local,
+    work_open,
     work_pick,
     work_run,
     work_sources,
     work_states,
+    work_states_board,
     work_stops,
 )
 
 
-@dataclass(frozen=True)
-class _Run:
-    ticket: Ticket
-    tickets: work_local.LocalTickets
-    store: work_local.LocalStore
-    claims: work_local.LocalClaims
+def _require_writer(run: work_open.Opened, what: str) -> None:
+    """A GitHub ticket: refuse when hive's own identity cannot write."""
+    if check := getattr(run.tickets, "require_writer", None):
+        check(what)
 
 
-def _open(ref: str, main_repo: Path) -> _Run:
-    root, tickets = work_sources.local_sources(main_repo)
-    ticket = tickets.get(work_sources.parse_local_ref(ref))
-    run_dir = root / "runs" / ticket.id
-    return _Run(
-        ticket,
-        tickets,
-        work_local.LocalStore(run_dir),
-        tickets.claims(ticket.id),
-    )
+def _bound(run: work_open.Opened, model: Workflow) -> Ticket:
+    """The ticket read again, with the workflow's states bound on its
+    source (a GitHub ticket's state is a label)."""
+    work_states_board.bind(run.tickets, model)
+    return run.tickets.get(run.ticket.id)
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +102,9 @@ def answer(
     step: str | None = None,
 ) -> work_run.RunReport:
     """Record the answer to a waiting question, then continue the run: the
-    step resumes its own session with the answer as the next message."""
+    step resumes its own session with the answer as the next message. On
+    GitHub the answer is a comment on the issue; it answers every question
+    of hive's question comment (parallel steps share one)."""
     if not text.strip():
         raise HiveError("the answer is empty")
 
@@ -109,15 +115,17 @@ def answer(
         # nothing (so nothing waits).
         if model.states is not None:
             raise HiveError("no question is waiting for an answer")
-        asked = _pick_question(
-            engine.open_questions(
-                model,
-                [a.meta for a in store.all()],
-                answers=store.answers(),
-                error_retries=opts.error_retries,
-            ),
-            step,
+        waiting = engine.open_questions(
+            model,
+            [a.meta for a in store.all()],
+            answers=store.answers(),
+            error_retries=opts.error_retries,
         )
+        together = store.capabilities.answers_together
+        if together and waiting and step is None:
+            asked = waiting[0]  # one comment answers them all
+        else:
+            asked = _pick_question(waiting, step)
         try:
             store.put_answer(asked.step, asked.round, asked.attempt, text)
         except FileExistsError as exc:
@@ -137,7 +145,8 @@ def approve(
     """Skip every interactive step the run paused at (stored as `pass`,
     approved by a human), then continue the run. Only a run that paused
     (`needs-input`) qualifies: a fresh or stopped one never showed the step."""
-    run = _open(ref, main_repo)
+    run = work_open.open_run(ref, main_repo, provision=True)
+    _require_writer(run, "approve steps")
     if run.ticket.status != "needs-input":
         raise HiveError(
             f"{run.ticket.ref} is not paused (it is {run.ticket.status})",
@@ -147,7 +156,8 @@ def approve(
     source, model = work_run.load_workflow(run.ticket, main_repo, opts, found)
     store: ArtifactStore = run.store
     if model.states is not None:
-        store, pipeline = work_states.current_view(run.store, model, run.ticket)
+        ticket = _bound(run, model)
+        store, pipeline = work_states.current_view(run.store, model, ticket)
         if pipeline is None:
             raise HiveError(f"no interactive step is paused in {run.ticket.ref}")
         model = pipeline
@@ -187,25 +197,13 @@ def stop(
     stop_step: Callable[[str, str], bool | None] | None = None,
 ) -> Stopped:
     """Ask the runner that holds the claim to stop: the whole run (SIGUSR1),
-    or one step over the run's stop socket, while its siblings run on."""
-    run = _open(ref, Path(main_repo))  # a str over the control socket
-    claim = run.claims.read()
-    if claim and claim.extra.get("mode") == "chat":  # no process to signal
-        raise HiveError(
-            f"{run.ticket.ref} is taken by a chat session (step {claim.step})",
-            hint="the chat gives it back with "
-            f"`hive work release {run.ticket.ref} --take <id>`",
-        )
-    owner = work_local.owner_parts(claim.owner) if claim else None
-    if claim is None or owner is None:
-        raise HiveError(f"{run.ticket.ref} is not running")
-    host, pid = owner
-    if host != socket.gethostname():
-        raise HiveError(
-            f"{run.ticket.ref} runs on {host}", hint="stop it on that machine"
-        )
-    if run.claims.stale(claim):
-        raise HiveError(f"{run.ticket.ref} is not running (its runner is gone)")
+    or one step over the run's stop socket, while its siblings run on. Only
+    a runner on this host: one on another host is named, not signalled."""
+    # A str over the control socket.
+    run = work_open.open_run(ref, Path(main_repo), store=False)
+    claim, pid = _holder(run)
+    if run.platform:
+        _confirm_runner(run.ticket.ref, claim, pid)
     steps = tuple(s for s in claim.step.split(", ") if s)
     if not step:
         kill(pid, signal.SIGUSR1)
@@ -222,6 +220,68 @@ def stop(
     if not stopped:
         raise HiveError(f"step {step} is not running ({running})")
     return Stopped(run.ticket.ref, claim.owner, pid, (step,))
+
+
+def _on(claim: Claim) -> str:
+    """` on <host>` for a chat claim of another host."""
+    host = claim.owner.partition(":chat:")[0]
+    return f" on {host}" if host and host != socket.gethostname() else ""
+
+
+def _holder(run: work_open.Opened) -> tuple[Claim, int]:
+    """The live claim of a runner on this host, and its pid; else why not.
+    An expired claim of another host reads as not running."""
+    ref = run.ticket.ref
+    claim = run.claims.read()
+    if claim and claim.extra.get("mode") == "chat":  # no process to signal
+        raise HiveError(
+            f"{ref} is taken by a chat session{_on(claim)} (step {claim.step})",
+            hint=f"the chat gives it back with `hive work release {ref} --take <id>`",
+        )
+    owner = work_local.owner_parts(claim.owner) if claim else None
+    if claim is None or owner is None:
+        raise HiveError(f"{ref} is not running")
+    if run.claims.stale(claim):
+        raise HiveError(f"{ref} is not running (its runner is gone)")
+    host, pid = owner
+    if host != socket.gethostname():
+        until = time.strftime("%H:%M", time.localtime(claim.expires))
+        run_id = claim.owner.rsplit(":", 1)[-1]
+        raise HiveError(
+            f"{ref} runs on {host} (run {run_id}, step "
+            f"{claim.step or 'starting'}, lease until {until})",
+            hint=f"stop it on {host}: `hive work stop {ref}`",
+        )
+    _check_runner(ref, claim, pid)
+    return claim, pid
+
+
+def _confirm_runner(ref: str, claim: Claim, pid: int) -> None:
+    """A GitHub claim is an issue comment: data anyone with hive's token can
+    write. Signal its pid only when the runner itself confirms it, over its
+    stop socket (in this user's private runtime folder): it serves this
+    ticket's run, with that pid."""
+    run_id = claim.owner.rsplit(":", 1)[-1]
+    if work_stops.runner_of(run_id) != (ref, pid):
+        raise HiveError(
+            f"{ref}: no runner of run {run_id} on this host confirms it holds "
+            "the ticket",
+            hint="its runner may be starting or stopping: try again in a moment, "
+            "or stop it where it runs (Ctrl+C)",
+        )
+
+
+def _check_runner(ref: str, claim: Claim, pid: int) -> None:
+    """Signal only the process that took the claim: its start time must
+    match the claim's. A claim (a file, or an issue comment on GitHub) is
+    data, and a pid alone may name any process on this host."""
+    now = work_local.process_started(pid)
+    if claim.started is None or now is None or now != claim.started:
+        raise HiveError(
+            f"{ref}: cannot verify that pid {pid} is its runner",
+            hint="its claim has no matching process start time; "
+            "stop the runner where it runs (Ctrl+C), or wait until its lease ends",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +335,8 @@ def _every_page(tickets: Any) -> list[Ticket]:
     turn = getattr(tickets, "turn_page", None)
     while turn and turn():
         found += tickets.list(None)
-    return found
+    # A search that shrank starts over from page 1: list each ticket once.
+    return list({t.id: t for t in found}.values())
 
 
 class _NotInFlight(HiveError):
@@ -353,7 +414,41 @@ def _session_meta(
     return with_session[-1]
 
 
-def _asked(run: _Run, main_repo: Path, found: list[Artifact]) -> list[ArtifactMeta]:
+def _session_here(
+    run: work_open.Opened,
+    found: list[Artifact],
+    asked: list[ArtifactMeta],
+    step: str | None,
+) -> ArtifactMeta:
+    """`_session_meta`; the hosts that hold the sessions when the step
+    wanted (the waiting one by default) ran elsewhere (a store shared
+    across hosts hides their session ids), never an older session here."""
+    hosts = getattr(run.store, "elsewhere", dict)
+    blanked = [m.step for m in asked if not m.session_id]
+    if step is None and blanked and not any(m.session_id for m in asked):
+        held = {h for s, h in hosts().items() if s in blanked}
+        if held:
+            raise _elsewhere(run, "no agent session for the waiting step here", held)
+    try:
+        return _session_meta(found, asked, step)
+    except HiveError as exc:
+        held = {h for s, h in hosts().items() if step is None or s == step}
+        if not held:
+            raise
+        raise _elsewhere(run, str(exc), held) from exc
+
+
+def _elsewhere(run: work_open.Opened, why: str, hosts: set[str]) -> HiveError:
+    return HiveError(
+        f"{why}: the agent sessions of {run.ticket.ref} are on "
+        f"{', '.join(sorted(hosts))}",
+        hint="attach on that machine",
+    )
+
+
+def _asked(
+    run: work_open.Opened, main_repo: Path, found: list[Artifact]
+) -> list[ArtifactMeta]:
     """The open questions; none when the workflow no longer loads (attach
     then falls back to the latest stored session)."""
     try:
@@ -365,7 +460,7 @@ def _asked(run: _Run, main_repo: Path, found: list[Artifact]) -> list[ArtifactMe
     if model.states is None:
         metas = [a.meta for a in found]
         return engine.open_questions(model, metas, answers=run.store.answers())
-    view, pipeline = work_states.current_view(run.store, model, run.ticket)
+    view, pipeline = work_states.current_view(run.store, model, _bound(run, model))
     if pipeline is None:
         return []
     metas = [a.meta for a in view.all()]
@@ -379,15 +474,19 @@ def attach(
     step: str | None = None,
     runners: Mapping[str, AgentRunner] | None = None,
 ) -> Attach:
-    """The argv that reopens a step's agent session as an interactive chat."""
-    run = _open(ref, main_repo)
+    """The argv that reopens a step's agent session as an interactive chat.
+    A GitHub ticket's sessions live on the machine that ran its steps."""
+    run = work_open.open_run(
+        ref, main_repo, missing="attach on the machine that ran the step"
+    )
     found = run.store.all()
     asked = _asked(run, main_repo, found) if step is None else []
-    meta = _session_meta(found, asked, step)
+    meta = _session_here(run, found, asked, step)
     assert meta.session_id and meta.agent  # _session_meta filtered on them
     runner = (runners or agent_runners.RUNNERS)[meta.agent]
-    branch = work_run.branch_for(run.ticket, main_repo)
-    wt = worktree_paths.compute_worktree_path(branch, main_repo)
+    wt = run.worktree or worktree_paths.compute_worktree_path(
+        work_run.branch_for(run.ticket, main_repo), main_repo
+    )
     req = StepRequest(worktree=wt, prompt="", model=meta.model)
     argv = runner.resume_argv(req, meta.session_id, None, headless=False)
     return Attach(run.ticket.ref, meta.step, meta.agent, meta.session_id, wt, argv)
@@ -436,11 +535,14 @@ def move(
     force: bool = False,
     workflow: str | None = None,
 ) -> Moved:
-    """A person moves a local ticket to another state of its `states:`
-    workflow. Only to one of the current state's moves, unless `force`.
-    Under the ticket's claim, so it never races a run; the next run records
-    the move (and starts the visit count over)."""
-    run = _open(ref, main_repo)
+    """A person moves a ticket to another state of its `states:` workflow.
+    Only to one of the current state's moves, unless `force`. A local
+    ticket moves under its claim, so it never races a run; a GitHub one is
+    refused while a run or a chat holds it (no claim comment: each would
+    notify the issue's watchers). The next run records the move (and starts
+    the visit count over)."""
+    run = work_open.open_run(ref, main_repo, provision=True)
+    _require_writer(run, "move tickets")
     found = run.store.all()
     opts = work_run.Options(workflow=workflow)
     source, model = work_run.load_workflow(run.ticket, main_repo, opts, found)
@@ -449,25 +551,46 @@ def move(
             f"workflow {source.name} has no states: there is nothing to move",
             hint="continue a steps workflow with `hive work <ticket>`",
         )
-    owner = work_local.owner_id(f"move-{os.getpid()}")
-    claim = run.claims.acquire(owner, "move", 60)
-    try:
-        ticket = run.tickets.get(run.ticket.id)  # read again, under the claim
+    with _move_guard(run):
+        ticket = _bound(run, model)  # read again, under the claim
         found = run.store.all()
         current = work_states.current_state(
             model, ticket, Ledger(a.meta for a in found)
         )
         work_states.check_move(model, current, target, force)
         run.tickets.set_state(ticket.id, target, workflow=source.name)
-    finally:
-        run.claims.release(claim)
     return Moved(ticket.ref, current, target)
 
 
+@contextlib.contextmanager
+def _move_guard(run: work_open.Opened) -> Iterator[None]:
+    """A local ticket: its claim, held while it moves. A GitHub ticket: no
+    run or chat may hold it now."""
+    if run.platform:
+        held = run.claims.read()
+        if held and not run.claims.stale(held):
+            ref = run.ticket.ref
+            raise HiveError(
+                f"{ref} is held by {held.owner} (step {held.step})",
+                hint=f"stop it first with `hive work stop {ref}`, or wait until "
+                "it ends",
+            )
+        yield
+        return
+    owner = work_local.owner_id(f"move-{os.getpid()}")
+    claim = run.claims.acquire(owner, "move", 60)
+    try:
+        yield
+    finally:
+        run.claims.release(claim)
+
+
 def comment(ref: str, text: str, main_repo: Path) -> Comment:
-    """Feedback on a local ticket: the next agent state gets it (the
-    `state.comments` template variable, shown in the preamble)."""
+    """Feedback on a ticket: the next agent state gets it (the
+    `state.comments` template variable, shown in the preamble). On GitHub
+    it is a comment on the issue by hive's account."""
     if not text.strip():
         raise HiveError("the comment is empty")
-    run = _open(ref, main_repo)
+    run = work_open.open_run(ref, main_repo, store=False)
+    _require_writer(run, "comment")
     return run.tickets.add_comment(run.ticket.id, text.strip())

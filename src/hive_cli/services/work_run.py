@@ -386,7 +386,7 @@ def _drive(env, model, store, beat, opts: Options, set_status, approved):
         opts.record(store, model)
     set_status("in-progress", workflow=env.workflow)
     try:
-        with work_stops.serving(env.run_id, env.stops) as warning:
+        with work_stops.serving(env.run_id, env.stops, env.ticket_ref) as warning:
             if warning:
                 opts.progress(f"warning: {warning}")
             nxt = _pipeline(env, model, store, beat, opts, approved)

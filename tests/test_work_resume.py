@@ -218,3 +218,27 @@ def test_cli_resume_takes_source(repo, monkeypatch):
 def test_cli_resume_reports_a_source_error(repo):
     result = CycloptsTestRunner().invoke(app, ["work", "resume", "--source", "jira"])
     assert result.exit_code == 1 and "unknown ticket source 'jira'" in result.output
+
+
+def test_every_page_lists_a_ticket_once():
+    """A GitHub search that shrank starts over from page 1 (turn_page is
+    True after the last page), so page 1 is listed twice."""
+    from hive_cli.work.ports import Ticket
+
+    def t(tid):
+        return Ticket(id=tid, ref=f"gh:a/b#{tid}", source="github", title=tid,
+                      body="", status="in-progress")  # fmt: skip
+
+    class Paged:
+        pages = [[t("1"), t("2")], [t("1"), t("3")]]
+        turned = 0
+
+        def list(self, status=None):
+            return self.pages[self.turned]
+
+        def turn_page(self):
+            self.turned += 1
+            return self.turned < len(self.pages)
+
+    found = work_control._every_page(Paged())
+    assert [x.id for x in found] == ["1", "2", "3"]

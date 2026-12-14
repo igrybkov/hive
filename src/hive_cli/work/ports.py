@@ -56,6 +56,7 @@ class Comment:
     number: int
     text: str
     created: str  # ISO 8601, UTC
+    url: str = ""  # where a platform shows it
 
 
 class TicketSource(Protocol):
@@ -142,6 +143,8 @@ class StoreCapabilities:
     conditional_writes: bool = True  # put() refuses to overwrite
     # put_status(run_id, text) keeps one status note per run, edited in place
     status_comment: bool = False
+    # one answer answers every open question (a platform's shared reply window)
+    answers_together: bool = False
 
 
 class ArtifactStore(Protocol):

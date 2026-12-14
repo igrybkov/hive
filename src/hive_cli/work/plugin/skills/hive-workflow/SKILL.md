@@ -97,9 +97,11 @@ chat or a pane again.
    - Feedback: `hive work comment <ref> "<feedback>"`. Then, if the user
      sends it back, `hive work move <ref> <state>`. The next agent state
      gets the comments as input.
-   - A GitHub ticket (`#10`, `gh:owner/repo#10`): `move` and `comment`
-     take local tickets only for now. Tell the user to change the state
-     label on the issue (the error names the labels) or to comment there.
+   - A GitHub ticket (`#10`, `gh:owner/repo#10`) works the same way:
+     `move` sets its state label and `comment` comments on the issue. Both
+     need write access for the GitHub account hive acts as. If hive says it
+     has no write access, tell the user: they can change the label or
+     comment on the issue themselves.
 4. If the ticket moved to a state hive runs, go to section 2 again.
 
 ### "waits for an answer": a step asked a question
@@ -111,14 +113,12 @@ the background (it resumes the step that asked):
 hive work answer <ref> "<the answer>"
 ```
 
-On a GitHub ticket, tell the user to reply to hive's question comment on
-the issue instead: once the reply is quiet, the next run takes it as the
-answer.
+On a GitHub ticket it posts the answer on the issue and resumes the step.
 
 When it ends, tell the user where the run stopped, then go to section 2
 again.
 
-### "a headless state", "run first", "not a local ticket" or "has no states"
+### "a headless state", "run first" or "has no states"
 
 A workflow without states cannot be taken into the chat. hive runs it
 like a headless state.
@@ -138,6 +138,10 @@ reached and why it stopped.
 - If the ticket is done or failed, or the run stopped where it
   stopped last time, stop here and tell the user what it needs.
 - Otherwise tell the user where it is, then go to section 2 again.
+
+To stop a background run, run `hive work stop <ref>`. If it says the
+ticket runs on another host, tell the user which one: it can only be
+stopped there.
 
 ### "is done"
 

@@ -136,3 +136,56 @@ def test_post_once_does_not_repeat_a_key(gh):
     assert tickets.post_once("7", "state", 3, body) is False
     assert gh.count("POST", r"issues/7/comments") == 1
     assert gh.count("GET", "permission") == 0  # hive's own: no access check
+
+
+# ---------------------------------------------------------------------------
+# hive work answer / comment / move on GitHub: hive's own write access
+# ---------------------------------------------------------------------------
+
+
+def test_remark_answer_counts_for_hive_and_writers_only(gh):
+    from hive_cli.work import feedback
+
+    body = feedback.answer_body(("planning@1/planning", 1, 1), "yes")
+    for login in ("alice", "mallory"):
+        gh.comment(7, body, login)
+    _tickets().post_answer("7", ("planning@1/planning", 1, 1), "yes")
+    by = {r.login: r for r in _tickets().remarks("7")}
+    assert {login: r.answer for login, r in by.items()} == {
+        "alice": True,
+        "mallory": False,
+        "octo": True,
+    }
+    assert not by["alice"].writer  # never feedback
+
+
+def test_require_writer_refuses_a_reader_identity(gh):
+    _tickets().require_writer("move tickets")  # octo is admin
+    gh.permissions["octo"] = "read"
+    with pytest.raises(
+        HiveError,
+        match="@octo cannot move tickets in acme/widgets: it has no write access",
+    ):
+        _tickets().require_writer("move tickets")
+
+
+def test_post_answer_from_a_reader_identity_posts_nothing(gh):
+    gh.permissions["octo"] = "read"
+    with pytest.raises(HiveError, match="no write access"):
+        _tickets().post_answer("7", ("planning@1/planning", 1, 1), "yes")
+    assert gh.bodies(7) == []
+
+
+def test_add_comment_refuses_a_marker_prefix(gh):
+    with pytest.raises(HiveError, match="hive marker"):
+        _tickets().add_comment("7", '  <!-- hive:state {"key":1} -->\nhi')
+    assert gh.bodies(7) == []
+
+
+def test_add_comment_returns_the_url(gh):
+    added = _tickets().add_comment("7", "Use sqlite")
+    assert added.text == "Use sqlite"
+    assert added.url.startswith(
+        "https://github.com/acme/widgets/issues/7#issuecomment-"
+    )
+    assert gh.bodies(7) == ["Use sqlite"]

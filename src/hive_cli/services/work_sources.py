@@ -10,7 +10,8 @@ A GitHub ticket's run folder (and its s3 key) is `gh-<owner>--<repo>-<N>`
 (`run_name`), so it never meets `local:<N>` in one folder or bucket.
 
 A GitHub ticket's store also takes answers from the issue's reply
-comments (`TicketAnswers`) on a `states:` workflow. `github_backlog`
+comments (`TicketAnswers`) on a `states:` workflow, and posts
+`hive work answer`'s `hive:answer` comment there. `github_backlog`
 builds the GitHub source for backlog mode (`--source github`).
 
 The `forge` store keeps a mirror in `<worktree>/.work/artifacts/`. It is a
@@ -28,7 +29,7 @@ import socket
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,7 @@ from ..git import github, worktree_paths
 from ..work import artifacts as art
 from ..work import render
 from ..work.common import parse_duration
-from ..work.ports import ClaimStore, Forge, Ticket, TicketSource
+from ..work.ports import ClaimStore, Forge, StoreCapabilities, Ticket, TicketSource
 from . import (
     handoffs,
     work_commits,
@@ -128,6 +129,16 @@ class HostSessions:
             for a in self.inner.all()
         ]
 
+    def elsewhere(self) -> dict[str, str]:
+        """step -> the host of its newest session recorded on another host."""
+        here = socket.gethostname()
+        found = sorted(self.inner.all(), key=lambda a: a.meta.created)
+        return {
+            a.meta.step: a.meta.host
+            for a in found
+            if a.meta.session_id and a.meta.host not in (None, here)
+        }
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
 
@@ -135,7 +146,10 @@ class HostSessions:
 class TicketAnswers:
     """A GitHub ticket's store: on a `states:` run (states bound), answers
     also come from writers' reply comments to hive's question comments,
-    once quiet (work/feedback.py). Asked once per instance (one run)."""
+    once quiet (work/feedback.py). Asked once per instance (one run), and
+    again after `put_answer` posts a `hive:answer` comment, which closes
+    the question's reply window at once: one answer answers every key of
+    that question comment (`answers_together`)."""
 
     def __init__(self, inner: Any, tickets: Any, ticket_id: str, quiet: float,
                  clock: Callable[[], float] = time.time):  # fmt: skip
@@ -156,8 +170,18 @@ class TicketAnswers:
             )
         return {**own, **self._answers}
 
+    @property
+    def capabilities(self) -> StoreCapabilities:
+        bound = bool(getattr(self.tickets, "bound", False))
+        return replace(self.inner.capabilities, answers_together=bound)
+
     def put_answer(self, step: str, round_: int, attempt: int, text: str) -> None:
-        raise HiveError(work_github.REPLY_ON_GITHUB)
+        """On a states run, post the answer on the issue. Outside one (a
+        plain steps run) there is no question comment to answer."""
+        if not getattr(self.tickets, "bound", False):
+            raise HiveError(work_github.REPLY_ON_GITHUB)
+        self.tickets.post_answer(self.ticket_id, (step, round_, attempt), text)
+        self._answers = None  # read it back: it closes the window at once
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
