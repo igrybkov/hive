@@ -860,15 +860,17 @@ def test_an_answer_to_the_current_visit_of_the_state_starts_it(repo, gh):
     assert claimed is not None and claimed.ticket.id == "21"
 
 
-def _asked_on_record(repo, number: int, step: str, attempt: int) -> None:
-    """The run stored a question artifact (needs_input) for `step`."""
+def _asked_on_record(
+    repo, number: int, step: str, attempt: int, outcome: str = "needs_input"
+) -> None:
+    """The run stored an artifact for `step`: a question by default."""
     from hive_cli.work.artifacts import Artifact, ArtifactMeta
 
     root = work_local.work_root(repo)
     store = work_local.LocalStore(root / "runs" / work_sources.run_name(REPO, number))
     meta = ArtifactMeta(
         ticket=f"gh:{REPO}#{number}", workflow="default", step=step, kind="agent",
-        round=1, attempt=attempt, outcome="needs_input", question="Which db?",
+        round=1, attempt=attempt, outcome=outcome, question="Which db?",
     )  # fmt: skip
     store.put(Artifact(meta=meta, body="asked\n"))
 
@@ -890,3 +892,22 @@ def test_an_answer_to_an_earlier_question_of_the_visit_does_not_start_it(repo, g
     assert not work_sources.github_backlog(repo).answered("22", "development")
     source = work_sources.github_backlog(repo)
     assert _claimed(repo, source) is None
+
+
+def test_a_late_answer_for_a_finished_member_starts_the_ticket(repo, gh):
+    """F1: parallel steps a and b asked in one comment; a state note closed
+    its window; a's step went on and passed, b still asks. A late answer
+    naming a answers b as well: loop and resume take the ticket."""
+    a, b = ("development@1/a", 1, 1), ("development@1/b", 1, 1)
+    gh.add_issue(23, "Partly finished", ["hive:development", "hive:needs-input"])
+    asked = feedback.question_body([(a, "Which db?", []), (b, "Which cache?", [])])
+    gh._new_comment(23, asked)
+    gh._new_comment(23, comments.marker("state", {"key": 5}) + "\nmoved\n")
+    gh._new_comment(23, feedback.answer_body(a, "x"))
+    _in_visit(repo, 23, "development", 1)
+    _asked_on_record(repo, 23, "development@1/a", 1)
+    _asked_on_record(repo, 23, "development@1/a", 2, outcome="pass")
+    _asked_on_record(repo, 23, "development@1/b", 1)
+    assert work_sources.github_backlog(repo).answered("23", "development")
+    claimed = _claimed(repo, work_sources.github_backlog(repo))
+    assert claimed is not None and claimed.ticket.id == "23"
