@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.18.0 (2026-12-14)
+
+### Features
+
+- **work**: Carry a chat's Claude session to a later visit, hold failed pushes, admit only the
+  current question's answer ([#38](https://github.com/igrybkov/hive/pull/38),
+  [`0a2ce22`](https://github.com/igrybkov/hive/commit/0a2ce225d46a10d0f17583a8e27a3d3e6d6f2f3c))
+
+
 ## v0.17.0 (2026-12-14)
 
 ### Features
