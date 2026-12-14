@@ -391,25 +391,24 @@ def github_backlog(
         search_labels=work_pick.search_labels(main_repo, tickets.label_of),
         state_labels=work_pick.state_labels(main_repo, tickets.label_of),
         quiet=parse_duration(cfg.answer_quiet_period),
-        recorded=lambda ticket: _recorded_workflow(
-            gh, repo, ticket, main_repo, s3_cache
-        ),
+        history=lambda ticket: _history(gh, repo, ticket, main_repo, s3_cache),
         lock=lock,
         warn=warn,
     )
 
 
-def _recorded_workflow(
+def _history(
     gh: work_github.Gh,
     repo: str,
     ticket: Ticket,
     main_repo: Path,
     s3_cache: dict | None = None,
-) -> str | None:
-    """The workflow of a GitHub ticket's newest artifact, read from the
-    store its runs use: the local run folder, the bucket (s3: a fresh pod
-    has an empty run folder), or (forge) the issue's comments and those of
-    its branch's pull requests, as a run reads them."""
+) -> list[art.ArtifactMeta]:
+    """A GitHub ticket's artifacts (their metas: the recorded workflow and
+    the state records), read from the store its runs use: the local run
+    folder, the bucket (s3: a fresh pod has an empty run folder), or
+    (forge) the issue's comments and those of its branch's pull requests,
+    as a run reads them."""
     backend, root = _backend(main_repo)
     if backend == "forge":
         branch = ticket_branch("github", ticket.ref, ticket.id, ticket.title, main_repo)
@@ -421,8 +420,7 @@ def _recorded_workflow(
         store = _s3_github(repo, ticket.id, root, s3_cache)[0]
     else:
         store = work_local.LocalStore(root / "runs" / run_name(repo, ticket.id))
-    latest = max(store.all(), key=lambda a: a.meta.created, default=None)
-    return latest.meta.workflow if latest else None
+    return [a.meta for a in store.all()]
 
 
 def _scope(ref: str, main_repo: Path) -> str:

@@ -9,7 +9,10 @@ next run commits that held work first (`recover`, before restart planning),
 records the kept result as the next attempt, and goes on. The agent never
 runs again for it, and the commit is never made unsigned.
 
-With a store shared across hosts, held work is staged in one host's
+A push that fails after the commit is held the same way: the retry's
+commit is then empty and it pushes again.
+
+With a store shared across hosts, held work is held in one host's
 worktree: another host refuses it and says where it is.
 """
 
@@ -22,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..core.cancel import Cancel
+from ..core.errors import HiveError
 from ..work import engine
 from ..work.artifacts import COMMIT, STOPPED, Artifact
 from . import work_commits, work_restart
@@ -85,10 +89,16 @@ def store(
         progress(f"  {artifact.meta.step}: already recorded, keeping that one")
 
 
-def _push(p: Publisher) -> None:
-    """Shared stores: the commit goes out before its results are stored."""
-    if p.env.shared and p.env.forge:
+def _push(p: Publisher) -> str | None:
+    """Shared stores: the commit goes out before its results are stored.
+    The marked error text when the push fails, else None."""
+    if not (p.env.shared and p.env.forge):
+        return None
+    try:
         p.env.forge.push(p.env.worktree, p.env.branch)
+    except HiveError as exc:
+        return work_commits.push_error(str(exc))
+    return None
 
 
 def publish(p: Publisher, results, marks: Marks) -> engine.Next | None:
@@ -102,9 +112,9 @@ def publish(p: Publisher, results, marks: Marks) -> engine.Next | None:
     stopped = [a.meta.step for a, _ in results if a.meta.error_kind == STOPPED]
     message = work_commits.batch_message(finished, stopped)
     error = work_commits.commit_changes(p.env.worktree, message) if message else None
-    held = work_commits.hold(finished, error) if error else []
     if message and not error:
-        _push(p)
+        error = _push(p)  # committed but not pushed: held the same way
+    held = work_commits.hold(finished, error) if error else []
     tree = work_restart.tree_stamp(p.env.worktree)
     host = socket.gethostname() if p.env.shared else None
     for artifact, log in results:
@@ -127,7 +137,8 @@ def _retry(p: Publisher, error: str) -> engine.Next | None:
     held: engine.Next | None = None
     for wait in p.waits:
         line = work_commits.first_line(error)
-        p.progress(f"  commit failed ({line}); trying again in {wait:g}s")
+        what = "push" if error.startswith(work_commits.PUSH_FAILED) else "commit"
+        p.progress(f"  {what} failed ({line}); trying again in {wait:g}s")
         p.sleep(wait)
         if p.cancel.is_set():
             return engine.Next(reason=STOPPED_REASON)
@@ -173,7 +184,7 @@ def _elsewhere(p: Publisher, held: list[Artifact]) -> engine.Next | None:
             return engine.Next(
                 finished="needs-human",
                 reason=(
-                    f"{item.meta.step}: its work is staged in the worktree on "
+                    f"{item.meta.step}: its work is held in the worktree on "
                     f"{host}: rerun it there, or rerun with --from {top} to "
                     "start over"
                 ),
@@ -192,12 +203,11 @@ def recover(p: Publisher) -> engine.Next | None:
         return away
     p.beat.check()
     message = work_commits.commit_message([_kept(a, "") for a in held])
-    error = work_commits.commit_changes(p.env.worktree, message)
+    error = work_commits.commit_changes(p.env.worktree, message) or _push(p)
     if error:
         return engine.Next(
             finished="needs-human", reason=work_commits.failure_reason(error)
         )
-    _push(p)
     tree = work_restart.tree_stamp(p.env.worktree)
     for item in held:
         copy = _kept(item, tree)

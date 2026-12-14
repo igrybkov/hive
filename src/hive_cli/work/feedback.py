@@ -33,6 +33,7 @@ from datetime import datetime
 from typing import Any
 
 from . import comments as codec
+from . import states
 from .ports import Comment
 
 SUMMARY_LIMIT = 4000
@@ -163,31 +164,109 @@ def _window(
     return replies, False
 
 
-def settled(remarks: Iterable[Remark], *, quiet: float, now: float) -> bool:
+Key = tuple[str, int, int]
+
+
+@dataclass(frozen=True)
+class Waits:
+    """What the ticket waits on, as far as admission knows: its state now,
+    that state's current visit, and the exact question keys open in it
+    (`open_keys`). None: not known; a plain workflow gives none."""
+
+    state: str | None = None
+    visit: int | None = None
+    keys: frozenset[Key] | None = None
+
+    def wants(self, key: Key) -> bool:
+        """Would a run take an answer to this question key now?"""
+        if self.keys is not None:
+            return key in self.keys
+        if self.state is None:
+            return True
+        split = states.split_artifact_step(key[0])
+        if split is None:
+            return True
+        return split[0] == self.state and self.visit in (None, split[1])
+
+
+def open_keys(metas: Iterable[Any], state: str, visit: int) -> frozenset[Key] | None:
+    """The questions the visit waits on, from its artifacts: the newest
+    attempt of each (step, round) of the newest epoch, when it asked. None
+    when none is on record."""
+    prefix = f"{state}@{visit}/"
+    mine = [m for m in metas if m.step.startswith(prefix)]
+    epoch = max((m.epoch for m in mine), default=1)
+    newest: dict[tuple[str, int], Any] = {}
+    for m in mine:
+        slot = (m.step, m.round)
+        if m.epoch == epoch and (
+            slot not in newest or m.attempt > newest[slot].attempt
+        ):
+            newest[slot] = m
+    keys = frozenset(
+        (m.step, m.round, m.attempt)
+        for m in newest.values()
+        if m.outcome == "needs_input"
+    )
+    return keys or None
+
+
+def settled(
+    remarks: Iterable[Remark],
+    *,
+    quiet: float,
+    now: float,
+    state: str | None = None,
+    visit: int | None = None,
+    keys: frozenset[Key] | None = None,
+) -> bool:
     """Did writers reply to hive's newest question, the newest reply at
     least `quiet` seconds ago, or did an answer comment close it? (A later
     state comment: nothing is asked, unless an answer after it answers a
-    question late.)"""
+    question late.)
+
+    `state`: the ticket's state now, `visit` its current visit, `keys` the
+    questions open in it, each when known (`Waits`). Only a question the
+    ticket waits on counts: an answer to another one (another visit, or an
+    earlier question of this one) would not start it. A newest question
+    the ticket does not wait on means the list lags behind the newest
+    state note or question: not yet."""
+    waits = Waits(state, visit, keys)
     ordered = sorted(remarks, key=lambda r: r.id)
     for index in range(len(ordered) - 1, -1, -1):
         found = _marker(ordered[index])
         if not (found and found[0] in _CLOSERS):
             continue
         if found[0] != "question":
-            return _late_after(ordered, index, quiet=quiet, now=now)
+            return _late_after(ordered, index, quiet=quiet, now=now, waits=waits)
+        asked = _keys(found[1])
+        if asked and not any(waits.wants(k) for k in asked):
+            return False
         # Only an answer closes it here.
-        replies, closed = _window(ordered[index + 1 :], _keys(found[1]))
+        replies, closed = _window(ordered[index + 1 :], asked)
         return bool(replies) and (
             closed or now - _seconds(replies[-1].created) >= quiet
         )
     return False
 
 
-def _late_after(ordered: list[Remark], index: int, *, quiet: float, now: float) -> bool:
+def _late_after(
+    ordered: list[Remark],
+    index: int,
+    *,
+    quiet: float,
+    now: float,
+    waits: Waits,
+) -> bool:
     """An answer after the newest state comment that answers a question
-    late (the ticket moved away and back): a run would take it."""
+    the ticket waits on late (it moved away and back): a run would take
+    it."""
     _, used = answers(ordered, quiet=quiet, now=now)
-    return any(r.id in used for r in ordered[index + 1 :] if _answer_key(r))
+    return any(
+        r.id in used and waits.wants(key)
+        for r in ordered[index + 1 :]
+        if (key := _answer_key(r))
+    )
 
 
 def replies(remarks: Iterable[Remark]) -> frozenset[int]:

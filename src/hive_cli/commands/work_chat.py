@@ -52,19 +52,33 @@ def done(
         str | None,
         Parameter(name="--take", help="A chat session: the id hive work take printed."),
     ] = None,
+    session: Annotated[
+        str | None,
+        Parameter(
+            help="A chat session: its Claude session id (${CLAUDE_SESSION_ID}), "
+            "resumed by a later visit when it lives in the worktree."
+        ),
+    ] = None,
 ) -> None:
     """End the current step (agents call this). Then stop working.
 
     A chat session that took a state with `hive work take` passes --ticket
     and --take: hive commits the worktree, records the result and gives the state back.
+    --session records the chat's Claude session for a later visit.
 
     Parameters
     ----------
     verdict
         pass or fail.
     """
+    if session is not None and not (ticket or take):
+        _fail(
+            HiveError(
+                "--session is for a chat session: pass it with --ticket and --take"
+            )
+        )
     if ticket or take:
-        _done_in_chat(ticket, take, verdict, summary, findings, move)
+        _done_in_chat(ticket, take, verdict, summary, findings, move, session)
         return
     from ..services import work_ops
 
@@ -87,7 +101,7 @@ def _read(path: Path | None) -> str:
         raise HiveError(f"cannot read summary {path}: {exc.strerror}") from exc
 
 
-def _done_in_chat(ticket, take_id, verdict, summary, findings, move) -> None:
+def _done_in_chat(ticket, take_id, verdict, summary, findings, move, session) -> None:
     from ..services import work_chat, work_ops
 
     if not (ticket and take_id):
@@ -96,8 +110,9 @@ def _done_in_chat(ticket, take_id, verdict, summary, findings, move) -> None:
     try:
         items = work_ops.read_findings(findings) if findings else []
         result = work_chat.finish(
-            ticket, root, verdict, take_id, _read(summary), items, move=move
-        )
+            ticket, root, verdict, take_id, _read(summary), items,
+            move=move, session=session,
+        )  # fmt: skip
     except HiveError as exc:
         _fail(exc)
     sys.stdout.write(
@@ -145,15 +160,22 @@ def take(
     except HiveError as exc:
         _fail(exc)
     again = " (again: the earlier chat's take ends)" if taken.again else ""
+    earlier = (
+        f"Earlier session: {taken.resumes} (this state's earlier visit; continue "
+        f"it with `claude --resume {taken.resumes}` in the worktree)\n"
+        if taken.resumes
+        else ""
+    )
     sys.stdout.write(
         f"Took {taken.ticket} in state {taken.state}{again}: step {taken.step}, "
         f"round {taken.round}, attempt {taken.attempt}.\n"
         f"Take id: {taken.take_id}\n"
         f"Worktree: {taken.worktree}\n"
+        f"{earlier}"
         "Work in that folder. Do not commit: hive commits when you finish.\n"
         "Finish with this command (where the prompt says `hive work done`):\n"
         f"  hive work done --ticket {taken.ticket} --take {taken.take_id} "
-        "--verdict pass|fail [--summary FILE] [--move STATE]\n"
+        "--verdict pass|fail [--summary FILE] [--move STATE] [--session ID]\n"
         "To give the state back unfinished: "
         f"hive work release {taken.ticket} --take {taken.take_id}\n"
         "\n--- prompt ---\n"

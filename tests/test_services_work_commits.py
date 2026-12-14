@@ -67,3 +67,11 @@ def test_batch_message_needs_an_agent_step():
     assert work_commits.batch_message([_art("t", kind="shell")], []) is None
     message = work_commits.batch_message([_art("a")], ["b"])
     assert message == "a: did a\n\nAlso holds unfinished work of b (stopped)."
+
+
+def test_failure_reason_says_a_push_failed():
+    error = work_commits.push_error("could not push b to origin: denied")
+    reason = work_commits.failure_reason(error)
+    assert reason.startswith(
+        "hive committed the step's work but could not push it: could not push b"
+    )

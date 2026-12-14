@@ -542,3 +542,60 @@ def test_a_step_env_cannot_bring_back_a_forge_or_cloud_key():
     extra = {"GH_TOKEN": "x", "GITHUB_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x"}
     env = clean_env({"PATH": "/bin"}, (), {**extra, "MY_VAR": "y"})
     assert set(env) == {"PATH", "MY_VAR"}
+
+
+# ---------------------------------------------------------------------------
+# Claude's session lookup (a chat's session carried to a later visit)
+# ---------------------------------------------------------------------------
+
+SID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def test_project_slug_turns_every_non_alphanumeric_into_a_dash():
+    from hive_cli.agents import run_claude
+
+    path = Path("/Users/x/.worktrees/Projects--hive/feat--a_b")
+    assert (
+        run_claude.project_slug(path) == "-Users-x--worktrees-Projects--hive-feat--a-b"
+    )
+
+
+def _transcript(config: Path, cwd: Path, sid: str = SID) -> Path:
+    from hive_cli.agents import run_claude
+
+    folder = config / "projects" / run_claude.project_slug(cwd)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{sid}.jsonl").write_text("{}\n")
+    return folder
+
+
+def test_has_session_finds_the_transcript_under_the_config_dir(tmp_path):
+    from hive_cli.agents import run_claude
+
+    config, cwd, other = tmp_path / "claude", tmp_path / "wt", tmp_path / "other"
+    cwd.mkdir()
+    other.mkdir()
+    _transcript(config, cwd)
+    env = {"CLAUDE_CONFIG_DIR": str(config)}
+    assert run_claude.has_session(cwd, SID, env)
+    assert not run_claude.has_session(other, SID, env)
+    assert not run_claude.has_session(cwd, "1" + SID[1:], env)
+
+
+def test_has_session_checks_the_resolved_cwd(tmp_path):
+    from hive_cli.agents import run_claude
+
+    config, real = tmp_path / "claude", tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    _transcript(config, real.resolve())
+    assert run_claude.has_session(link, SID, {"CLAUDE_CONFIG_DIR": str(config)})
+
+
+def test_has_session_on_a_path_longer_than_a_file_name_finds_nothing(tmp_path):
+    """Claude shortens such folder names; hive carries nothing, no error."""
+    from hive_cli.agents import run_claude
+
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    assert not run_claude.has_session(Path("/" + "a" * 300), SID, env)

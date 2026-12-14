@@ -55,7 +55,9 @@ state is interactive. Otherwise it fails and says why. Act on what it says:
 
 The output names the step, the take id, the worktree, and the prompt
 between `--- prompt ---` and `--- end of prompt ---`. Keep the take id:
-`done` and `release` need it.
+`done` and `release` need it. If the output has an `Earlier session:`
+line, this state ran before in that session. Tell the user they can open
+it with `claude --resume <id>` in the worktree to see that conversation.
 
 1. Follow the prompt here in the chat, with the user. If it starts with a
    skill (for example `/grill`), run that skill. If it starts with the
@@ -70,8 +72,11 @@ between `--- prompt ---` and `--- end of prompt ---`. Keep the take id:
 3. Record it:
 
    ```bash
-   hive work done --ticket <ref> --take <take id> --verdict pass --summary <file>
+   hive work done --ticket <ref> --take <take id> --session "${CLAUDE_SESSION_ID}" --verdict pass --summary <file>
    ```
+
+   `--session` lets a later visit of this state find this chat's session.
+   Pass it as written.
 
    Use `--verdict fail` if the user decides the step failed. If the prompt
    lists moves, add `--move <state>` with the user's choice. The output

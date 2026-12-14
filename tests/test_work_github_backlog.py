@@ -37,6 +37,8 @@ from hive_cli.services import (
 from hive_cli.services import work_github as wg
 from hive_cli.services import work_github_claims as wc
 from hive_cli.work import comments, feedback
+from hive_cli.work.artifacts import StateMove
+from hive_cli.work.ledger import Ledger
 from hive_cli.work.ports import Claim, Ticket
 
 STATES = Path(__file__).parent / "fixtures" / "work" / "states"
@@ -784,3 +786,107 @@ def test_a_late_answer_is_answered_once_github_lists_it(repo, gh):
     assert not source.answered("7")
     gh.hide_comments = False
     assert source.answered("7")
+
+
+DEV = ("development@1/implement", 1, 1)
+PLAN = ("planning@1/planning", 1, 1)
+
+
+def _two_visits_asked(gh, number: int, answered: tuple[str, int, int]) -> int:
+    """development asked, then planning, then the ticket went back to
+    development; a late answer to `answered`. The id of the newest state note."""
+    gh.add_issue(number, "Two visits", ["hive:development", "hive:needs-input"])
+    gh._new_comment(number, feedback.question_body([(DEV, "Which db?", [])]))
+    gh._new_comment(number, comments.marker("state", {"key": 5}) + "\nmoved\n")
+    gh._new_comment(number, feedback.question_body([(PLAN, "Which plan?", [])]))
+    note = gh._new_comment(number, comments.marker("state", {"key": 6}) + "\nback\n")
+    gh._new_comment(number, feedback.answer_body(answered, "x"))
+    return note["id"]
+
+
+def _claimed(repo, source):
+    pick = work_backlog.work_pick.Picker(repo, source)
+    return work_backlog.claim_next(source, pick=pick)
+
+
+def test_a_late_answer_to_another_visit_does_not_start_the_ticket(repo, gh):
+    """F2: the answer is planning's, the ticket is in development: loop and
+    resume leave it alone, also while the list lags behind the newest note."""
+    note = _two_visits_asked(gh, 20, PLAN)
+    source = work_sources.github_backlog(repo)
+    assert not source.answered("20", "development")
+    assert _claimed(repo, source) is None
+    gh.unlisted.add(note)  # the list lags: planning's question is the newest
+    assert not source.answered("20", "development")
+    assert _claimed(repo, source) is None
+
+
+def test_a_late_answer_to_the_current_visit_starts_it(repo, gh):
+    _two_visits_asked(gh, 20, DEV)
+    source = work_sources.github_backlog(repo)
+    assert source.answered("20", "development")
+    claimed = _claimed(repo, source)
+    assert claimed is not None and claimed.ticket.id == "20"
+
+
+def _in_visit(repo, number: int, state: str, visit: int) -> None:
+    """The ticket's run recorded that it entered `state`'s `visit`-th run."""
+    root = work_local.work_root(repo)
+    store = work_local.LocalStore(root / "runs" / work_sources.run_name(REPO, number))
+    move = StateMove(from_="code-review", to=state, visit=visit, by="agent")
+    store.put(Ledger([]).record(f"gh:{REPO}#{number}", "default", move, "back"))
+
+
+def test_an_answer_to_an_earlier_visit_of_the_same_state_does_not_start_it(repo, gh):
+    """development@1 asked and got its answer; the ticket is in development's
+    second visit, whose question GitHub does not list yet: loop and resume
+    leave it alone."""
+    gh.add_issue(21, "Second visit", ["hive:development", "hive:needs-input"])
+    gh._new_comment(21, feedback.question_body([(DEV, "Which db?", [])]))
+    gh._new_comment(21, feedback.answer_body(DEV, "x"))
+    _in_visit(repo, 21, "development", 2)
+    assert not work_sources.github_backlog(repo).answered("21", "development")
+    source = work_sources.github_backlog(repo)
+    assert _claimed(repo, source) is None
+
+
+def test_an_answer_to_the_current_visit_of_the_state_starts_it(repo, gh):
+    gh.add_issue(21, "First visit", ["hive:development", "hive:needs-input"])
+    gh._new_comment(21, feedback.question_body([(DEV, "Which db?", [])]))
+    gh._new_comment(21, feedback.answer_body(DEV, "x"))
+    _in_visit(repo, 21, "development", 1)
+    source = work_sources.github_backlog(repo)
+    claimed = _claimed(repo, source)
+    assert claimed is not None and claimed.ticket.id == "21"
+
+
+def _asked_on_record(repo, number: int, step: str, attempt: int) -> None:
+    """The run stored a question artifact (needs_input) for `step`."""
+    from hive_cli.work.artifacts import Artifact, ArtifactMeta
+
+    root = work_local.work_root(repo)
+    store = work_local.LocalStore(root / "runs" / work_sources.run_name(REPO, number))
+    meta = ArtifactMeta(
+        ticket=f"gh:{REPO}#{number}", workflow="default", step=step, kind="agent",
+        round=1, attempt=attempt, outcome="needs_input", question="Which db?",
+    )  # fmt: skip
+    store.put(Artifact(meta=meta, body="asked\n"))
+
+
+def test_an_answer_to_an_earlier_question_of_the_visit_does_not_start_it(repo, gh):
+    """Attempt 1 asked and got its answer; attempt 2 asked again, and
+    GitHub does not list that question yet: the ticket still waits."""
+    step = "development@2/implement"
+    first = (step, 1, 1)
+    gh.add_issue(22, "Asks twice", ["hive:development", "hive:needs-input"])
+    gh._new_comment(22, feedback.question_body([(first, "Which db?", [])]))
+    gh._new_comment(22, feedback.answer_body(first, "x"))
+    hidden = gh._new_comment(22, feedback.question_body([((step, 1, 2), "And?", [])]))
+    gh.unlisted.add(hidden["id"])
+    _in_visit(repo, 22, "development", 2)
+    _asked_on_record(repo, 22, step, 1)
+    assert work_sources.github_backlog(repo).answered("22", "development")
+    _asked_on_record(repo, 22, step, 2)
+    assert not work_sources.github_backlog(repo).answered("22", "development")
+    source = work_sources.github_backlog(repo)
+    assert _claimed(repo, source) is None

@@ -44,6 +44,8 @@ from dataclasses import replace
 from typing import Protocol, cast
 
 from ..work import feedback
+from ..work.artifacts import ArtifactMeta
+from ..work.ledger import Ledger
 from ..work.ports import Ticket, TicketStatus
 from .work_github import Gh, GhError
 from .work_github_claims import GitHubClaims
@@ -91,7 +93,7 @@ class GitHubBacklog:
         state_labels: frozenset[str],
         quiet: float,
         clock: Callable[[], float] = time.time,
-        recorded: Callable[[Ticket], str | None] = lambda ticket: None,
+        history: Callable[[Ticket], list[ArtifactMeta]] = lambda ticket: [],
         host: str | None = None,
         lock: Callable[[], AdmissionLock | None] = lambda: None,
         warn: Callable[[str], None] = lambda line: None,
@@ -105,9 +107,9 @@ class GitHubBacklog:
         self.quiet = quiet
         self.clock = clock
         self._snapshots: dict[str | None, list[Ticket]] = {}
-        self._recorded = recorded  # ticket -> the workflow its run used
+        self._history = history  # ticket -> its run's artifacts (metas)
         self.host = host  # claims' host name; None: this machine's (tests: a pod)
-        self._workflows: dict[str, str | None] = {}
+        self._histories: dict[str, list[ArtifactMeta]] = {}
         self._page = 1
         self._full = False  # the last search filled its page: more may follow
         # query -> in-progress tickets seen on earlier pages of this cycle
@@ -132,7 +134,7 @@ class GitHubBacklog:
     def refresh(self) -> None:
         """Search again on the next list()."""
         self._snapshots.clear()
-        self._workflows.clear()
+        self._histories.clear()
         self._live.clear()
 
     def turn_page(self) -> bool:
@@ -157,9 +159,27 @@ class GitHubBacklog:
     def recorded_workflow(self, ticket: Ticket) -> str | None:
         """The workflow the ticket's run recorded in its artifacts (read
         once per pass: the run's store, its PRs too with the forge store)."""
-        if ticket.id not in self._workflows:
-            self._workflows[ticket.id] = self._recorded(ticket)
-        return self._workflows[ticket.id]
+        latest = max(self._metas(ticket), key=lambda m: m.created, default=None)
+        return latest.workflow if latest else None
+
+    def _metas(self, ticket: Ticket) -> list[ArtifactMeta]:
+        if ticket.id not in self._histories:
+            self._histories[ticket.id] = self._history(ticket)
+        return self._histories[ticket.id]
+
+    def _waits(self, ticket_id: str, state: str) -> feedback.Waits:
+        """What the ticket waits on, from its run's records: the visit of
+        `state` it is in and that visit's open questions. Only the state
+        when the records do not say (a person's move not recorded yet).
+        A ticket this pass did not list is read live."""
+        found = (t for ts in self._snapshots.values() for t in ts if t.id == ticket_id)
+        ticket = next(found, None) or self.get(ticket_id)
+        metas = self._metas(ticket)
+        last = Ledger(metas).last
+        if last is None or last.to != state:
+            return feedback.Waits(state)
+        keys = feedback.open_keys(metas, state, last.visit)
+        return feedback.Waits(state, last.visit, keys)
 
     def newest_label(self, ticket_id: str, labels: list[str]) -> str | None:
         return self.tickets.newest_label(ticket_id, labels)
@@ -322,7 +342,13 @@ class GitHubBacklog:
                     "may have counted at the same time"
                 )
 
-    def answered(self, ticket_id: str) -> bool:
-        """hive's newest question has writers' replies, quiet long enough."""
+    def answered(self, ticket_id: str, state: str | None = None) -> bool:
+        """hive's newest question has writers' replies, quiet long enough.
+        With `state` (the ticket's state now), only a question it waits
+        on counts (`_waits`)."""
         remarks = self.tickets.remarks(ticket_id, prs=False)
-        return feedback.settled(remarks, quiet=self.quiet, now=self.clock())
+        w = self._waits(ticket_id, state) if state else feedback.Waits()
+        return feedback.settled(
+            remarks, quiet=self.quiet, now=self.clock(),
+            state=w.state, visit=w.visit, keys=w.keys,
+        )  # fmt: skip

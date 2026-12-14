@@ -7,6 +7,7 @@ import socket
 from types import SimpleNamespace
 
 from hive_cli.core.cancel import Cancel
+from hive_cli.core.errors import HiveError
 from hive_cli.services import work_commits, work_publish, work_restart
 from hive_cli.services.work_local import LocalStore
 from hive_cli.work.artifacts import COMMIT, STOPPED, Artifact, ArtifactMeta
@@ -31,8 +32,10 @@ class _Beat:
         pass
 
 
-def _publisher(tmp_path, shared=False, waits=(30.0,), sleep=None, lines=None):
-    env = SimpleNamespace(worktree=tmp_path, shared=shared, forge=None, branch="b")
+def _publisher(
+    tmp_path, shared=False, waits=(30.0,), sleep=None, lines=None, forge=None
+):
+    env = SimpleNamespace(worktree=tmp_path, shared=shared, forge=forge, branch="b")
     return work_publish.Publisher(
         env, LocalStore(tmp_path / "run"), _Beat(), None,
         sleep=sleep or (lambda s: None), cancel=Cancel(),
@@ -138,3 +141,77 @@ def test_a_restart_drops_a_held_result(tmp_path):
         round=1, attempt=1, outcome="pass", epoch=2, restart_from="implement",
     )  # fmt: skip
     assert work_publish.held_back([held, Artifact(meta=restart)], model) == []
+
+
+# ---------------------------------------------------------------------------
+# A push that fails after the commit (shared stores)
+# ---------------------------------------------------------------------------
+
+DENIED = HiveError("could not push b to origin: denied")
+
+
+class _Forge:
+    """push() takes the next outcome: None works, an exception is raised.
+    Once the outcomes run out, the last one repeats."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes) or [None]
+        self.calls: list[tuple] = []
+
+    def push(self, worktree, branch) -> None:
+        self.calls.append((worktree, branch))
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if outcome is not None:
+            raise outcome
+
+
+def _no_commit(monkeypatch):
+    monkeypatch.setattr(work_commits, "commit_changes", lambda wt, msg: None)
+    monkeypatch.setattr(work_restart, "tree_stamp", lambda wt: "t")
+
+
+def test_a_failed_push_holds_the_results_and_retries_the_push(tmp_path, monkeypatch):
+    _no_commit(monkeypatch)
+    forge = _Forge(DENIED, None)
+    sleeps: list[float] = []
+    lines: list[str] = []
+    p = _publisher(tmp_path, shared=True, sleep=sleeps.append, forge=forge, lines=lines)
+    nxt = work_publish.publish(p, [(_art("a"), None)], work_publish.Marks(1, {}))
+    assert nxt is None and sleeps == [30.0]
+    assert any(line.startswith("  push failed (") for line in lines)
+    first, second = sorted(p.store.all(), key=lambda a: a.meta.attempt)
+    assert (first.meta.outcome, first.meta.error_kind) == ("error", COMMIT)
+    assert first.meta.kept_outcome == "pass"
+    assert "push failed" in first.body
+    assert first.meta.host == socket.gethostname()
+    assert (second.meta.outcome, second.meta.error_kind) == ("pass", None)
+    assert len(forge.calls) == 2
+
+
+def test_a_push_that_keeps_failing_ends_the_run_for_a_person(tmp_path, monkeypatch):
+    _no_commit(monkeypatch)
+    p = _publisher(tmp_path, shared=True, forge=_Forge(DENIED))
+    nxt = work_publish.publish(p, [(_art("a"), None)], work_publish.Marks(1, {}))
+    assert nxt is not None and nxt.finished == "needs-human"
+    assert "could not push it" in nxt.reason
+    assert work_publish.held_back(p.store.all())
+
+
+def test_recover_pushes_work_that_is_committed_already(tmp_path, monkeypatch):
+    _no_commit(monkeypatch)
+    forge = _Forge(None)
+    p = _publisher(tmp_path, shared=True, forge=forge)
+    p.store.put(_held(host=socket.gethostname()))
+    assert work_publish.recover(p) is None
+    assert len(forge.calls) == 1
+    assert [a.meta.attempt for a in p.store.all()] == [1, 2]
+
+
+def test_recover_with_a_failing_push_needs_a_person(tmp_path, monkeypatch):
+    _no_commit(monkeypatch)
+    p = _publisher(tmp_path, shared=True, forge=_Forge(DENIED))
+    p.store.put(_held(host=socket.gethostname()))
+    nxt = work_publish.recover(p)
+    assert nxt is not None and nxt.finished == "needs-human"
+    assert "could not push it" in nxt.reason
+    assert [a.meta.attempt for a in p.store.all()] == [1]

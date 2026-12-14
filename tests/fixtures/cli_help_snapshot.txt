@@ -563,6 +563,8 @@ End the current step (agents call this). Then stop working.
 │    --move      The next state, in a state with moves.                                            │
 │    --ticket    A chat session: the ticket whose state it took.                                   │
 │    --take      A chat session: the id hive work take printed.                                    │
+│    --session   A chat session: its Claude session id (${CLAUDE_SESSION_ID}), resumed by a later  │
+│                visit when it lives in the worktree.                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work findings --help ===
 Usage: hive work findings [OPTIONS] [ARGS]

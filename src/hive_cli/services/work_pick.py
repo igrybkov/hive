@@ -115,7 +115,7 @@ class Picker:
             return (
                 answered is not None
                 and states.pickable(model, here)
-                and answered(ticket.id)
+                and answered(ticket.id, here)
             )
         if state is None:  # it enters the workflow at the start
             return self._ready(ticket) and states.pickable(
