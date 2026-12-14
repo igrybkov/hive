@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.15.0 (2026-12-14)
+
+### Features
+
+- **work**: Run background workers on GitHub tickets with the s3 store and agent logins
+  ([#34](https://github.com/igrybkov/hive/pull/34),
+  [`611c0c9`](https://github.com/igrybkov/hive/commit/611c0c9f3f4c38ed771657e821b83f5881757c9e))
+
+
 ## v0.14.0 (2026-12-13)
 
 ### Features
