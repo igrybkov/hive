@@ -73,6 +73,10 @@ COMMANDS: dict[str, list[str]] = {
         "take",
         "release",
         "plugin-dir",
+        "skill",
+        "skill install",
+        "skill remove",
+        "skill status",
     ],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],
@@ -106,9 +110,9 @@ def test_every_command_answers_help(cli_runner, monkeypatch):
     for name, subs in COMMANDS.items():
         assert cli_runner.invoke(app, [name, "--help"]).exit_code == 0, name
         for sub in subs:
-            assert cli_runner.invoke(app, [name, sub, "--help"]).exit_code == 0, (
-                f"{name} {sub}"
-            )
+            assert (
+                cli_runner.invoke(app, [name, *sub.split(), "--help"]).exit_code == 0
+            ), f"{name} {sub}"
 
 
 def test_help_text_matches_pre_refactor_snapshot(cli_runner, monkeypatch):
@@ -122,7 +126,7 @@ def test_help_text_matches_pre_refactor_snapshot(cli_runner, monkeypatch):
         result = cli_runner.invoke(app, [name, "--help"])
         assert result.output.rstrip("\n") == sections[f"hive {name} --help"], name
         for sub in subs:
-            result = cli_runner.invoke(app, [name, sub, "--help"])
+            result = cli_runner.invoke(app, [name, *sub.split(), "--help"])
             assert (
                 result.output.rstrip("\n") == sections[f"hive {name} {sub} --help"]
             ), f"{name} {sub}"

@@ -7,7 +7,7 @@ argument-hint: "<ticket ref> | continue <ticket ref> | <free-text request>"
 # /hive-workflow
 
 From the plugin (`claude --plugin-dir "$(hive work plugin-dir)"`) this is
-`/hive:hive-workflow`. Linked into `~/.claude/skills/` it is
+`/hive:hive-workflow`. Installed with `hive work skill install` it is
 `/hive-workflow`.
 
 You coordinate one ticket through its hive workflow. hive holds every bit

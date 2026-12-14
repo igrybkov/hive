@@ -581,3 +581,17 @@ def test_ticket_new_github_failure(plain_repo, fake_gh):
     )
     assert result.exit_code != 0
     assert "no auth" in result.output
+
+
+def test_the_skill_names_the_install_command():
+    text = (
+        work_chat.plugin_dir() / "skills" / "hive-workflow" / "SKILL.md"
+    ).read_text()
+    assert "hive work skill install" in text
+    assert "ln -s" not in text
+
+
+def test_the_readme_names_the_install_command():
+    text = (Path(__file__).parent.parent / "README.md").read_text()
+    assert "hive work skill install" in text
+    assert 'ln -s "$(hive work plugin-dir)' not in text
