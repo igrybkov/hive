@@ -211,6 +211,12 @@ class ClaimStore(Protocol):
 
     def renew(self, claim: Claim, ttl: float, **changes: str | None) -> Claim: ...
 
+    def retake(self, claim: Claim, ttl: float) -> Claim:
+        """Extend our own claim after it expired (the machine slept).
+        ClaimTaken when it was released, or another owner holds or replaced
+        it."""
+        ...
+
     def release(self, claim: Claim) -> None:
         """Remove this owner's claim; never another owner's."""
         ...

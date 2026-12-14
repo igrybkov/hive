@@ -175,7 +175,10 @@ def _inline_workflow_skill(folder: Path | None, prompt: str) -> str:
     )
 
 
-_INDEXED = re.compile(r"\$ARGUMENTS\[(\d+)\]|\$(\d+)(?!\w)")
+# One pass, so a substituted value is never expanded again.
+_PLACEHOLDER = re.compile(
+    r"(\$\{CLAUDE_SKILL_DIR\})|\$ARGUMENTS\[(\d+)\]|(\$ARGUMENTS)(?!\w)|\$(\d+)(?!\w)"
+)
 
 
 def render_skill(body: str, args: str, skill_dir: Path) -> str:
@@ -187,13 +190,15 @@ def render_skill(body: str, args: str, skill_dir: Path) -> str:
     except ValueError:
         words = args.split()
 
-    def word(match: re.Match[str]) -> str:
-        index = int(match[1] or match[2])
+    def value(match: re.Match[str]) -> str:
+        if match[1]:
+            return str(skill_dir)
+        if match[3]:
+            return args
+        index = int(match[2] or match[4])
         return words[index] if index < len(words) else ""
 
-    body = body.replace("${CLAUDE_SKILL_DIR}", str(skill_dir))
-    body = _INDEXED.sub(word, body)
-    return re.sub(r"\$ARGUMENTS(?!\w)", lambda _: args, body)
+    return _PLACEHOLDER.sub(value, body)
 
 
 @dataclass(frozen=True)

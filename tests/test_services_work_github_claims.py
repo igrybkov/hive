@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from gh_fake import install
 
@@ -386,3 +388,108 @@ def test_a_release_keeps_naming_a_replaced_claim_it_could_not_delete(gh, monkeyp
     fresh = _claims().acquire("box:3:run", "start", 60)
     _claims().release(fresh)
     assert _claim_markers(gh) == [{}]
+
+
+# --- retake: our claim expired while the machine slept
+
+
+def test_retake_extends_an_expired_unreplaced_claim(gh):
+    clock = Clock()
+    claims = _claims(clock, sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    clock.now += 3600
+    back = claims.retake(claim, 60)
+    assert back.expires == clock.now + 60 and back.owner == "box:42:r1"
+    (data,) = _claim_markers(gh)
+    assert data["expires"] == clock.now + 60
+
+
+def test_retake_refuses_a_replaced_claim(gh):
+    clock = Clock()
+    claims = _claims(clock, sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    clock.now = 5000.0
+    _claims(Clock(5000.0)).acquire("other:1:r0", "start", 60)
+    with pytest.raises(ClaimTaken, match="other:1:r0"):
+        claims.retake(claim, 60)
+
+
+def test_retake_refuses_when_a_rival_posts_during_the_wait(gh):
+    """A rival read our claim as expired before our edit, and posts a claim
+    that replaces it while we wait: it wins."""
+    clock = Clock()
+    claims = _claims(clock, sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    ours = claims._ids["box:42:r1"]
+    clock.now += 3600
+    theirs = work_local.new_claim(
+        "other:1:r0", "start", clock.now + 60, lambda p: STARTED
+    )
+    theirs = replace(theirs, extra={"replaces": str(ours)})
+
+    def rival_posts(seconds):
+        wg.Comments(wg.Gh(), REPO).create(7, wc.claim_body(theirs))
+
+    claims.sleep = rival_posts
+    with pytest.raises(ClaimTaken, match="other:1:r0"):
+        claims.retake(claim, 60)
+
+
+def test_retake_refuses_a_released_claim(gh):
+    clock = Clock()
+    claims = _claims(clock, sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    claims.release(claim)
+    clock.now += 3600
+    with pytest.raises(ClaimTaken):
+        _claims(clock, sleep=lambda s: None).retake(claim, 60)
+
+
+def test_retake_retries_while_github_is_unreachable_after_a_wake(gh, monkeypatch):
+    clock = Clock()
+    waits: list[float] = []
+    claims = _claims(clock, sleep=waits.append)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    clock.now += 3600
+    real_list = wg.Comments.list
+    down = {"left": 2}
+
+    def flaky(self, number):
+        if down["left"]:
+            down["left"] -= 1
+            raise wg.GhError("could not resolve host: api.github.com")
+        return real_list(self, number)
+
+    monkeypatch.setattr(wg.Comments, "list", flaky)
+    assert claims.retake(claim, 60).expires == clock.now + 60
+    assert waits[:2] == list(wc.RETAKE_WAITS[:2])
+
+
+def test_retake_fails_closed_when_github_stays_down(gh, monkeypatch):
+    claims = _claims(sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+
+    def down(self, number):
+        raise wg.GhError("could not resolve host: api.github.com")
+
+    monkeypatch.setattr(wg.Comments, "list", down)
+    with pytest.raises(HiveError, match="could not take this ticket's claim back"):
+        claims.retake(claim, 60)
+
+
+def test_retake_refuses_when_a_rival_took_and_released_it_during_the_wait(gh):
+    """The rival's takeover deleted our comment, and its release names no
+    replaced claim: ours is gone, so it is not ours to extend."""
+    clock = Clock()
+    claims = _claims(clock, sleep=lambda s: None)
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    clock.now += 3600
+
+    def rival_takes_and_releases(seconds):
+        rival = _claims(Clock(clock.now + 1000))  # sees ours expired
+        taken = rival.acquire("other:1:r0", "start", 60)
+        rival.release(taken)
+
+    claims.sleep = rival_takes_and_releases
+    with pytest.raises(ClaimTaken, match="held by nobody"):
+        claims.retake(claim, 60)

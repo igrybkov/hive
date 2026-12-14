@@ -2,7 +2,9 @@
 
 After a batch of steps ends, everything the agents changed is committed once,
 with the user's git identity and signing. A parallel block is one batch, so
-it makes one commit that names every step.
+it makes one commit that names every step. A commit is never retried
+unsigned: when it fails, the steps keep their results (`hold`) and the
+runner retries the commit alone (work_publish).
 
 With a store shared across hosts (s3 and GitHub tickets), each commit is
 pushed before its results are stored, and a run first brings its branch up
@@ -16,7 +18,7 @@ from pathlib import Path
 from ..core import proc
 from ..core.errors import HiveError
 from ..git import worktree_paths
-from ..work.artifacts import Artifact
+from ..work.artifacts import COMMIT, Artifact
 
 GIT_TIMEOUT = 60.0
 
@@ -62,31 +64,67 @@ def commit_message(done: list[Artifact]) -> str:
     return f"{block}: {names}" if block else names
 
 
-def commit_batch(
-    worktree: Path, done: list[Artifact], stopped: list[str] | None = None
-) -> bool:
-    """Commit what a batch of agent steps changed. Never retried unsigned:
-    on failure every agent step of the batch becomes an error (and retries
-    with backoff); the changes stay in the worktree for the next commit.
+AGENT_KINDS = ("agent", "fix")
+# What git and the signing programs print when signing fails: gpg, ssh-keygen,
+# 1Password's ssh agent, and an agent that refused or was locked.
+SIGNING_SIGNS = (
+    "1password",
+    "gpg",
+    "ssh-keygen",
+    "failed to fill whole buffer",
+    "failed to sign",
+    "couldn't sign",
+    "signing failed",
+    "agent refused operation",
+)
+SIGNING_FAILED = "commit signing failed: unlock your signing agent, then rerun"
+
+
+def batch_message(done: list[Artifact], stopped: list[str]) -> str | None:
+    """The commit message for what a batch of agent steps changed; None
+    when the batch ran no agent step (nothing of theirs to commit).
 
     `stopped`: steps of the batch that a stop cut short. They share the
     worktree, so their half-done edits cannot be split off: the message
     says they are in this commit."""
-    agents = [a for a in done if a.meta.kind in ("agent", "fix")]
+    agents = [a for a in done if a.meta.kind in AGENT_KINDS]
     if not agents:
-        return False
+        return None
     message = commit_message(agents)
     if stopped:
-        names = ", ".join(stopped)
-        message += f"\n\nAlso holds unfinished work of {names} (stopped)."
-    failed = commit_changes(worktree, message)
-    if not failed:
-        return True
-    for artifact in agents:
+        message += f"\n\nAlso holds unfinished work of {', '.join(stopped)} (stopped)."
+    return message
+
+
+def hold(artifacts: list[Artifact], error: str) -> list[Artifact]:
+    """The batch's commit failed: each agent step's result becomes a COMMIT
+    error that keeps its outcome (`kept_outcome`; an error keeps its kind in
+    `kept_error_kind`), so the run retries the commit, never the agent, even
+    for an agent that errored after editing files. Its own error handling
+    runs once the work is committed. The changes stay staged in the
+    worktree. Returns the held artifacts."""
+    held = [a for a in artifacts if a.meta.kind in AGENT_KINDS]
+    for artifact in held:
+        artifact.meta.kept_outcome = artifact.meta.outcome
+        artifact.meta.kept_error_kind = artifact.meta.error_kind
         artifact.meta.outcome = "error"
-        artifact.meta.error_kind = "commit"
-        artifact.body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
-    return False
+        artifact.meta.error_kind = COMMIT
+        artifact.body += f"\n## Commit failed\n\n```\n{error}\n```\n"
+    return held
+
+
+def signing_failed(error: str) -> bool:
+    text = error.lower()
+    return any(sign in text for sign in SIGNING_SIGNS)
+
+
+def failure_reason(error: str) -> str:
+    """Why a run that could not commit needs a person. Never retried
+    unsigned: the person unlocks the agent (or fixes the hook) and reruns."""
+    line = first_line(error)
+    if signing_failed(error):
+        return f"{SIGNING_FAILED} (git: {line})"
+    return f"hive could not commit the step's work: {line}; fix the cause, then rerun"
 
 
 def _git(cwd: Path, *args: str) -> proc.Result:

@@ -139,3 +139,14 @@ def test_release_refuses_when_another_chat_took_over_meanwhile(
         work_chat.release("local:1", repo, taken.take_id)
     assert _claims(repo).read().owner.endswith(":chat:other")
     assert _front(repo)["hive"] == "in-progress"
+
+
+def test_render_skill_expands_each_placeholder_once(tmp_path):
+    assert (
+        work_chat.render_skill("a $ARGUMENTS b", "$ARGUMENTS x", tmp_path)
+        == "a $ARGUMENTS x b"
+    )
+    assert work_chat.render_skill("$0", "'$ARGUMENTS'", tmp_path) == "$ARGUMENTS"
+    assert work_chat.render_skill("$1", "a ${CLAUDE_SKILL_DIR}", tmp_path) == (
+        "${CLAUDE_SKILL_DIR}"
+    )

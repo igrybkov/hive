@@ -9,8 +9,9 @@ frontmatter `status:`) is the truth; the records say how it got there:
 - `agent`: a state's outcome moved it (`capped` when the visit cap did).
 - `human`: a person moved it. The runner writes this record when the
   platform state differs from the last record's target.
-- `check`: a startup check failed before the state ran; it went to
-  needs-human, and its visit is not over.
+- `check`: a startup check failed before the state ran, or hive could not
+  commit a visit's work; it went to needs-human, and its visit is not over.
+  A rerun takes a ticket with held work back to that visit by `check` too.
 
 A visit is one run of a state's pipeline, keyed `<state>@<visit>/` in the
 store. Entering a state opens a new visit when its last visit ended with an
@@ -48,21 +49,24 @@ class Ledger:
 
     def visits(self) -> dict[str, int]:
         """State -> entries since a person last moved the ticket (the input
-        of `states.next_state`)."""
+        of `states.next_state`). A `check` move is a detour of one visit
+        (to needs-human and back), not an entry."""
         start = 0
         for index, move in enumerate(self.moves):
             if move.by == "human":
                 start = index
         out: dict[str, int] = {}
         for move in self.moves[start:]:
-            out[move.to] = out.get(move.to, 0) + 1
+            if move.by != "check":
+                out[move.to] = out.get(move.to, 0) + 1
         return out
 
-    def visit_for(self, state: str, again: bool = False) -> int:
+    def visit_for(self, state: str, again: bool = False, human: bool = False) -> int:
         """The visit entering `state` now runs: the last one again when the
         ticket is still there, or when a person moved it out halfway; else
         the next one. `again`: the state's outcome sent it back to itself,
-        so its visit ended: the next one."""
+        so its visit ended: the next one. `human`: a human state, whose
+        visit any move out ends."""
         last = self.last
         if again and last is not None and last.to == state:
             return last.visit + 1
@@ -71,7 +75,7 @@ class Ledger:
             if move.to != state:
                 continue
             after = self.moves[index + 1] if index + 1 < len(self.moves) else None
-            if after is None or after.by in ("human", "check"):
+            if after is None or (not human and after.by in ("human", "check")):
                 return move.visit
             return move.visit + 1
         return 1

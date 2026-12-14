@@ -41,8 +41,8 @@ from ..work.ledger import Ledger
 from ..work.models import BUILTIN_STATES, DONE, NEEDS_HUMAN, Workflow, step_agents
 from ..work.models import step_models as models_of
 from ..work.ports import Ticket
+from . import work_publish, work_stops
 from . import work_states_board as board
-from . import work_stops
 
 STOPPED_REASON = "stopped by `hive work stop`"
 ENTERED = "the ticket entered the workflow"
@@ -115,7 +115,12 @@ def current_view(store: Any, model: Workflow, ticket: Ticket):
     ledger = Ledger(a.meta for a in store.all())
     state = current_state(model, ticket, ledger)
     last = ledger.last
-    visit = last.visit if last and last.to == state else ledger.visit_for(state)
+    human = known(model, state) and states.is_human(model, state)
+    visit = (
+        last.visit
+        if last and last.to == state
+        else ledger.visit_for(state, human=human)
+    )
     return StateView(store, state, visit), states.state_pipeline(model, state)
 
 
@@ -190,7 +195,8 @@ def _enter(d: Drive, frm, to: str, by: str, why: str, capped=False, at=None):
     """Set the platform state, then record the move (`at`: when it
     happened, for a person's earlier move)."""
     again = by == "agent" and frm == to  # its visit ended with an outcome
-    visit = _ledger(d).visit_for(to, again=again)
+    human = known(d.model, to) and states.is_human(d.model, to)
+    visit = _ledger(d).visit_for(to, again=again, human=human)
     d.beat.check()
     d.tickets.set_state(d.ticket.id, to, marker="in-progress", workflow=d.env.workflow)
     count = max((c.number for c in _comments(d)), default=0)
@@ -251,6 +257,7 @@ def drive(d: Drive) -> Ended:
     # last record's comment.
     board.recover_note(d)
     resolve(d)
+    _resume_held(d)
     d.tickets.set_state(
         d.ticket.id, d.state, marker="in-progress", workflow=d.env.workflow
     )
@@ -273,6 +280,29 @@ def drive(d: Drive) -> Ended:
     marker = "needs-input" if ended.waiting else None
     d.tickets.set_state(d.ticket.id, ended.state, marker=marker)
     return ended
+
+
+HELD_RERUN = "rerun: commit the work a failed commit left staged"
+
+
+def _resume_held(d: Drive) -> None:
+    """A rerun of a ticket that waits in needs-human for work hive could not
+    commit takes it back to that state's visit, whose pipeline commits it
+    first. Background runs never pick a needs-human ticket (work_pick): only
+    a person's rerun gets here."""
+    last = _ledger(d).last
+    if d.state != NEEDS_HUMAN or last is None or last.to != NEEDS_HUMAN:
+        return
+    back = last.from_
+    if last.by != "check" or not known(d.model, back):
+        return
+    pipeline = states.state_pipeline(d.model, back)  # type: ignore[arg-type]
+    if pipeline is None:
+        return
+    view = StateView(d.store, back, _ledger(d).visit_for(back))  # type: ignore[arg-type]
+    if work_publish.held_back(view.all(), pipeline):
+        # By `check`: the same visit goes on, and the visit counts stay.
+        _enter(d, NEEDS_HUMAN, back, "check", HELD_RERUN)  # type: ignore[arg-type]
 
 
 def _stop_here(d: Drive) -> Ended | None:
@@ -324,22 +354,35 @@ def _walk(d: Drive) -> Ended:
         stop = _stop_here(d)
         if stop:
             return replace(stop, approved=approved)
-        pipeline = states.state_pipeline(d.model, d.state)
-        visits = _ledger(d).visits()
-        by = "agent"
-        if pipeline is None:  # no work here: on at once
-            moved = states.next_state(d.model, d.state, None, visits=visits)
-        elif problem := _check(d, pipeline):  # settled: a person looks at it
-            why = f"a startup check failed: {problem}"
-            moved = states.Transition("move", NEEDS_HUMAN, why)
-            by = "check"  # the visit did not run: it goes on when it is back
-        else:
-            nxt, move = _run_visit(d, pipeline, approved)
-            if not nxt.finished:
-                return _paused(d, pipeline, nxt, approved)
-            moved = _after(d, nxt, move, visits)
+        found = _visit_move(d, approved)
+        if isinstance(found, Ended):
+            return found
+        moved, by = found
         assert moved.state is not None  # a states workflow never "fails"
         _enter(d, d.state, moved.state, by, moved.reason, moved.capped)
+
+
+def _visit_move(d: Drive, approved: list[str]) -> tuple[states.Transition, str] | Ended:
+    """Run the current state; where it sends the ticket and who moved it
+    there, or how the run ends here (paused)."""
+    pipeline = states.state_pipeline(d.model, d.state)
+    visits = _ledger(d).visits()
+    if pipeline is None:  # no work here: on at once
+        return states.next_state(d.model, d.state, None, visits=visits), "agent"
+    if problem := _check(d, pipeline):  # settled: a person looks at it
+        why = f"a startup check failed: {problem}"
+        # The visit did not run: it goes on when it is back.
+        return states.Transition("move", NEEDS_HUMAN, why), "check"
+    nxt, move = _run_visit(d, pipeline, approved)
+    if not nxt.finished:
+        return _paused(d, pipeline, nxt, approved)
+    if work_publish.held_back(_view(d).all(), pipeline):
+        # Work hive could not commit: the visit goes on when it is back, and
+        # the next run commits it first (moving back must not open a visit
+        # that runs the agent again).
+        why = f"{nxt.reason}; a rerun takes it back to {d.state}"
+        return states.Transition("move", NEEDS_HUMAN, why), "check"
+    return _after(d, nxt, move, visits), "agent"
 
 
 def _after(d: Drive, nxt: engine.Next, move: str | None, visits) -> states.Transition:

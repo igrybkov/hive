@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import socket
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -29,14 +28,14 @@ from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import comments, engine, fingerprint, lookup, render
 from ..work import validate as wf_validate
-from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
+from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow, step_agents, step_models
 from ..work.ports import ArtifactStore, Ticket, TicketStatus
 from . import (
     work_checks,
-    work_commits,
     work_limits,
     work_local,
+    work_publish,
     work_restart,
     work_sources,
     work_states,
@@ -46,22 +45,15 @@ from . import (
 )
 
 CLAIM_TTL = work_local.CLAIM_TTL
+Marks = work_publish.Marks
 _FINAL_STATUS: dict[str, TicketStatus] = {
     "done": "done",
     "failed": "failed",
     "needs-human": "needs-human",
 }
 BACKOFF = engine.BACKOFF
-STOPPED_REASON = "stopped by `hive work stop`"
+STOPPED_REASON = work_publish.STOPPED_REASON
 APPROVED = "## Summary\n\nApproved by a human: the step was skipped.\n"
-
-
-@dataclass
-class Marks:
-    """What every new artifact records for restarts (see work_restart)."""
-
-    epoch: int
-    prints: Mapping[str, str]
 
 
 def _restart(env: work_steps.StepEnv, model: Workflow, store, opts: Options) -> Marks:
@@ -229,7 +221,9 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     run_id = opts.run_id or uuid.uuid4().hex[:8]
     claims = sources.claims
     beat = work_local.Heartbeat(
-        claims, claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL)
+        claims,
+        claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL),
+        progress=opts.progress,
     )
     approved: list[str] = []
     try:
@@ -321,14 +315,48 @@ def _drive_states(env, model, store, beat, opts: Options, sources):
     restart-and-advance loop for each state's pipeline."""
 
     def pipeline(env, model, store, opts, approved) -> engine.Next:
-        marks = _restart(env, model, store, opts)
-        return _loop(env, model, store, beat, opts, marks, approved)
+        return _pipeline(env, model, store, beat, opts, approved)
 
     drive = work_states.Drive(
         env, model, store, beat, opts, sources.ticket, sources.tickets, pipeline,
         check=lambda agents: _check_agents(agents, opts),
     )  # fmt: skip
     return work_states.drive(drive)
+
+
+def _publisher(env, model, store, beat, opts: Options) -> work_publish.Publisher:
+    return work_publish.Publisher(
+        env, store, beat, model, sleep=lambda s: _sleep(opts, s),
+        cancel=opts.cancel, progress=opts.progress,
+        waits=work_publish.waits(opts.error_retries),
+    )  # fmt: skip
+
+
+def _pipeline(env, model, store, beat, opts: Options, approved) -> engine.Next:
+    """Commit work a failed commit left staged, then restart planning and
+    the loop. With `--from`, the restart comes first, so held results it
+    drops are not committed. Otherwise a run that commits held work goes on
+    from the kept results, as an uninterrupted retry would: restart planning
+    would read a kept fail as an interrupted failure and run its step again."""
+    publisher = _publisher(env, model, store, beat, opts)
+    if opts.restart_from:
+        marks = _restart(env, model, store, opts)
+        if held := work_publish.recover(publisher):
+            return held
+    elif work_publish.held_back(store.all(), model):
+        if held := work_publish.recover(publisher):
+            return held
+        marks = _marks(env, model, store)
+    else:
+        marks = _restart(env, model, store, opts)
+    return _loop(env, model, store, beat, opts, marks, approved)
+
+
+def _marks(env, model, store) -> Marks:
+    """The marks of a run that continues where it stands (no restart)."""
+    found = [a.meta for a in store.all()]
+    prints = fingerprint.fingerprints(model, env.workflow_folder)
+    return Marks(work_restart.current_epoch(found), prints)
 
 
 def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
@@ -361,8 +389,7 @@ def _drive(env, model, store, beat, opts: Options, set_status, approved):
         with work_stops.serving(env.run_id, env.stops) as warning:
             if warning:
                 opts.progress(f"warning: {warning}")
-            marks = _restart(env, model, store, opts)
-            nxt = _loop(env, model, store, beat, opts, marks, approved)
+            nxt = _pipeline(env, model, store, beat, opts, approved)
     except BaseException:
         # Stopped (Ctrl+C, crash): the artifacts hold the progress, so the
         # ticket is ready to continue. A failed label write must not hide
@@ -425,29 +452,17 @@ def _headless_runs(nxt: engine.Next, model, opts: Options) -> list:
     return [r for r in nxt.runs if r not in paused]
 
 
-def _stamped(artifact: Artifact, marks: Marks, tree: str, host=None) -> Artifact:
-    meta = artifact.meta.model_copy(
-        update={
-            "epoch": marks.epoch,
-            "fingerprint": marks.prints.get(artifact.meta.step),
-            "tree": tree,
-            "host": host if artifact.meta.session_id else None,
-        }
-    )
-    return artifact.model_copy(update={"meta": meta})
-
-
 def _run_batch(
-    env, store, beat: work_local.Heartbeat, runs, found, opts: Options, marks: Marks
-) -> bool:
+    env, model, store, beat: work_local.Heartbeat, runs, found, opts: Options, marks
+) -> engine.Next | None:
     """Run steps at once, commit their changes once, store one artifact each.
-    True when `hive work stop --step` stopped one of them."""
+    A Next when the run ends here (work_publish.publish)."""
     backoff = engine.backoff([(r.path, r.round) for r in runs], [a.meta for a in found])
     if backoff:
         with beat:
             _sleep(opts, backoff)
         if opts.cancel.is_set():
-            return False  # stopped while backing off: launch nothing
+            return None  # stopped while backing off: launch nothing
     stops = env.stops or CancelGroup(opts.cancel)
     # Every running step, so `hive work stop --step S` can check S.
     beat.renew(step=", ".join(r.path for r in runs))
@@ -473,33 +488,9 @@ def _run_batch(
                 env.detached.close()
                 opts.cancel.set()
                 raise
-        return _publish(env, store, beat, runs, results, opts, marks)
-
-
-def _publish(env, store, beat, runs, results, opts: Options, marks) -> bool:
-    """Commit the batch, then store one artifact per step, each write only
-    while this run still holds the claim. True when a stop cut a step short."""
-    beat.check()
-    # A step that finished is final, so its work gets a commit, even when a
-    # stop cut its siblings short (their half-done work goes in with it, and
-    # the message names them). A stop that finished nothing leaves the work
-    # uncommitted for takeover.
-    finished = [a for a, _ in results if a.meta.error_kind != STOPPED]
-    stopped = [a.meta.step for a, _ in results if a.meta.error_kind == STOPPED]
-    committed = finished and work_commits.commit_batch(env.worktree, finished, stopped)
-    if committed and env.shared and env.forge:  # before its results are stored
-        env.forge.push(env.worktree, env.branch)
-    tree = work_restart.tree_stamp(env.worktree)
-    host = socket.gethostname() if env.shared else None
-    results = [(_stamped(a, marks, tree, host), log) for a, log in results]
-    for run, (artifact, log) in zip(runs, results):
-        beat.check()
-        _store(store, artifact, log, opts)
-        opts.progress(f"  {run.path}: {artifact.meta.outcome}")
-        auth = artifact.meta.auth
-        if auth and auth != "subscription":
-            opts.progress(f"  warning: {run.path} was billed to an {auth}")
-    return bool(stopped)
+        return work_publish.publish(
+            _publisher(env, model, store, beat, opts), results, marks
+        )
 
 
 def _approve(env, store, nxt: engine.Next, model, opts, marks, approved) -> bool:
@@ -518,8 +509,8 @@ def _approve(env, store, nxt: engine.Next, model, opts, marks, approved) -> bool
             attempt=run.attempt,
             outcome="pass",
         )
-        artifact = _stamped(Artifact(meta=meta, body=APPROVED), marks, tree)
-        _store(store, artifact, None, opts)
+        artifact = work_publish.stamped(Artifact(meta=meta, body=APPROVED), marks, tree)
+        work_publish.store(store, artifact, None, opts.progress)
         opts.progress(f"  {run.path}: approved")
         approved.append(run.path)
     return bool(chosen)
@@ -572,9 +563,7 @@ def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | N
     # Back off on errors that still count: a restart drops the rest.
     keys = {m.key for m in engine.current(model, [a.meta for a in found])}
     counted = [a for a in found if a.meta.key in keys]
-    if _run_batch(env, store, beat, runs, counted, opts, marks):
-        return engine.Next(reason=STOPPED_REASON)
-    return None
+    return _run_batch(env, model, store, beat, runs, counted, opts, marks)
 
 
 def _post_status(env, store, metas: list[ArtifactMeta], opts: Options) -> None:
@@ -587,12 +576,3 @@ def _post_status(env, store, metas: list[ArtifactMeta], opts: Options) -> None:
         store.put_status(env.run_id, text)
     except HiveError as exc:
         opts.progress(f"warning: could not update the status comment: {exc}")
-
-
-def _store(store, artifact: Artifact, log: str | None, opts: Options) -> None:
-    try:
-        store.put(artifact, log=log)
-    except FileExistsError:
-        # Someone else wrote this (step, round, attempt) first. Artifacts are
-        # final: keep theirs, and let the next advance() read it.
-        opts.progress(f"  {artifact.meta.step}: already recorded, keeping that one")
