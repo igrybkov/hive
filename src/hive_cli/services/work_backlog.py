@@ -7,7 +7,9 @@ which is not an atomic write: two runners can both "acquire" it. So every
 claim is read back, and the runner that does not see itself as the owner
 moves on to the next ticket. The source arbitrates who wins (see
 `ClaimStore` in ports.py), and its admission lock keeps two loops from
-sharing out the same free slots.
+sharing out the same free slots: a file lock for local tickets, a lease
+in the bucket for GitHub on the s3 store. With other stores two loops on
+two hosts can overshoot `--max` for a moment.
 
 Each claimed ticket runs through `work_run.run` with the claim's run id, so
 the run takes the claim over (same owner) and everything a run does applies:
@@ -46,10 +48,18 @@ def _ready(ticket: Ticket) -> bool:
     return ticket.status == "ready"
 
 
-def ticket_source(name: str | None, main_repo: Path) -> BacklogSource:
-    """The ticket source named on the command line (default: local)."""
+def ticket_source(
+    name: str | None,
+    main_repo: Path,
+    *,
+    cancel: Cancel | None = None,
+    warn: Callable[[str], None] = lambda line: None,
+) -> BacklogSource:
+    """The ticket source named on the command line (default: local).
+    `cancel` ends a wait for the admission lock; `warn` reports a lock that
+    cannot be had (GitHub on the s3 store only)."""
     if name == "github":
-        return work_sources.github_backlog(main_repo)
+        return work_sources.github_backlog(main_repo, cancel=cancel, warn=warn)
     if name not in (None, "local"):
         raise HiveError(f"unknown ticket source {name!r} (known: {', '.join(SOURCES)})")
     from ..config import get_settings
@@ -122,14 +132,36 @@ def claim_next(
     pick: Pick = _ready,
 ) -> Claimed | None:
     """Claim the first ticket `pick` takes that nobody else holds; None when
-    there is none. The ticket is `in-progress` and the claim ours on return."""
+    there is none, or when the source's admission lock says stop (its
+    `admitting()`: lost to another host, or its `confirm_admit()`: the
+    claim could not be written to the lock, so it was handed back). The
+    ticket is `in-progress` and the claim ours on return."""
+    admitting = getattr(source, "admitting", lambda: True)
     for ticket in source.list(None, query):
         if ticket.id in skip or not pick(ticket):
             continue
+        if not admitting():
+            return None
         run_id = new_run_id()
         got = try_claim(source, ticket, owner_of(run_id), pick)
         if got is not None:
-            return Claimed(ticket, got[0], run_id, got[1])
+            return _confirmed(source, Claimed(ticket, got[0], run_id, got[1]))
+    return None
+
+
+def _confirmed(source: BacklogSource, claimed: Claimed) -> Claimed | None:
+    """The claim once the source's admission lock lists it (before its run
+    starts, so another host counts it); else handed back, and None."""
+    confirm = getattr(source, "confirm_admit", None)
+    if confirm is None:
+        return claimed
+    try:
+        if confirm(claimed.ticket.id):
+            return claimed
+    except BaseException:
+        unclaim(source, claimed)
+        raise
+    unclaim(source, claimed)
     return None
 
 
@@ -263,6 +295,8 @@ class _Loop:
         if len(self.running) >= self.max_runs:
             return
         with self.source.admission():
+            if self.cancel.is_set():
+                return  # stopped while waiting for the lock: no search
             if refresh := getattr(self.source, "refresh", None):
                 refresh()
             free = min(
@@ -285,6 +319,9 @@ class _Loop:
                 pick=self.picks,
             )  # fmt: skip
             if claimed is None:
+                return False
+            if self.cancel.is_set():  # the stop came during the claim
+                unclaim(self.source, claimed)
                 return False
             self.again = True
             try:
@@ -369,8 +406,9 @@ def loop(
 
     The count comes from the ticket source, so runs from another loop or
     machine take slots too; the loop waits for those to end when tickets
-    remain. On GitHub there is no admission lock across machines yet, so
-    two loops there can overshoot `--max` for a moment. On Ctrl+C every run
+    remain. Across machines the s3 store's lease serializes loops on
+    GitHub; with other stores (or a bucket without If-Match) two loops
+    there can overshoot `--max` for a moment. On Ctrl+C every run
     stops like `hive work stop`: its agents are killed, its ticket goes
     back to what it was, its claim is released.
     """
@@ -428,20 +466,21 @@ def run_next(
 ) -> work_run.RunReport | None:
     """Claim the next ticket a worker may take and run it; None when there
     is none."""
-    tickets = ticket_source(source, main_repo)
+    tickets = _source(source, main_repo, opts)
     pick = work_pick.Picker(main_repo, tickets, opts.workflow)
     claimed: Claimed | None = None
     try:
-        # Ctrl+C waits until `claimed` is set, so this block cleans it up.
-        with sigint.deferred():
-            # Under the admission lock: a loop's count of runs never misses ours.
-            with tickets.admission():
-                if refresh := getattr(tickets, "refresh", None):
-                    refresh()
-                claimed = claim_next(tickets, query=query, pick=pick)
-                turn = getattr(tickets, "turn_page", None)
-                while claimed is None and turn and turn():  # the next page
-                    claimed = claim_next(tickets, query=query, pick=pick)
+        # Under the admission lock: a loop's count of runs never misses ours.
+        # Its wait stays outside the Ctrl+C hold, and a stop ends it.
+        with tickets.admission():
+            # Ctrl+C waits until `claimed` is set, so this block cleans it up.
+            with sigint.deferred():
+                if not opts.cancel.is_set():
+                    claimed = _claim_first(tickets, query, pick)
+        if claimed is not None and opts.cancel.is_set():
+            # The stop came during the claim or as the lock was let go.
+            unclaim(tickets, claimed)
+            claimed = None
         if claimed is None:
             return None
         opts.progress(f"claimed {claimed.ticket.ref}: {claimed.ticket.title}")
@@ -450,6 +489,24 @@ def run_next(
         if claimed is not None:
             unclaim(tickets, claimed)
         raise
+
+
+def _source(name: str | None, main_repo: Path, opts: work_run.Options):
+    return ticket_source(
+        name, main_repo, cancel=opts.cancel,
+        warn=lambda line: opts.progress(f"warning: {line}"),
+    )  # fmt: skip
+
+
+def _claim_first(tickets: BacklogSource, query: str | None, pick: Pick):
+    """One search, page after page, until a ticket is claimed."""
+    if refresh := getattr(tickets, "refresh", None):
+        refresh()
+    claimed = claim_next(tickets, query=query, pick=pick)
+    turn = getattr(tickets, "turn_page", None)
+    while claimed is None and turn and turn():  # the next page
+        claimed = claim_next(tickets, query=query, pick=pick)
+    return claimed
 
 
 def _ended(report: work_run.RunReport) -> str:
@@ -483,7 +540,7 @@ def run_loop(
         with cancel.on_set(own.set):
             return _ended(_run_claimed(claimed, main_repo, run_opts))
 
-    tickets = ticket_source(source, main_repo)
+    tickets = _source(source, main_repo, opts)
     return loop(
         tickets,
         max_runs,

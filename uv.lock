@@ -184,7 +184,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35" },
+    { name = "boto3", marker = "extra == 's3'", specifier = ">=1.36" },
     { name = "cyclopts", specifier = ">=4.22,<5" },
     { name = "jinja2", specifier = ">=3.1" },
     { name = "prompt-toolkit", specifier = ">=3" },

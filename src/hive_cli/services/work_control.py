@@ -9,9 +9,10 @@ on its next `advance`.
 
 `stop` (also the `work.stop` op) signals the runner that owns the ticket's
 claim (host, pid) with SIGUSR1, or asks its stop socket to end one step
-(`--step`). SIGTERM stays a crash: the runner kills its agents and dies,
-leaving the ticket `in-progress` with a dead claim, so `hive work resume`
-continues it. The stopped runner kills its agents, stores each stopped
+(`--step`). SIGTERM is a crash for `hive work <ticket>` (worker commands drain:
+core/sigint): the runner kills its agents and dies, leaving the ticket
+`in-progress` with a dead claim, so `hive work resume` continues it. The
+stopped runner kills its agents, stores each stopped
 step as an `error` artifact with `error_kind: stopped` (the session id
 stays, for `attach`), releases the claim and leaves the ticket `ready`.
 

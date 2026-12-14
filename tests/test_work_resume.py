@@ -173,6 +173,56 @@ def test_stop_signal_sets_the_runs_cancel_and_sigterm_kills_the_agents(
     assert {s: signal.getsignal(s) for s in signums} == before
 
 
+def _sigterm_inside(monkeypatch, target, attr, result):
+    """Replace a service with one that gets a SIGTERM halfway (the handler
+    is called directly) and records whether its run's stop was set."""
+    import os
+
+    from hive_cli.core import proc
+
+    seen: list = []
+    monkeypatch.setattr(proc, "kill_detached", lambda: seen.append("kill"))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: seen.append(sig))
+
+    def fake(root, *args, **kw):
+        opts = args[-1] if args and isinstance(args[-1], work_run.Options) else None
+        opts = opts or (args[0]() if args and callable(args[0]) else None)
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        seen.append(("stopped", opts.cancel.is_set()))
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(target, attr, fake)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("argv", "attr", "result"),
+    [
+        (["work", "next"], "run_next", None),
+        (["work", "loop", "--max", "1"], "run_loop", "loop"),
+        (["work", "resume"], "resume_all", []),
+    ],
+)
+def test_next_loop_and_resume_drain_on_sigterm(repo, monkeypatch, argv, attr, result):
+    from hive_cli.services import work_backlog
+
+    target = work_control if attr == "resume_all" else work_backlog
+    if result == "loop":
+        result = work_backlog.LoopReport()
+    seen = _sigterm_inside(monkeypatch, target, attr, result)
+    out = CycloptsTestRunner().invoke(app, argv)
+    assert out.exit_code == 0, out.output
+    assert seen == [("stopped", True)]  # handed back, nothing killed
+
+
+def test_a_ticket_run_still_dies_on_sigterm(repo, monkeypatch):
+    seen = _sigterm_inside(monkeypatch, work_run, "run", HiveError("ended"))
+    CycloptsTestRunner().invoke(app, ["work", "local:1"])
+    assert seen == ["kill", signal.SIGTERM, ("stopped", False)]
+
+
 def test_stop_and_resume_commands(repo):
     runner = CycloptsTestRunner()
     stopped = runner.invoke(app, ["work", "stop", "local:1"])

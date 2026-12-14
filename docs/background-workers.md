@@ -23,6 +23,22 @@ in a test pod before you depend on them.
   (15 minutes, renewed while the run lives). **Verified.**
 - `loop` exits when nothing is left to take. The entrypoint below starts
   it again after a pause. **Verified.**
+- With the s3 store, pods count and claim in turn: each pass holds a lease
+  in the bucket (`<prefix>/.hive-admission/<owner>--<repo>.json`). The
+  lease lists the tickets started under it until a pass sees them end (or
+  finds the issue deleted), so a pod counts them even when GitHub's search
+  has not caught up or shows them on a later page. Each claim is written
+  to the lease before its run starts; if that write fails (another pod
+  took the lease over, or the bucket refused it), the ticket goes back and
+  no run starts. A long pass renews the lease before each claim, and
+  claims nothing more once another pod took it over.
+  **Verified** (tests: `test_work_cross_host.py`,
+  `test_services_work_s3_lock.py`, with fakes).
+- The first SIGTERM drains: hive stops its running agents, stores their
+  steps as stopped, sets the tickets back and releases their claims, so
+  another pod can take them at once. A SIGTERM that lands while `next`
+  lets go of the lease hands its claim back before the run starts.
+  **Verified** (with fakes).
 
 ## What a pod needs
 
@@ -61,6 +77,12 @@ work:
   # Shell steps run code the agents wrote: keep the forge token from them.
   shell_env_deny: [GH_TOKEN, GITHUB_TOKEN]
 ```
+
+`shell_env_deny` is empty by default, also in pods. hive cannot tell
+reliably that it runs in a pod, and local shell steps that call `gh` need
+the token. The shipped default workflow's only shell step is
+`hive work findings`, which needs no token. Set it as above unless a
+shell step of yours calls `gh`.
 
 The s3 store lets every pod see one ticket's artifacts, so a ticket that
 one pod started can go on in another. A GitHub ticket's artifacts live
@@ -123,9 +145,22 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 
 ## Entrypoint
 
+**Unverified** in a real pod. tini sends SIGTERM to its child only, which
+is `sh`. So `sh` must pass it on to hive and then wait while hive hands
+its tickets back. `run` starts each command in the background and waits.
+When SIGTERM comes, the trap forwards it, and the first `wait` returns at
+once. The second `wait` waits out hive's drain. Do not use `tini -g` to
+signal the whole group instead: `sh` would die first, PID 1 would exit,
+and the kernel would kill hive in the middle of its drain.
+
 ```sh
 #!/bin/sh
-set -eu
+set -u
+
+child=
+stop=
+trap 'stop=1; [ -n "$child" ] && kill -TERM "$child"' TERM INT
+run() { "$@" & child=$!; wait "$child"; wait "$child" 2>/dev/null; child=; }
 
 # The runner commits each step with this identity.
 git config --global user.name "hive worker"
@@ -141,16 +176,16 @@ git config --global user.email "hive-worker@example.com"
 gh auth setup-git
 
 cd /work
-[ -d repo ] || git clone "https://github.com/$REPO.git" repo
-cd repo
+[ -d repo ] || git clone "https://github.com/$REPO.git" repo || exit 1
+cd repo || exit 1
 
-while true; do
-  git fetch --prune origin
+while [ -z "$stop" ]; do
+  git fetch --prune origin || true
   # Tickets whose runner died (another pod's claim expired): go on with them.
-  hive work resume --source github || true
+  [ -z "$stop" ] && run hive work resume --source github
   # New work, up to MAX at a time. Exits when nothing is left.
-  hive work loop --source github --max "${MAX:-2}" || true
-  sleep 60
+  [ -z "$stop" ] && run hive work loop --source github --max "${MAX:-2}"
+  [ -z "$stop" ] && run sleep 60
 done
 ```
 
@@ -176,7 +211,7 @@ spec:
   template:
     metadata: {labels: {app: hive-worker}}
     spec:
-      terminationGracePeriodSeconds: 30
+      terminationGracePeriodSeconds: 120  # time to hand tickets back
       containers:
         - name: worker
           image: registry.example.com/hive-worker:latest
@@ -203,17 +238,31 @@ spec:
 
 ## Limits
 
-- **SIGTERM stops runs at once.** hive kills the agents and exits. The
-  ticket stays in progress, and its claim holds until it expires (15
-  minutes). After that, `hive work resume --source github` in any pod
-  goes on with it. A graceful drain is a follow-up. **Verified.**
-- **No cross-host admission lock.** Each ticket's claim is strict, but
-  two pods can each start `--max` runs at the same moment, so the total
-  can overshoot for a while: two pods at `--max 1` can each start a
-  different ticket. A shared slot table (S3 conditional writes) is a
-  follow-up; its tests must cover GitHub search results that lag behind
-  new claims. **Verified.**
-- **The s3 probe runs again after a restart.** Its cache
+- **SIGTERM hands tickets back; it does not finish the step.** For
+  `hive work next|loop|resume`, the first SIGTERM stops the running
+  agents, stores their steps as stopped, sets the tickets back and
+  releases the claims. A step that already finished still gets its
+  commit and push. The uncommitted work of a stopped step is lost with
+  the pod, and that step runs again elsewhere. A second SIGTERM (or
+  SIGHUP) ends hive at once: then the ticket stays in progress until its
+  claim expires (15 minutes), and `hive work resume --source github` in
+  any pod goes on with it. **Verified** (with fakes).
+- **Runs started outside the lease are not in its list.** A run from
+  `hive work <ticket>`, or one started before this version, counts only
+  while the search shows it in progress on the page a loop reads.
+- **The admission lock needs a bucket that honors `If-Match`.** If the
+  probe shows the bucket ignores or rejects it, hive warns once per loop
+  and runs with no lock. A probe that gets no clear answer (a 5xx, no
+  access, a timeout or throttling code even as a 400) ends the loop with
+  an error instead; the entrypoint tries
+  again. With no lock, two pods can each start `--max` runs at the same
+  moment, so the total can overshoot for a while. A pod killed while it holds the
+  lease (SIGKILL) blocks the others for at most 2 minutes, then they take
+  it over. Pod clocks must agree within seconds (NTP). **Verified** (with
+  fakes).
+- **The s3 probes run again after a restart.** There are two: one for
+  `If-None-Match` (every s3 user) and one for `If-Match` (the admission
+  lock, on the first `loop` or `next`). Their cache
   (`$XDG_STATE_HOME/hive/s3-probes.json`) is on the pod's disk.
   **Verified.**
 - **Shell steps get the runner's environment,** minus `AWS_*`, the
@@ -221,8 +270,10 @@ spec:
   the step's own `env:` sets them). Without
   that setting they see `GH_TOKEN`. With it, a shell step that runs `gh`
   has no token. **Verified.**
-- **`hive work show|findings` read the run folder,** which holds only
-  what this pod ran or read. **Verified.**
+- **`hive work show|findings <ticket>` copy the bucket into the run
+  folder first** when the s3 store is set and the shell has the S3 keys
+  (a pod's shell does). They only read the bucket. Inside a step, and
+  without keys, they read the run folder as it is. **Verified.**
 - **Codex `auth.json` must be writable.** Codex refreshes it.
 - **Unverified:** whether `codex exec --ignore-user-config` (hive passes
   it) still reads `auth.json` from `$CODEX_HOME`.

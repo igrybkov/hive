@@ -9,7 +9,6 @@ findings).
 from __future__ import annotations
 
 import os
-import signal
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -112,29 +111,12 @@ def _options(
 
 
 @contextmanager
-def _stoppable(opts: Options) -> Iterator[Options]:
-    """`hive work stop` sends SIGUSR1: stop the run's agents and end the run
-    after the current steps, instead of dying with the claim held.
+def _stoppable(opts: Options, drain: bool = False) -> Iterator[Options]:
+    """Signals for a run (core/sigint.stoppable); `drain` for worker commands."""
+    from ..core import sigint
 
-    SIGTERM and SIGHUP still end the runner at once, leaving the run
-    `in-progress` with a dead claim for `hive work resume`. Its agents and
-    shell steps lead their own sessions, so they are killed first: they
-    would edit on while a resumed run starts the same step."""
-    from ..core import proc
-
-    def die(signum: int, _frame: object) -> None:
-        proc.kill_detached()
-        signal.signal(signum, signal.SIG_DFL)
-        os.kill(os.getpid(), signum)
-
-    handlers = {signal.SIGUSR1: lambda *_: opts.cancel.set()}
-    handlers |= {signal.SIGTERM: die, signal.SIGHUP: die}
-    previous = {signum: signal.signal(signum, h) for signum, h in handlers.items()}
-    try:
+    with sigint.stoppable(opts.cancel, drain=drain):
         yield opts
-    finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
 
 
 def _report(report: RunReport) -> None:
@@ -262,7 +244,7 @@ def findings(
     from ..services import work_ops
 
     try:
-        run_dir = work_ops.run_dir_for(ticket, _repo_root())
+        run_dir = work_ops.synced_run_dir(ticket, _repo_root())
     except HiveError as exc:
         _fail(exc)
     items = work_ops.filter_findings(
@@ -285,7 +267,7 @@ def show(ticket: str) -> None:
     from ..services import work_ops
 
     try:
-        run_dir = work_ops.run_dir_for(ticket, _repo_root())
+        run_dir = work_ops.synced_run_dir(ticket, _repo_root())
     except HiveError as exc:
         _fail(exc)
     found = work_ops.artifacts(run_dir)
@@ -477,7 +459,7 @@ def resume(*, source: _Source = None) -> None:
     # so an interactive step must not pause it out of in-progress.
     shared = _options(headless=True)
     try:
-        with _stoppable(shared):
+        with _stoppable(shared, drain=True):
             items = work_control.resume_all(root, lambda: shared, source=source)
     except HiveError as exc:
         _fail(exc)
@@ -539,7 +521,7 @@ def next_ticket(
 
     root = _need_repo("hive work next")
     try:
-        with _stoppable(_backlog_options(interactive)) as opts:
+        with _stoppable(_backlog_options(interactive), drain=True) as opts:
             report = work_backlog.run_next(root, opts, source=source, query=query)
     except HiveError as exc:
         _fail(exc)
@@ -563,17 +545,20 @@ def loop(
 
     Picks tickets as `hive work next` does. Runs counted at the ticket
     source take slots too, wherever they run. On GitHub the count comes
-    from the same search (with --query, only matching tickets count), and
-    two loops on two machines can overshoot N for a moment. Stops when no
-    ticket is left to take. Ctrl+C (or `hive work stop` on any of its
-    tickets) stops every run: the tickets go back to what they were.
+    from the same search (with --query, only matching tickets count); with
+    the s3 artifact store, loops on several machines take turns through a
+    lock in the bucket, otherwise they can overshoot N for a moment. Stops
+    when no ticket is left to take. Ctrl+C (or `hive work stop` on any of
+    its tickets) stops every run: the tickets go back to what they were.
+    SIGTERM (a pod shutting down) stops it like Ctrl+C; a second SIGTERM
+    ends it at once.
     """
     from ..services import work_backlog
 
     root = _need_repo("hive work loop")
     progress = _options().progress
     try:
-        with _stoppable(_backlog_options(interactive)) as opts:
+        with _stoppable(_backlog_options(interactive), drain=True) as opts:
             report = work_backlog.run_loop(
                 root,
                 max_runs,

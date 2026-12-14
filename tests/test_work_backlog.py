@@ -551,7 +551,9 @@ def test_next_hands_its_claim_to_the_run(backlog, monkeypatch):
     as the same owner, so the ticket is never without one."""
     repo, src = backlog
     counting = CountingSource(src)
-    monkeypatch.setattr(work_backlog, "ticket_source", lambda name, root: counting)
+    monkeypatch.setattr(
+        work_backlog, "ticket_source", lambda name, root, **kw: counting
+    )
     owners = []
     agent = FakeAgent()
 
@@ -780,7 +782,7 @@ class _InterruptingAdmission(work_local.LocalTickets):
 def test_next_cleans_up_a_claim_interrupted_before_its_run(backlog, monkeypatch, where):
     repo, src = backlog
     tickets = _InterruptingAdmission(src.folder) if where == "admission" else src
-    monkeypatch.setattr(work_backlog, "ticket_source", lambda name, root: tickets)
+    monkeypatch.setattr(work_backlog, "ticket_source", lambda name, root, **kw: tickets)
     if where == "claim":  # Ctrl+C after the claim, before run_next holds it
         real_claim_next = work_backlog.claim_next
 
@@ -954,3 +956,77 @@ def test_unclaim_restores_the_status_it_found(board):
     work_backlog.unclaim(src, claimed)
     assert (src.get("2").status, src.get("2").state) == ("needs-input", "work")
     assert src.claims("2").read() is None
+
+
+class _RecordingAdmission(work_local.LocalTickets):
+    """Notes the Ctrl+C handler when admission starts (a lease wait runs
+    there); `on_enter` stands in for a SIGTERM during that wait."""
+
+    seen: list = []
+    on_enter = None
+
+    @contextlib.contextmanager
+    def admission(self):
+        import signal
+
+        self.seen.append(signal.getsignal(signal.SIGINT))
+        if self.on_enter:
+            self.on_enter()
+        with super().admission():
+            yield
+
+
+def test_run_next_waits_for_the_lease_outside_the_ctrl_c_hold(backlog, monkeypatch):
+    import signal
+
+    repo, src = backlog
+    tickets = _RecordingAdmission(src.folder)
+    tickets.seen = []
+    monkeypatch.setattr(work_backlog, "ticket_source", lambda name, root, **kw: tickets)
+    assert work_backlog.run_next(repo, _opts(FakeAgent())) is not None
+    assert tickets.seen == [signal.default_int_handler]
+
+
+def test_run_next_stopped_during_the_lease_wait_claims_nothing(backlog, monkeypatch):
+    repo, src = backlog
+    tickets = _RecordingAdmission(src.folder)
+    opts = _opts(FakeAgent())
+    tickets.on_enter = opts.cancel.set  # SIGTERM while the lease is awaited
+    monkeypatch.setattr(work_backlog, "ticket_source", lambda name, root, **kw: tickets)
+    assert work_backlog.run_next(repo, opts) is None
+    assert src.get("1").status == "ready" and src.claims("1").read() is None
+
+
+def test_a_stop_during_the_claim_hands_the_ticket_back_before_any_run(backlog):
+    repo, src = backlog
+    from hive_cli.core.cancel import Cancel
+
+    stop, started = Cancel(), []
+
+    def claim_then_stop(*args, **kw):
+        claimed = claim_next(*args, **kw)
+        stop.set()  # SIGTERM while GitHub answered
+        return claimed
+
+    report = loop(
+        src, 1, lambda c, cancel: started.append(c), claim=claim_then_stop, cancel=stop
+    )
+    assert started == [] and report.interrupted
+    assert src.get("1").status == "ready" and src.claims("1").read() is None
+
+
+def test_next_stopped_during_its_claim_runs_nothing(backlog, monkeypatch):
+    repo, src = backlog
+    agent, opts = FakeAgent(), None
+    real = work_backlog.claim_next
+
+    def claim_then_stop(*args, **kw):
+        claimed = real(*args, **kw)
+        opts.cancel.set()
+        return claimed
+
+    opts = _opts(agent)
+    monkeypatch.setattr(work_backlog, "claim_next", claim_then_stop)
+    assert work_backlog.run_next(repo, opts) is None
+    assert agent.calls == []
+    assert src.get("1").status == "ready" and src.claims("1").read() is None
