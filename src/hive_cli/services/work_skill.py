@@ -1,6 +1,19 @@
-"""Install hive's /hive-workflow skill as a copy in Claude Code's personal
-skills folder ($CLAUDE_CONFIG_DIR/skills, ~/.claude/skills, or a hive
-profile's), and tell whether that copy is current. No printing.
+"""Install hive's /hive-workflow skill as a copy in an agent's personal
+skills folder, and tell whether that copy is current. No printing.
+
+Folders per agent:
+- claude: $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills; a hive profile's
+  Claude config dir with a profile.
+- copilot: ~/.agents/skills (Copilot CLI reads it next to ~/.copilot/skills);
+  a hive profile's COPILOT_HOME/skills with a profile.
+- codex: ~/.agents/skills, the only personal folder Codex documents, so a
+  profile cannot get its own copy.
+Copilot and Codex share the ~/.agents copy: one copy, so no agent lists the
+skill twice.
+
+With no agent named, every agent detected on this machine is served (the
+same signs vercel-labs/skills uses: its config dir exists); the rest are
+skipped with a reason. A named agent is served even when not detected.
 
 A copy, never a symlink: the shipped skill lives in site-packages (or a
 worktree's src/), which moves when Python, the tool or the worktree changes.
@@ -15,7 +28,7 @@ import json
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -29,7 +42,26 @@ NAME = "hive-workflow"
 SOURCE = Path(__file__).resolve().parent.parent / "work" / "plugin" / "skills" / NAME
 MARKER = ".hive-skill.json"
 CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
-_AGENT = "claude"
+# Codex's system-wide config dir: one more sign Codex is on this machine.
+# Tests point it at a tmp path.
+SYSTEM_CODEX_DIR = Path("/etc/codex")
+AGENTS = ("claude", "codex", "copilot")
+ALL = "all"
+DEFAULT_AGENTS = ("claude",)  # doctor's first row; fix_command's default
+# Detection: the env var that relocates each agent's config dir, and its
+# default under HOME.
+_CONFIG_HOMES = {
+    "claude": (CONFIG_DIR_ENV, ".claude"),
+    "codex": ("CODEX_HOME", ".codex"),
+    "copilot": ("COPILOT_HOME", ".copilot"),
+}
+_NO_CODEX_PROFILE = "Codex has no per-profile skills folder"
+# The agents that read the shared ~/.agents/skills copy.
+SHARED_AGENTS = ("codex", "copilot")
+_CODEX_PROFILE = (
+    "Codex reads personal skills only from ~/.agents/skills, "
+    "so a profile cannot get its own copy; run codex without --profile"
+)
 # Names the digest and the copy skip: hive's marker and Finder/Python litter.
 # Any other file, hidden or not, counts, so a user's .notes marks the copy
 # modified instead of being deleted with a stale copy.
@@ -63,6 +95,26 @@ class SkillStatus:
 
 
 @dataclass(frozen=True)
+class Target:
+    """One skill folder and the selected agents that read it."""
+
+    path: Path
+    agents: tuple[str, ...]
+
+    @property
+    def label(self) -> str:
+        return ", ".join(self.agents)
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The targets to act on, and the agents left out with the reason."""
+
+    targets: list[Target]
+    skipped: list[tuple[str, str]]
+
+
+@dataclass(frozen=True)
 class Installed:
     target: Path
     action: str  # "installed" | "updated" | "replaced" | "unchanged"
@@ -73,42 +125,169 @@ def _is_default(profile: str | None) -> bool:
     return profile in (None, "", "default")
 
 
-def skills_dir(
+def select_agents(names: Iterable[str] | None) -> tuple[str, ...] | None:
+    """The agents named on the command line, in `AGENTS` order. None or
+    empty: None (every detected agent). `all`: every agent."""
+    picked = set(names or ())
+    if not picked:
+        return None
+    unknown = picked - set(AGENTS) - {ALL}
+    if unknown:
+        raise HiveError(
+            f"unknown agent {', '.join(sorted(unknown))}: "
+            f"choose {', '.join(AGENTS)} or {ALL}"
+        )
+    if ALL in picked:
+        return AGENTS
+    return tuple(a for a in AGENTS if a in picked)
+
+
+def agent_flags(agents: tuple[str, ...] | None) -> str:
+    """The `--agent` options that select `agents` again ("" for None)."""
+    if agents is None:
+        return ""
+    if agents == AGENTS:
+        return f" --agent {ALL}"
+    return "".join(f" --agent {a}" for a in agents)
+
+
+def detect(
+    agent: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> tuple[bool, str]:
+    """Whether `agent` looks installed here (its config dir exists), and
+    where hive looked, for a "not found" note."""
+    env = os.environ if environ is None else environ
+    var, default = _CONFIG_HOMES[agent]
+    value = env.get(var)
+    if value:
+        folder, where = Path(value).expanduser(), f"${var}={value}"
+    else:
+        folder, where = (home or Path.home()) / default, f"~/{default}"
+    found = folder.exists() or (agent == "codex" and SYSTEM_CODEX_DIR.exists())
+    return found, where
+
+
+def _auto_agents(
+    profile: str | None, environ: Mapping[str, str] | None, home: Path | None
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """No --agent: every detected agent; codex is skipped under a profile."""
+    chosen: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    for agent in AGENTS:
+        found, where = detect(agent, environ=environ, home=home)
+        if not found:
+            skipped.append((agent, f"not found ({where})"))
+        elif agent == "codex" and not _is_default(profile):
+            skipped.append((agent, _NO_CODEX_PROFILE))
+        else:
+            chosen.append(agent)
+    return chosen, skipped
+
+
+def select(
+    names: Iterable[str] | None,
     profile: str | None = None,
     *,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     create_profile: bool = False,
-) -> Path:
-    """Claude Code's personal skills folder: a named hive profile's, else
-    $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills. `create_profile` makes
-    and seeds the profile dir the way `hive run -p NAME` does."""
-    if _is_default(profile):
-        env = os.environ if environ is None else environ
-        value = env.get(CONFIG_DIR_ENV)
-        if value:
-            return Path(value).expanduser() / "skills"
-        return (home or Path.home()) / ".claude" / "skills"
-    cfg = config.get_agent_config(_AGENT)
+) -> Selection:
+    """The targets for `--agent names` (None: every detected agent)."""
+    agents = select_agents(names)
+    skipped: list[tuple[str, str]] = []
+    if agents is None:
+        chosen, skipped = _auto_agents(profile, environ, home)
+        agents = tuple(chosen)
+    ts = targets(
+        agents, profile, environ=environ, home=home, create_profile=create_profile
+    )
+    return Selection(ts, skipped)
+
+
+def _claude_default_dir(environ: Mapping[str, str] | None, home: Path | None) -> Path:
+    env = os.environ if environ is None else environ
+    value = env.get(CONFIG_DIR_ENV)
+    if value:
+        return Path(value).expanduser() / "skills"
+    return (home or Path.home()) / ".claude" / "skills"
+
+
+def _shared_dir(home: Path | None) -> Path:
+    return (home or Path.home()) / ".agents" / "skills"
+
+
+def _profile_dir(agent: str, profile: str, create_profile: bool) -> Path:
+    """`<agent's profile config dir>/skills`, the dir `hive run -p NAME`
+    gives that agent. `create_profile` makes and seeds it like `hive run`."""
+    cfg = config.get_agent_config(agent)
     if cfg.profile is None or not cfg.profile.config_dir_env:
         raise HiveError(
-            f"the {_AGENT} agent has no profile config dir "
-            f"(agents.configs.{_AGENT}.profile.config_dir_env)"
+            f"the {agent} agent has no profile config dir "
+            f"(agents.configs.{agent}.profile.config_dir_env)"
         )
     key = cfg.profile.config_dir_env
     if create_profile:
-        overlay = profiles.resolve_profile_env(_AGENT, profile)
+        overlay = profiles.resolve_profile_env(agent, profile)
     else:
         # The same overlay resolve_profile_env builds (extra_env may override
         # the dir), without creating or seeding the profile.
-        overlay = {key: str(profiles.get_profiles_root() / _AGENT / str(profile))}
+        overlay = {key: str(profiles.get_profiles_root() / agent / profile)}
         overlay.update(cfg.profile.extra_env)
     # Both branches read the dir the same way, `~` included.
     return Path(overlay[key]).expanduser() / "skills"
 
 
+def skills_dir(
+    profile: str | None = None,
+    *,
+    agent: str = "claude",
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    create_profile: bool = False,
+) -> Path:
+    """`agent`'s personal skills folder (see the module docstring). Codex
+    with a named profile raises HiveError."""
+    if agent == "codex" and not _is_default(profile):
+        raise HiveError(_CODEX_PROFILE)
+    if not _is_default(profile):
+        return _profile_dir(agent, str(profile), create_profile)
+    if agent == "claude":
+        return _claude_default_dir(environ, home)
+    return _shared_dir(home)
+
+
+def targets(
+    agents: Iterable[str],
+    profile: str | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    create_profile: bool = False,
+) -> list[Target]:
+    """One Target per distinct skill folder of `agents`, in `AGENTS` order;
+    agents that share a folder share a Target. Refuses codex with a named
+    profile before any profile dir is created."""
+    chosen = [a for a in AGENTS if a in set(agents)]
+    if "codex" in chosen and not _is_default(profile):
+        raise HiveError(_CODEX_PROFILE)
+    grouped: dict[Path, list[str]] = {}
+    for agent in chosen:
+        folder = skills_dir(
+            profile,
+            agent=agent,
+            environ=environ,
+            home=home,
+            create_profile=create_profile,
+        )
+        grouped.setdefault(folder / NAME, []).append(agent)
+    return [Target(path, tuple(names)) for path, names in grouped.items()]
+
+
 def target(profile: str | None = None, *, create_profile: bool = False) -> Path:
-    """Where the skill goes: `skills_dir(...) / hive-workflow`."""
+    """Claude's skill folder: `skills_dir(...) / hive-workflow`."""
     return skills_dir(profile, create_profile=create_profile) / NAME
 
 
@@ -238,6 +417,19 @@ def _write_copy(t: Path) -> None:
             shutil.rmtree(staging)  # unlinks a moved symlink, never follows it
 
 
+# (-ing form, verb, command) for the "needs --force" refusal.
+_INSTALLING = ("replacing", "replace", INSTALL)
+_REMOVING = ("removing", "remove", REMOVE)
+
+
+def _refusal(s: SkillStatus, verbs: tuple[str, str, str]) -> HiveError:
+    doing, do, cmd = verbs
+    return HiveError(
+        f"{s.target} is {s.detail}: not {doing} it",
+        hint=f"To {do} it: {cmd} --force",
+    )
+
+
 def install(t: Path, *, force: bool = False) -> Installed:
     """Copy the shipped skill to `t`. Current: nothing changes. Stale copies
     and old symlinks are replaced; edits and foreign files need `force`."""
@@ -245,10 +437,7 @@ def install(t: Path, *, force: bool = False) -> Installed:
     if before.state is State.CURRENT:
         return Installed(t, "unchanged", before)
     if before.state in NEEDS_FORCE and not force:
-        raise HiveError(
-            f"{t} is {before.detail}: not replacing it",
-            hint=f"To replace it: {INSTALL} --force",
-        )
+        raise _refusal(before, _INSTALLING)
     with _fs_errors("install into", t):
         _write_copy(t)
     if before.state is State.MISSING:
@@ -267,33 +456,88 @@ def remove(t: Path, *, force: bool = False) -> SkillStatus | None:
     if before.state is State.MISSING:
         return None
     if before.state in NEEDS_FORCE and not force:
-        raise HiveError(
-            f"{t} is {before.detail}: not removing it",
-            hint=f"To remove it: {REMOVE} --force",
-        )
+        raise _refusal(before, _REMOVING)
     with _fs_errors("remove", t):
         _delete(t)
     return before
 
 
-def fix_command(status: SkillStatus, profile: str | None = None) -> str | None:
-    """The command that makes `status` current, or None when it is."""
+def _refuse_unforced(ts: list[Target], verbs: tuple[str, str, str]) -> None:
+    """Check every target; raise for the first one that needs --force."""
+    for t in ts:
+        s = check(t.path)
+        if s.state in NEEDS_FORCE:
+            raise _refusal(s, verbs)
+
+
+def install_many(
+    ts: list[Target], *, force: bool = False
+) -> Iterator[tuple[Target, Installed]]:
+    """`install` each target in turn. Without `force`, every target is
+    checked first, so one that needs --force changes nothing anywhere.
+    A generator: each result comes as soon as its copy is in place."""
+    if not force:
+        _refuse_unforced(ts, _INSTALLING)
+    for t in ts:
+        yield t, install(t.path, force=force)
+
+
+def remove_many(
+    ts: list[Target], *, force: bool = False
+) -> Iterator[tuple[Target, SkillStatus | None]]:
+    """`remove` each target in turn; the same up-front check as install_many."""
+    if not force:
+        _refuse_unforced(ts, _REMOVING)
+    for t in ts:
+        yield t, remove(t.path, force=force)
+
+
+def fix_command(
+    status: SkillStatus,
+    profile: str | None = None,
+    *,
+    agents: tuple[str, ...] = DEFAULT_AGENTS,
+) -> str | None:
+    """The command that makes `status` current, or None when it is. The
+    first of `agents` names the target (any of them selects it)."""
     if status.state is State.CURRENT:
         return None
     cmd = INSTALL + (" --force" if status.state in NEEDS_FORCE else "")
+    # Always name the agent: a bare install skips an undetected one.
+    if agents:
+        cmd += f" --agent {agents[0]}"
     if not _is_default(profile):
         cmd += f" --profile {profile}"
     return cmd
 
 
-def doctor_value() -> str:
-    """One line for `hive doctor`: the default skills folder's copy."""
+def doctor_value(agents: tuple[str, ...] = DEFAULT_AGENTS) -> str:
+    """One line for `hive doctor`: the default (no profile) copy `agents`
+    read. Pass agents that share one folder."""
     try:
-        s = check(target())
+        s = check(targets(agents)[0].path)
     except HiveError as exc:
         return f"error: {exc}"
     if s.state is State.CURRENT:
         return f"current ({s.target})"
     if s.state is State.MISSING:
-        return f"not installed ({INSTALL}, or claude --plugin-dir)"
-    return f"{s.state}: {s.detail}; fix: {fix_command(s)}"
+        return _doctor_missing(s, agents)
+    return f"{s.state}: {s.detail}; fix: {fix_command(s, agents=agents)}"
+
+
+def _doctor_missing(s: SkillStatus, agents: tuple[str, ...]) -> str:
+    if not any(detect(a)[0] for a in agents):
+        return f"not installed ({', '.join(agents)} not found)"
+    plugin = ", or claude --plugin-dir" if agents == DEFAULT_AGENTS else ""
+    return f"not installed ({fix_command(s, agents=agents)}{plugin})"
+
+
+def doctor_rows() -> list[tuple[str, str]]:
+    """`hive doctor` rows: Claude's copy and the shared ~/.agents copy."""
+    return [
+        ("hive-workflow skill", doctor_value()),
+        (
+            f"hive-workflow skill ({', '.join(SHARED_AGENTS)})",
+            doctor_value(SHARED_AGENTS),
+        ),
+    ]

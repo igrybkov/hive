@@ -54,8 +54,13 @@ def test_import_timings_runs_python_importtime(fake_proc):
 
 
 def _no_real_claude(monkeypatch, tmp_path: Path) -> None:
+    from hive_cli.services import work_skill
+
+    monkeypatch.setattr(work_skill, "SYSTEM_CODEX_DIR", tmp_path / "etc-codex")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
 
 
 def _patch_env(fake_proc, mocker) -> None:
@@ -96,7 +101,10 @@ def test_environment_reports_the_skill_copy(fake_proc, mocker, monkeypatch, tmp_
     _no_real_claude(monkeypatch, tmp_path)
     _patch_env(fake_proc, mocker)
     row = dict(doctor.environment())["hive-workflow skill"]
-    assert "not installed" in row and "hive work skill install" in row
+    assert row == "not installed (claude not found)"
+    (tmp_path / "home" / ".claude").mkdir(parents=True)
+    row = dict(doctor.environment())["hive-workflow skill"]
+    assert "not installed" in row and "hive work skill install --agent claude" in row
 
     work_skill.install(work_skill.target())
     assert dict(doctor.environment())["hive-workflow skill"].startswith("current")
@@ -107,3 +115,33 @@ def test_environment_reports_the_skill_copy(fake_proc, mocker, monkeypatch, tmp_
     monkeypatch.setattr(work_skill, "SOURCE", src)
     row = dict(doctor.environment())["hive-workflow skill"]
     assert "stale" in row and "fix: hive work skill install" in row
+
+
+def test_environment_reports_the_shared_skill_copy(
+    fake_proc, mocker, monkeypatch, tmp_path
+):
+    import shutil
+
+    from hive_cli.services import work_skill
+
+    _no_real_claude(monkeypatch, tmp_path)
+    _patch_env(fake_proc, mocker)
+    key = "hive-workflow skill (codex, copilot)"
+    row = dict(doctor.environment())[key]
+    assert row == "not installed (codex, copilot not found)"
+    (tmp_path / "home" / ".copilot").mkdir(parents=True)
+    row = dict(doctor.environment())[key]
+    assert row == "not installed (hive work skill install --agent codex)"
+
+    shared = tmp_path / "home" / ".agents" / "skills" / "hive-workflow"
+    work_skill.install(shared)
+    rows = dict(doctor.environment())
+    assert rows[key] == f"current ({shared})"
+    assert "not installed" in rows["hive-workflow skill"]
+
+    src = tmp_path / "pkg" / "work" / "plugin" / "skills" / "hive-workflow"
+    shutil.copytree(work_skill.SOURCE, src)
+    (src / "SKILL.md").write_text("new\n")
+    monkeypatch.setattr(work_skill, "SOURCE", src)
+    row = dict(doctor.environment())[key]
+    assert "stale" in row and "fix: hive work skill install --agent codex" in row

@@ -130,5 +130,5 @@ def environment() -> list[tuple[str, str]]:
         ("zellij", _version_of("zellij", "zellij ")),
         ("multiplexer", multiplexer),
         ("agents", ", ".join(get_available_agents()) or "none found"),
-        ("hive-workflow skill", work_skill.doctor_value()),
+        *work_skill.doctor_rows(),
     ]

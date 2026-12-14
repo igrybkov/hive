@@ -8,7 +8,8 @@ argument-hint: "<ticket ref> | continue <ticket ref> | <free-text request>"
 
 From the plugin (`claude --plugin-dir "$(hive work plugin-dir)"`) this is
 `/hive:hive-workflow`. Installed with `hive work skill install` it is
-`/hive-workflow`.
+`/hive-workflow`, for every agent it finds (`--agent claude|copilot|codex|all`
+picks them).
 
 You coordinate one ticket through its hive workflow. hive holds every bit
 of state: the ticket's state, its artifacts, who works on it. You hold
@@ -76,7 +77,8 @@ it with `claude --resume <id>` in the worktree to see that conversation.
    ```
 
    `--session` lets a later visit of this state find this chat's session.
-   Pass it as written.
+   Pass it as written. Only Claude chats carry a session; elsewhere the
+   value stays unexpanded and hive ignores it.
 
    Use `--verdict fail` if the user decides the step failed. If the prompt
    lists moves, add `--move <state>` with the user's choice. The output

@@ -28,8 +28,11 @@ REAL_SOURCE = work_skill.SOURCE
 def claude_home(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
+    monkeypatch.setattr(work_skill, "SYSTEM_CODEX_DIR", tmp_path / "etc-codex")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("COPILOT_HOME", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     return home
 
 
@@ -296,16 +299,18 @@ def _status(state: State) -> work_skill.SkillStatus:
 
 def test_fix_command():
     fix = work_skill.fix_command
+    install = "hive work skill install"
     assert fix(_status(State.CURRENT)) is None
-    assert fix(_status(State.MISSING)) == "hive work skill install"
-    assert fix(_status(State.STALE)) == "hive work skill install"
-    assert fix(_status(State.BROKEN_LINK)) == "hive work skill install"
-    assert fix(_status(State.FOREIGN)) == "hive work skill install --force"
-    assert fix(_status(State.MODIFIED)) == "hive work skill install --force"
+    assert fix(_status(State.MISSING)) == f"{install} --agent claude"
+    assert fix(_status(State.STALE)) == f"{install} --agent claude"
+    assert fix(_status(State.BROKEN_LINK)) == f"{install} --agent claude"
+    assert fix(_status(State.FOREIGN)) == f"{install} --force --agent claude"
+    assert fix(_status(State.MODIFIED)) == f"{install} --force --agent claude"
     assert (
-        fix(_status(State.MISSING), "work") == "hive work skill install --profile work"
+        fix(_status(State.MISSING), "work")
+        == f"{install} --agent claude --profile work"
     )
-    assert fix(_status(State.MISSING), "default") == "hive work skill install"
+    assert fix(_status(State.MISSING), "default") == f"{install} --agent claude"
 
 
 # --- review round 1 ----------------------------------------------------------
@@ -453,3 +458,178 @@ def test_failed_rollback_keeps_the_old_copy_and_says_where(
     old = Path(calls[0][1])
     assert str(old) in (info.value.hint or "")
     assert (old / "SKILL.md").is_file() and (old / work_skill.MARKER).is_file()
+
+
+# --- agents: claude, copilot, codex -------------------------------------------
+
+
+def _shared(home: Path) -> Path:
+    return home / ".agents" / "skills" / "hive-workflow"
+
+
+def test_select_agents():
+    sel = work_skill.select_agents
+    assert sel(None) is None
+    assert sel([]) is None
+    assert sel(["copilot", "codex", "copilot"]) == ("codex", "copilot")
+    assert sel(["claude", "all"]) == ("claude", "codex", "copilot")
+    with pytest.raises(HiveError, match="gemini"):
+        sel(["gemini"])
+
+
+def test_agent_flags():
+    assert work_skill.agent_flags(None) == ""
+    assert work_skill.agent_flags(("claude",)) == " --agent claude"
+    assert work_skill.agent_flags(("codex",)) == " --agent codex"
+    assert (
+        work_skill.agent_flags(("claude", "copilot"))
+        == " --agent claude --agent copilot"
+    )
+    assert work_skill.agent_flags(work_skill.AGENTS) == " --agent all"
+
+
+def test_targets_default_is_claude_only(claude_home):
+    got = work_skill.targets(("claude",))
+    assert got == [work_skill.Target(_target(claude_home), ("claude",))]
+
+
+def test_targets_codex_and_copilot_share_one_copy(claude_home, monkeypatch, tmp_path):
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    got = work_skill.targets(work_skill.AGENTS)
+    assert got == [
+        work_skill.Target(_target(claude_home), ("claude",)),
+        work_skill.Target(_shared(claude_home), ("codex", "copilot")),
+    ]
+    assert work_skill.targets(("copilot",)) == [
+        work_skill.Target(_shared(claude_home), ("copilot",))
+    ]
+
+
+def test_targets_copilot_profile_matches_hive_run(claude_home):
+    got = work_skill.targets(("copilot",), "work", create_profile=True)
+    env = profiles.resolve_profile_env("copilot", "work")
+    want = Path(env["COPILOT_HOME"]) / "skills" / "hive-workflow"
+    assert got == [work_skill.Target(want, ("copilot",))]
+    assert want.parent.parent.is_dir()
+    assert not (claude_home / ".agents").exists()
+
+
+def test_targets_copilot_profile_without_create_makes_nothing(claude_home):
+    (got,) = work_skill.targets(("copilot",), "work")
+    root = profiles.get_profiles_root() / "copilot" / "work"
+    assert got.path == root / "skills" / "hive-workflow"
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    "agents", [("codex",), ("claude", "codex", "copilot")], ids=["codex", "all"]
+)
+def test_targets_codex_profile_refuses_before_creating(claude_home, agents):
+    with pytest.raises(HiveError, match=r"~/\.agents/skills"):
+        work_skill.targets(agents, "work", create_profile=True)
+    root = profiles.get_profiles_root()
+    assert not (root / "claude" / "work").exists()
+    assert not (root / "copilot" / "work").exists()
+    assert not (claude_home / ".agents").exists()
+
+
+def test_targets_codex_default_profile_is_the_shared_copy(claude_home):
+    assert work_skill.targets(("codex",), "default") == [
+        work_skill.Target(_shared(claude_home), ("codex",))
+    ]
+
+
+def test_install_many_refuses_before_writing(claude_home):
+    ts = work_skill.targets(work_skill.AGENTS)
+    _foreign_folder(_shared(claude_home))
+    with pytest.raises(HiveError) as info:
+        list(work_skill.install_many(ts))
+    assert "--force" in (info.value.hint or "")
+    assert not _target(claude_home).exists()
+    done = list(work_skill.install_many(ts, force=True))
+    assert [(t.agents, d.action) for t, d in done] == [
+        (("claude",), "installed"),
+        (("codex", "copilot"), "replaced"),
+    ]
+
+
+def test_remove_many_refuses_before_deleting(claude_home):
+    ts = work_skill.targets(work_skill.AGENTS)
+    list(work_skill.install_many(ts))
+    _edit(_shared(claude_home))
+    with pytest.raises(HiveError):
+        list(work_skill.remove_many(ts))
+    assert (_target(claude_home) / "SKILL.md").is_file()
+    gone = list(work_skill.remove_many(ts, force=True))
+    assert [s.state for _t, s in gone] == [State.CURRENT, State.MODIFIED]
+    assert not _target(claude_home).exists() and not _shared(claude_home).exists()
+
+
+def test_fix_command_names_the_agent():
+    fix = work_skill.fix_command
+    shared = ("codex", "copilot")
+    assert fix(_status(State.MISSING), agents=shared) == (
+        "hive work skill install --agent codex"
+    )
+    assert fix(_status(State.FOREIGN), "work", agents=("copilot",)) == (
+        "hive work skill install --force --agent copilot --profile work"
+    )
+    assert fix(_status(State.MISSING), agents=("claude",)) == (
+        "hive work skill install --agent claude"
+    )
+
+
+def test_detect(claude_home, monkeypatch, tmp_path):
+    detect = work_skill.detect
+    assert detect("claude") == (False, "~/.claude")
+    (claude_home / ".claude").mkdir()
+    assert detect("claude") == (True, "~/.claude")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert detect("claude") == (False, f"$CLAUDE_CONFIG_DIR={tmp_path / 'cfg'}")
+    assert detect("codex") == (False, "~/.codex")
+    (tmp_path / "etc-codex").mkdir()
+    assert detect("codex")[0]
+    monkeypatch.setenv("COPILOT_HOME", "")
+    assert detect("copilot") == (False, "~/.copilot")
+    (claude_home / ".copilot").mkdir()
+    assert detect("copilot")[0]
+
+
+def test_select_auto_skips_undetected(claude_home):
+    (claude_home / ".copilot").mkdir()
+    got = work_skill.select(None)
+    assert got.targets == [work_skill.Target(_shared(claude_home), ("copilot",))]
+    assert got.skipped == [
+        ("claude", "not found (~/.claude)"),
+        ("codex", "not found (~/.codex)"),
+    ]
+    explicit = work_skill.select(["claude"])
+    assert explicit.skipped == []
+    assert explicit.targets == [work_skill.Target(_target(claude_home), ("claude",))]
+
+
+def test_select_auto_profile_skips_codex(claude_home):
+    for name in (".claude", ".codex", ".copilot"):
+        (claude_home / name).mkdir()
+    got = work_skill.select(None, "work")
+    assert [t.agents for t in got.targets] == [("claude",), ("copilot",)]
+    assert got.skipped == [("codex", "Codex has no per-profile skills folder")]
+    with pytest.raises(HiveError, match="Codex reads"):
+        work_skill.select(["codex"], "work")
+
+
+def test_doctor_value_for_the_shared_copy(claude_home, fake_source):
+    shared = ("codex", "copilot")
+    value = work_skill.doctor_value(shared)
+    assert value == "not installed (codex, copilot not found)"
+    (claude_home / ".codex").mkdir()
+    value = work_skill.doctor_value(shared)
+    assert value == "not installed (hive work skill install --agent codex)"
+    list(work_skill.install_many(work_skill.targets(shared)))
+    assert work_skill.doctor_value(shared) == f"current ({_shared(claude_home)})"
+    assert "not installed" in work_skill.doctor_value()  # claude is separate
+    _edit(fake_source)
+    value = work_skill.doctor_value(shared)
+    assert value.startswith("stale: ")
+    assert value.endswith("fix: hive work skill install --agent codex")
