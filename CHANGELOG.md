@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.15.1 (2026-12-14)
+
+### Bug Fixes
+
+- **work**: Retry a failed commit, not the agent; retake a claim after sleep
+  ([#35](https://github.com/igrybkov/hive/pull/35),
+  [`db8818f`](https://github.com/igrybkov/hive/commit/db8818f7a7da644299d2c0e2b0fa4808a9095f13))
+
+
 ## v0.15.0 (2026-12-14)
 
 ### Features
