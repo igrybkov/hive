@@ -17,13 +17,14 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fcntl
 import json
 import os
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
@@ -477,6 +478,19 @@ class LocalClaims:
             self._write(new)
         return new
 
+    def retake(self, claim: Claim, ttl: float) -> Claim:
+        """Extend our claim after it expired (the machine slept): only while
+        the claim file still names us. Released, or another owner's now
+        (taken, maybe released again): ClaimTaken."""
+        with self._locked():
+            current = self.read()
+            if current is None or current.owner != claim.owner:
+                taken = current.owner if current else "nobody (it was released)"
+                raise ClaimTaken(f"the claim is held by {taken}")
+            updated = dataclasses.replace(current, expires=self.clock() + ttl)
+            self._write(updated)
+        return updated
+
     def release(self, claim: Claim) -> None:
         if not self.path.parent.is_dir():
             return
@@ -494,14 +508,24 @@ class Heartbeat:
     and records each agent's session id in it as soon as it is known. A
     claim lost while steps run is kept in `lost`. `check()` raises it, or
     the end of the last confirmed lease (a renewal that failed for a while),
-    before every commit and every write to the store."""
+    before every commit and every write to the store. A claim that expired
+    while the machine slept is taken back when it is still ours (`retake`).
+    """
 
-    def __init__(self, claims: ClaimStore, claim: Claim, ttl: float = CLAIM_TTL):
+    def __init__(
+        self,
+        claims: ClaimStore,
+        claim: Claim,
+        ttl: float = CLAIM_TTL,
+        progress: Callable[[str], None] | None = None,
+    ):
         self.claims = claims
         self.claim = claim
         self.ttl = ttl
         self.clock = getattr(claims, "clock", time.time)
-        self._lock = threading.Lock()
+        self.progress = progress or (lambda line: None)
+        # Reentrant: renew() checks, and a check may take the claim back.
+        self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.lost: HiveError | None = None
@@ -509,20 +533,37 @@ class Heartbeat:
 
     def renew(self, **changes: str | None) -> None:
         with self._lock:
-            self.check()
-            try:
-                self.claim = self.claims.renew(self.claim, self.ttl, **changes)
-            except HiveError as exc:
-                self.lost = exc
-                raise
+            for again in (False, True):
+                self.check()  # takes back a claim that expired meanwhile
+                try:
+                    self.claim = self.claims.renew(self.claim, self.ttl, **changes)
+                    return
+                except HiveError as exc:  # expired during it (a clock jump)?
+                    if again or self.claim.expires > self.clock():
+                        self.lost = exc
+                        raise
 
     def check(self) -> None:
         if self.lost is None and self.claim.expires <= self.clock():
-            self.lost = HiveError(
-                "this ticket's claim expired: it could not be renewed"
-            )
+            with self._lock:  # one thread takes it back; the rest see it
+                if self.lost is None and self.claim.expires <= self.clock():
+                    self._retake()
         if self.lost is not None:
             raise HiveError(f"stopped: {self.lost}")
+
+    def _retake(self) -> None:
+        """The lease ran out (the machine slept, or renewals failed for a
+        while): take the claim back if nobody took or released it since."""
+        retake = getattr(self.claims, "retake", None)
+        try:
+            if retake is None:
+                raise HiveError("it could not be renewed")
+            self.claim = retake(self.claim, self.ttl)
+        except HiveError as exc:
+            sep = ":" if retake is None else ", and"
+            self.lost = HiveError(f"this ticket's claim expired{sep} {exc}")
+            return
+        self.progress("warning: this ticket's claim expired (asleep?); took it back")
 
     def on_event(self, step: str, event: AgentEvent) -> None:
         if event.kind == "session" and event.session_id:

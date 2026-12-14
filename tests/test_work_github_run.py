@@ -312,6 +312,15 @@ def test_switching_workflows_is_refused(repo, gh):
     assert _markers(gh, 7, "claim") == [{}]
 
 
+def _retake_fails(monkeypatch):
+    """GitHub stays down after the lease ran out: it cannot be taken back."""
+
+    def retake(self, claim, ttl):
+        raise HiveError("could not take this ticket's claim back: HTTP 502")
+
+    monkeypatch.setattr(work_github_claims.GitHubClaims, "retake", retake)
+
+
 def test_a_lease_that_lapses_during_a_step_publishes_nothing(repo, gh, monkeypatch):
     """GitHub failed every renewal, so the last confirmed lease ran out
     while the step ran: the runner commits and posts nothing."""
@@ -321,6 +330,7 @@ def test_a_lease_that_lapses_during_a_step_publishes_nothing(repo, gh, monkeypat
         return replace(claim, expires=time.time() - 1)  # kept, then lapsed
 
     monkeypatch.setattr(work_github_claims.GitHubClaims, "renew", renew_fails)
+    _retake_fails(monkeypatch)
     with pytest.raises(HiveError, match="claim expired"):
         _run(repo, FakeAgent())
     assert _markers(gh, 7, "artifact") == []
@@ -430,9 +440,33 @@ def test_a_lease_that_lapses_before_the_final_label_leaves_it(repo, gh, monkeypa
         return replace(claim, expires=time.time() - 1)  # the last one lapses
 
     monkeypatch.setattr(work_github_claims.GitHubClaims, "renew", renew)
+    _retake_fails(monkeypatch)
     with pytest.raises(HiveError, match="claim expired"):
         _run(repo, FakeAgent())
     assert gh.labels(7)[-1] == "hive:in-progress"  # never relabelled late
+
+
+def test_a_lapsed_lease_that_is_still_ours_is_taken_back(repo, gh, monkeypatch):
+    """The machine slept past the lease and nobody took the ticket: the run
+    takes its claim back and goes on (work_local.Heartbeat)."""
+    _backend(repo, "forge")
+    real_renew = work_github_claims.GitHubClaims.renew
+
+    def renew(self, claim, ttl, **changes):
+        if changes:
+            return real_renew(self, claim, ttl, **changes)
+        return replace(claim, expires=time.time() - 1)  # asleep past the lease
+
+    monkeypatch.setattr(work_github_claims.GitHubClaims, "renew", renew)
+    monkeypatch.setattr(work_github_claims, "READ_BACK_WAITS", (0.0, 0.0, 0.0))
+    lines: list[str] = []
+    opts = work_run.Options(
+        workflow="t", runners=RUNNERS, launch=FakeAgent(), sleep=lambda s: None,
+        progress=lines.append,
+    )  # fmt: skip
+    report = work_run.run(REF, repo, opts)
+    assert report.finished == "done"
+    assert any("took it back" in line for line in lines)
 
 
 def test_status_shows_only_results_that_count(repo, gh, monkeypatch):

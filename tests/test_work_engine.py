@@ -650,3 +650,18 @@ def _tries(*outcomes, **extra):
 )
 def test_backoff(tries, wait):
     assert _engine.backoff([("s", 1)], tries) == wait
+
+
+def test_a_commit_error_stops_for_a_human_and_is_not_retried():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n  - {name: b, prompt: y}\n")
+    found = _with([], "a", "error", error_kind="commit", kept_outcome="pass")
+    nxt = advance(workflow, found)
+    assert nxt.finished == "needs-human" and not nxt.runs
+    assert nxt.reason.startswith("a: hive could not commit its work")
+
+
+def test_an_old_commit_error_without_a_kept_outcome_is_retried():
+    """Records from before kept_outcome: a plain error retry, as before."""
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    nxt = advance(workflow, _with([], "a", "error", error_kind="commit"))
+    assert nxt.finished is None and [r.attempt for r in nxt.runs] == [2]

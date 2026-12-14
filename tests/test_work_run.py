@@ -404,17 +404,170 @@ def test_stopped_run_resumes_from_artifacts(repo):
     assert [c["step"] for c in again.calls] == ["verify/review"]
 
 
-def test_failed_commit_is_an_error_not_silent(repo):
+def _failing_hook(repo, tmp_path, times: int | None = None):
+    """A pre-commit hook that fails the commit like a locked 1Password, the
+    first `times` commits (None: always)."""
     hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\necho 'agent returned an error' >&2\nexit 1\n")
+    count = tmp_path / "commits"
+    limit = 10**6 if times is None else times
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'n=$(cat "{count}" 2>/dev/null || echo 0); echo $((n+1)) > "{count}"\n'
+        f'[ "$n" -ge {limit} ] || '
+        "{ echo 'error: 1Password: agent returned an error' >&2; exit 1; }\n"
+    )
+    hook.chmod(0o755)
+    return hook
+
+
+def _store(repo):
+    return work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
+
+
+def _impl(repo) -> list:
+    metas = sorted(
+        (a.meta for a in _store(repo).all() if a.meta.step == "implement"),
+        key=lambda m: m.attempt,
+    )
+    return metas
+
+
+def _porcelain(worktree: Path) -> str:
+    out = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=worktree, capture_output=True, text=True
+    )
+    return out.stdout
+
+
+def test_a_commit_that_keeps_failing_ends_needs_human_without_rerunning_the_agent(
+    repo, tmp_path
+):
+    _failing_hook(repo, tmp_path)
+    sleeps: list[float] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, sleep=sleeps.append)
+    assert report.finished == "needs-human"
+    assert report.reason.startswith(
+        "commit signing failed: unlock your signing agent, then rerun"
+    )
+    assert _steps(agent) == ["implement"]
+    assert sleeps == [30, 120, 300]
+    impl = _impl(repo)
+    assert [(m.attempt, m.outcome, m.error_kind, m.kept_outcome) for m in impl] == [
+        (1, "error", "commit", "pass")
+    ]
+    body = next(a.body for a in _store(repo).all() if a.meta.step == "implement")
+    assert "Commit failed" in body and "agent returned an error" in body
+    assert "feature.py" in _porcelain(report.worktree)  # staged, kept
+    assert not any(line.startswith("implement:") for line in _log(report.worktree))
+    ticket = work_local.LocalTickets(work_local.work_root(repo) / "tickets").get("1")
+    assert ticket.status == "needs-human"
+
+
+def test_a_commit_that_fails_twice_is_retried_not_the_agent(repo, tmp_path):
+    _failing_hook(repo, tmp_path, times=2)
+    sleeps: list[float] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, sleep=sleeps.append)
+    assert report.finished == "done"
+    assert _steps(agent).count("implement") == 1
+    assert sleeps == [30, 120]
+    assert [(m.attempt, m.outcome) for m in _impl(repo)] == [(1, "error"), (2, "pass")]
+    assert "implement: did implement" in _log(report.worktree)
+    assert report.cost_usd == pytest.approx(0.5 * 3)  # the copy has no cost
+
+
+def test_a_rerun_commits_the_held_work_and_goes_on(repo, tmp_path):
+    hook = _failing_hook(repo, tmp_path)
+    first = _run(repo, FakeAgent())
+    assert first.finished == "needs-human"
+    hook.unlink()  # the user unlocked their signing agent
+    agent = FakeAgent()
+    lines: list[str] = []
+    report = _run(repo, agent, progress=lines.append)
+    assert report.finished == "done"
+    assert "implement" not in _steps(agent)
+    assert "implement: did implement" in _log(report.worktree)
+    assert not [m for m in report.artifacts if m.kind == "restart"]
+    assert "  implement: pass (committed now)" in lines
+
+
+def test_from_a_later_step_still_commits_the_held_work_first(repo, tmp_path):
+    hook = _failing_hook(repo, tmp_path)
+    _run(repo, FakeAgent())
+    hook.unlink()
+    agent = FakeAgent()
+    report = _run(repo, agent, restart_from="verify")
+    assert report.finished == "done"
+    assert "implement" not in _steps(agent)
+    assert "implement: did implement" in _log(report.worktree)
+
+
+def test_an_agent_that_errored_after_editing_waits_for_the_commit_first(repo, tmp_path):
+    """Its error retry runs only once the work is committed: the agent is
+    never launched again while signing is locked."""
+    _failing_hook(repo, tmp_path, times=2)
+    sleeps: list[float] = []
+    crash = StepResult(exit_code=1, got_result=True)
+    agent = FakeAgent(results={"implement": lambda n: crash if n == 1 else None})
+    report = _run(repo, agent, sleep=sleeps.append)
+    assert report.finished == "done"
+    assert _steps(agent).count("implement") == 2  # the crash, then its retry
+    assert sleeps == [30, 120, 30]  # two commit retries, then the error backoff
+    # A nonzero exit has no error kind: the copy gets its own back.
+    assert [(m.attempt, m.outcome, m.error_kind) for m in _impl(repo)] == [
+        (1, "error", "commit"),
+        (2, "error", None),
+        (3, "pass", None),
+    ]
+
+
+def test_a_rerun_keeps_a_held_fail_verdict_instead_of_restarting(repo, tmp_path):
+    """The kept result counts as if the commit had never failed: a kept
+    fail is not an interrupted failure for restart planning to retry."""
+    _flow(repo, "steps:\n  - {name: implement, prompt: x}\n")
+    hook = _failing_hook(repo, tmp_path)
+    _run(repo, FakeAgent(verdicts={"implement": "fail"}))
+    hook.unlink()
+    agent = FakeAgent()
+    report = _run(repo, agent)
+    assert agent.calls == []
+    assert report.finished == "failed"
+    assert [(m.attempt, m.outcome) for m in _impl(repo)] == [(1, "error"), (2, "fail")]
+    assert not [m for m in report.artifacts if m.kind == "restart"]
+
+
+def test_a_rerun_with_signing_still_locked_fails_fast(repo, tmp_path):
+    _failing_hook(repo, tmp_path)
+    _run(repo, FakeAgent())
+    sleeps: list[float] = []
+    agent = FakeAgent()
+    report = _run(repo, agent, sleep=sleeps.append)
+    assert report.finished == "needs-human"
+    assert "commit signing failed" in report.reason
+    assert agent.calls == [] and sleeps == []
+
+
+def test_a_stop_during_the_commit_backoff_leaves_it_ready(repo, tmp_path):
+    from hive_cli.core.cancel import Cancel
+
+    _failing_hook(repo, tmp_path)
+    cancel = Cancel()
+    report = _run(repo, FakeAgent(), cancel=cancel, sleep=lambda s: cancel.set())
+    assert report.finished is None
+    ticket = work_local.LocalTickets(work_local.work_root(repo) / "tickets").get("1")
+    assert ticket.status == "ready"
+    assert [m.error_kind for m in _impl(repo)] == ["commit"]
+
+
+def test_a_commit_that_fails_for_another_reason_says_so(repo):
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho 'trailing whitespace in feature.py' >&2\nexit 1\n")
     hook.chmod(0o755)
     report = _run(repo, FakeAgent())
     assert report.finished == "needs-human"
-    impl = [m for m in report.artifacts if m.step == "implement"]
-    assert [m.outcome for m in impl] == ["error"] * 4
-    store = work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
-    body = next(a.body for a in store.all() if a.meta.step == "implement")
-    assert "Commit failed" in body and "agent returned an error" in body
+    assert report.reason.startswith("hive could not commit the step's work: ")
+    assert "trailing whitespace" in report.reason
 
 
 def test_heartbeat_renews_and_records_session(tmp_path):

@@ -560,7 +560,12 @@ Agents finish a step with `hive work done --verdict pass|fail [--summary F]
 you runs `hive work ask "<question>" [--options a,b]`: the run pauses, and
 `hive work answer` resumes the same agent session with your answer. Agents never commit:
 the runner commits their changes after each agent step, with your git
-identity and signing. Agents never push: `git push` is denied for every
+identity and signing. When that commit fails (say, a locked 1Password), the
+step keeps its result and only the commit is retried, with backoff; it is
+never made unsigned. If it keeps failing, the run stops for you with the
+changes staged; unlock the signing agent and rerun, and hive commits them
+first (with any edits you made in the worktree meanwhile), then goes on.
+Agents never push: `git push` is denied for every
 agent, and the agent's environment comes from an allowlist, so it holds no
 forge token and no cloud credentials. Claude, Copilot and Codex run
 headless today.

@@ -225,3 +225,108 @@ def test_claim_changes_are_serialized(tmp_path, monkeypatch):
     second.join(10)
     assert out["here:1:a"] == "here:1:a"
     assert "claimed by here:1:a" in out["here:2:b"]
+
+
+# --- a claim that expired while the machine slept
+
+
+class _Clock:
+    def __init__(self, now: float = 1000.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _sleeper(tmp_path):
+    from hive_cli.services.work_local import Heartbeat
+
+    clock = _Clock()
+    claims = LocalClaims(
+        tmp_path, clock, host="box", alive=lambda p: True, started=lambda p: "s"
+    )
+    lines: list[str] = []
+    claim = claims.acquire("box:1:r", "implement", 60)
+    beat = Heartbeat(claims, claim, ttl=60, progress=lines.append)
+    clock.now += 3600  # the lid closed for an hour
+    return clock, claims, beat, lines
+
+
+def test_heartbeat_takes_back_its_expired_claim_after_a_clock_jump(tmp_path):
+    clock, claims, beat, lines = _sleeper(tmp_path)
+    beat.check()
+    held = claims.read()
+    assert (held.owner, held.expires) == ("box:1:r", clock.now + 60)
+    assert beat.claim.expires == clock.now + 60 and beat.lost is None
+    assert any("took it back" in line for line in lines)
+
+
+def test_heartbeat_stops_when_another_owner_took_the_expired_claim(tmp_path):
+    clock, claims, beat, _ = _sleeper(tmp_path)
+    LocalClaims(
+        tmp_path, clock, host="box", alive=lambda p: True, started=lambda p: "s"
+    ).acquire("box:2:x", "start", 60)
+    with pytest.raises(HiveError, match="held by box:2:x"):
+        beat.check()
+    assert beat.lost is not None
+    assert claims.read().owner == "box:2:x"
+
+
+def test_heartbeat_stops_when_the_expired_claim_was_released(tmp_path):
+    _, claims, beat, _ = _sleeper(tmp_path)
+    claims.path.unlink()
+    with pytest.raises(HiveError, match="released"):
+        beat.check()
+    assert claims.read() is None  # never written back
+
+
+def test_renew_after_a_clock_jump_does_not_deadlock(tmp_path):
+    clock, claims, beat, _ = _sleeper(tmp_path)
+    beat.renew(step="verify")
+    assert claims.read().step == "verify"
+    assert claims.read().expires == clock.now + 60
+
+
+def test_a_heartbeat_on_a_store_without_retake_stops_as_before(tmp_path):
+    from hive_cli.services.work_local import Heartbeat
+
+    clock, claims, _, _ = _sleeper(tmp_path)
+
+    class Plain:  # a claim store from before retake
+        def __init__(self, inner):
+            self.inner, self.clock = inner, inner.clock
+
+        def renew(self, claim, ttl, **kw):
+            return self.inner.renew(claim, ttl, **kw)
+
+    beat = Heartbeat(Plain(claims), claims.read(), ttl=60)
+    clock.now += 3600
+    with pytest.raises(HiveError, match="claim expired: it could not be renewed"):
+        beat.check()
+
+
+def test_a_clock_jump_inside_a_renewal_takes_the_claim_back(tmp_path):
+    """The check before the renewal saw a live lease; the machine slept
+    during the call, and the store refused a late extension."""
+    from hive_cli.services.work_local import Heartbeat
+
+    clock = _Clock()
+    claims = LocalClaims(
+        tmp_path, clock, host="box", alive=lambda p: True, started=lambda p: "s"
+    )
+    claim = claims.acquire("box:1:r", "implement", 60)
+    jumps = {"left": 1}
+    real_renew = claims.renew
+
+    def renew(claim, ttl, **changes):
+        if jumps["left"]:
+            jumps["left"] -= 1
+            clock.now += 3600
+            raise HiveError("could not renew this ticket's claim before it expired")
+        return real_renew(claim, ttl, **changes)
+
+    claims.renew = renew
+    beat = Heartbeat(claims, claim, ttl=60)
+    beat.renew(step="verify")
+    assert beat.lost is None
+    assert (claims.read().step, claims.read().expires) == ("verify", clock.now + 60)

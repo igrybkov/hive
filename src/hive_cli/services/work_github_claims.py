@@ -21,6 +21,10 @@ runners never edit the same claim comment to take it:
   extension once the lease may have passed to another runner. A claim that
   replaces ours stops the run. A GitHub failure keeps the last confirmed
   expiry; a comment that is gone or names someone else stops the run.
+- retake extends our claim after it expired while the machine slept, only
+  while our comment is still the oldest one nobody replaced. A runner that
+  took it over first wins; one that posts within the read-back wait after
+  our edit wins too (we stop). Later than that, our next renew sees it.
 
 Each instance keeps the comment id of every owner it wrote for. Another
 process finds its owner's comment by owner (the newest one nobody
@@ -47,6 +51,7 @@ from .work_github import Comments, Gh, GhError
 
 _NOTE = "hive work: {text}"
 READ_BACK_WAITS = (1.0, 2.0, 4.0)  # seconds; far inside any claim's lease
+RETAKE_WAITS = (2.0, 5.0, 10.0, 20.0)  # the network comes back after a wake
 
 
 def claim_body(claim: Claim | None, replaces: str = "") -> str:
@@ -310,6 +315,44 @@ class GitHubClaims:
             raise HiveError(f"claim was taken over by {rival.owner}")
         self._expired(claim, "while it was renewed")
         return updated
+
+    def retake(self, claim: Claim, ttl: float) -> Claim:
+        """Extend our claim after it expired (the machine slept), while our
+        comment is still the live one: nobody replaced or released it. Then
+        wait a read-back interval: a runner that saw it expired has time to
+        post, and its claim wins (ClaimTaken). GitHub is often unreachable
+        for seconds after a wake: retry a while, then fail closed."""
+        why = ""
+        for wait in (0.0, *RETAKE_WAITS):
+            if wait:
+                self.sleep(wait)
+            try:
+                return self._retake(claim, ttl)
+            except GhError as exc:
+                if exc.status == 404:
+                    raise ClaimTaken("this ticket's claim comment is gone") from exc
+                why = str(exc)
+        raise HiveError(f"could not take this ticket's claim back: {why}")
+
+    def _retake(self, claim: Claim, ttl: float) -> Claim:
+        cid, current = self._ours(claim.owner)
+        updated = replace(current, expires=self.clock() + ttl)
+        self._check(claim, self.comments.edit(cid, claim_body(updated)))
+        self._ids[claim.owner] = cid
+        self.sleep(READ_BACK_WAITS[-1])
+        if self._ours(claim.owner)[0] != cid:  # the same comment, still ours
+            raise ClaimTaken("this ticket's claim changed while it was taken back")
+        return updated
+
+    def _ours(self, owner: str) -> tuple[int, Claim]:
+        """Our claim comment, while it holds the ticket: there, ours, and
+        replaced by nobody (a rival's takeover replaces it; one that took it
+        and released it since deleted it). Else ClaimTaken."""
+        held = self._holder(self._all())
+        if held is None or held[1].owner != owner:
+            who = held[1].owner if held else "nobody (it was released)"
+            raise ClaimTaken(f"the claim is held by {who}")
+        return held
 
     def release(self, claim: Claim) -> None:
         """End `claim.owner`'s claim; never another owner's."""

@@ -15,7 +15,8 @@ Rules:
 - `error` (crash, timeout, limits) retries the same round with attempt+1,
   up to `error_retries`, then the run needs a human. A usage limit with a
   reset time does not count (the runner waits for it). Deterministic errors
-  (FATAL_ERRORS) go to a human at once.
+  (FATAL_ERRORS) go to a human at once, and so does a step whose work hive
+  could not commit (COMMIT): its result is kept, never run again.
 - A shell step that fails retries up to `retry_flaky` times first.
 - `needs_input` waits for an answer; the answer comes back as attempt+1,
   which resumes the step's own session with the answer as the message. An
@@ -41,7 +42,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from .actions import ActionStepBase
-from .artifacts import FATAL_ERRORS, STOPPED, ArtifactMeta, Finding
+from .artifacts import COMMIT, FATAL_ERRORS, STOPPED, ArtifactMeta, Finding
 from .models import (
     AgentStep,
     Defaults,
@@ -99,6 +100,10 @@ class _State:
     reason: str = ""
 
 
+COMMIT_HELD = (
+    "hive could not commit its work; its result is kept: fix the cause "
+    "(a locked signing agent?), then rerun"
+)
 RESTART_STEP = "@restart"  # not a valid step name, so it never collides
 
 
@@ -203,6 +208,8 @@ class _Run:
             if answer is None:
                 return _State("pending", waiting=[path])
             return _State("pending", runs=[replace(run, answer=answer)])
+        if last.outcome == "error" and last.error_kind == COMMIT and last.kept_outcome:
+            return _State("stop", stop="needs-human", reason=f"{path}: {COMMIT_HELD}")
         if last.outcome == "error" and last.error_kind in FATAL_ERRORS:
             return _State(
                 "stop",
@@ -312,6 +319,8 @@ def _undelivered(
 def counts_as_error(meta: ArtifactMeta) -> bool:
     """An error that uses up a retry. A usage limit with a reset time is a
     wait, and a stop is the user's call: neither counts."""
+    if meta.error_kind == COMMIT and meta.kept_outcome:
+        return False  # its kept result is recorded again once committed
     return meta.outcome == "error" and not meta.retry_at and meta.error_kind != STOPPED
 
 

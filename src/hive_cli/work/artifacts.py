@@ -25,6 +25,9 @@ BLOCKING = frozenset({"critical", "major"})
 FATAL_ERRORS = frozenset({"startup", "bad_flag"})
 # error_kind of a step that `hive work stop` ended: retried, never counted.
 STOPPED = "stopped"
+# error_kind of a step whose work hive could not commit (a locked signing
+# agent): `kept_outcome` holds its result, which counts once it is committed.
+COMMIT = "commit"
 
 
 class FindingInput(BaseModel):
@@ -75,7 +78,8 @@ class StateMove(BaseModel):
     from_: str | None = Field(default=None, alias="from")
     to: str
     visit: int = Field(ge=1)
-    # check: a startup check failed before the state ran; its visit goes on.
+    # check: a startup check failed before the state ran, or its work could
+    # not be committed (and the rerun that takes it back); its visit goes on.
     by: Literal["start", "agent", "human", "check"]
     capped: bool = False
     comments: int = Field(default=0, ge=0)  # the ticket's comments by then
@@ -104,6 +108,9 @@ class ArtifactMeta(BaseModel):
     # commit, stopped), and when an agent's usage limit resets (ISO 8601, UTC).
     error_kind: str | None = None
     retry_at: str | None = None
+    # error_kind COMMIT only: the step's own outcome, kept until hive commits.
+    kept_outcome: Outcome | None = None
+    kept_error_kind: str | None = None  # a kept `error`'s own kind
     # Claude reports the API price of every run, even on a subscription, so
     # cost_usd is an estimate unless auth names an API key.
     auth: str | None = None

@@ -658,3 +658,112 @@ def test_a_headless_run_never_launches_an_interactive_step_it_reaches(repo):
     assert [c["step"] for c in agent.calls] == ["build", "research"]
     assert (report.state, report.finished) == ("planning", None)
     assert "planning is interactive" in report.reason
+
+
+def test_ledger_counts_entries_of_a_human_state():
+    ledger = _ledger(
+        (None, "planning", 1, "start"),
+        ("planning", "review", 1, "agent"),
+        ("review", "planning", 1, "human"),
+    )
+    assert ledger.visit_for("review", human=True) == 2
+    assert ledger.visit_for("review") == 1  # an agent state's visit goes on
+
+
+def test_a_second_entry_into_a_human_state_is_its_second_visit(repo):
+    agent = FakeAgent()
+    _run(repo, agent)
+    work_control.move("local:1", "planning", repo)
+    second = _run(repo, agent)
+    moves = [m.state_move for m in second.artifacts if m.state_move]
+    assert [(m.to, m.visit) for m in moves if m.to == "review"] == [
+        ("review", 1),
+        ("review", 2),
+    ]
+
+
+@pytest.mark.parametrize("move_back", [False, True])
+def test_a_held_commit_in_a_state_waits_in_needs_human_and_resumes_the_visit(
+    repo, tmp_path, move_back
+):
+    from test_work_run import _failing_hook
+
+    agent = FakeAgent()
+    _run(repo, agent)
+    work_control.move("local:1", "development", repo)
+    hook = _failing_hook(repo, tmp_path)
+    held = _run(repo, agent)
+    assert _ticket(repo).state == "needs-human"
+    assert _moves(held)[-1] == ("needs-human", "check")
+    last = [m for m in held.artifacts if m.state_move][-1]
+    store = work_local.LocalStore(work_local.work_root(repo) / "runs" / "1")
+    record = next(a for a in store.all() if a.meta.key == last.key)
+    assert "commit signing failed" in record.body
+    assert "a rerun takes it back to development" in record.body
+    calls = len(agent.calls)
+    assert work_backlog.run_next(repo, _opts(agent, "review")) is None  # only a person
+    assert len(agent.calls) == calls
+
+    hook.unlink()
+    if move_back:  # a person moves it back, or just reruns it
+        work_control.move("local:1", "development", repo)
+    report = _run(repo, agent)
+    assert [c["step"] for c in agent.calls].count("implement") == 1
+    assert (report.state, report.finished) == ("done", "done")
+    impl = [m for m in report.artifacts if m.step == "development@1/implement"]
+    assert [(m.attempt, m.outcome) for m in impl] == [(1, "error"), (2, "pass")]
+    assert not [m for m in report.artifacts if m.step.startswith("development@2/")]
+
+
+CAPPED_LOOP = """
+defaults:
+  agent: claude
+max_visits: 1
+states:
+  build: {prompt: build it, next: check}
+  check:
+    prompt: check it
+    on: {pass: done, fail: build}
+"""
+
+
+class EditingAgent(FakeAgent):
+    """Every step edits a file; `check` also locks signing (`flag`)."""
+
+    def __init__(self, flag: Path, **kw):
+        super().__init__(**kw)
+        self.flag = flag
+
+    def __call__(self, runner, argv, *, cwd, env, timeout, on_event, **kw):
+        step = env["HIVE_WORK_STEP"]
+        (Path(cwd) / f"{step}-{len(self.calls)}.txt").write_text("x\n")
+        if step == "check":
+            self.flag.write_text("locked\n")
+        return super().__call__(
+            runner, argv, cwd=cwd, env=env, timeout=timeout, on_event=on_event, **kw
+        )
+
+
+def test_a_rerun_of_held_work_keeps_the_visit_cap(repo, tmp_path):
+    """The rerun's way back to the held visit is no person's move: the
+    visit counts stay, so the cap stops the loop as it would have."""
+    (repo / ".hive" / "workflows" / "capped.yml").write_text(CAPPED_LOOP)
+    flag = tmp_path / "locked"
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text(
+        f'#!/bin/sh\n[ -f "{flag}" ] && '
+        "{ echo 'error: 1Password: agent returned an error' >&2; exit 1; }\nexit 0\n"
+    )
+    hook.chmod(0o755)
+    agent = EditingAgent(flag, verdicts={"check": "fail"})
+    held = _run(repo, agent, "capped")
+    assert held.state == "needs-human"
+    assert _moves(held)[-1] == ("needs-human", "check")
+    flag.unlink()  # unlocked
+    report = _run(repo, agent, "capped")
+    steps = [c["step"] for c in agent.calls]
+    assert steps == ["build", "check"]  # build is capped: never runs again
+    assert report.state == "needs-human"
+    last = [m.state_move for m in report.artifacts if m.state_move][-1]
+    assert (last.to, last.capped) == ("needs-human", True)
+    assert ("check", "check") in _moves(report)  # back by the rerun, not a person
