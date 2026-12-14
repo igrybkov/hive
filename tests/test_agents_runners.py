@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from hive_cli.agents import headless, run_copilot
+from hive_cli.agents import runner as runner_mod
 from hive_cli.agents.run_codex import RULES, parse_version, reset_time
 from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
@@ -90,6 +91,49 @@ class TestEnv:
         env = clean_env(self.PARENT, RUNNERS["codex"].env_allow)
         assert "CODEX_HOME" in env
         assert not [k for k in env if k.startswith("CLAUDE")]
+
+    def test_a_granted_name_passes_the_deny_list(self):
+        parent = {**self.PARENT, "CLAUDE_CODE_OAUTH_TOKEN": "t"}
+        env = clean_env(
+            parent, RUNNERS["claude"].env_allow, grant=("CLAUDE_CODE_OAUTH_TOKEN",)
+        )
+        assert "CLAUDE_CODE_OAUTH_TOKEN" in env
+        for name in (
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CLAUDECODE",
+            "ANTHROPIC_API_KEY",
+        ):
+            assert name not in env
+
+    def test_no_grant_passes_forge_or_cloud_keys(self):
+        parent = {**self.PARENT, "HIVE_GITHUB_APP_KEY": "k"}
+        grant = ("GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY")
+        env = clean_env(
+            parent, RUNNERS["claude"].env_allow, grant=(*grant, "HIVE_GITHUB_APP_KEY")
+        )
+        assert not set(env) & {*grant, "HIVE_GITHUB_APP_KEY"}
+
+    def test_auth_grants_by_mode(self):
+        assert runner_mod.auth_grants("claude", "login") == ()
+        assert runner_mod.auth_grants("claude", "oauth_token") == (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        )
+        assert runner_mod.auth_grants("claude", "api_key") == ("ANTHROPIC_API_KEY",)
+        assert runner_mod.auth_grants("codex", "login") == ()
+        assert runner_mod.auth_grants("codex", "api_key") == ("CODEX_API_KEY",)
+        assert runner_mod.auth_grants("copilot", "api_key") == ()
+        assert runner_mod.auth_grants("claude", "bogus") == ()
+
+    def test_no_auth_name_is_ever_denied_for_good(self):
+        names = [
+            n
+            for modes in runner_mod.AUTH_ENV.values()
+            for t in modes.values()
+            for n in t
+        ]
+        assert names
+        assert not [n for n in names if runner_mod._matches(n, runner_mod.NEVER)]
 
 
 class TestClaude:
@@ -490,3 +534,11 @@ class TestEffort:
             for level in models.EFFORT_LEVELS:
                 sent = self.effort(name, runner.headless_argv(req(effort=level)))
                 assert sent == models.effort_sent(name, level), (name, level)
+
+
+def test_a_step_env_cannot_bring_back_a_forge_or_cloud_key():
+    from hive_cli.agents.runner import clean_env
+
+    extra = {"GH_TOKEN": "x", "GITHUB_TOKEN": "x", "AWS_SECRET_ACCESS_KEY": "x"}
+    env = clean_env({"PATH": "/bin"}, (), {**extra, "MY_VAR": "y"})
+    assert set(env) == {"PATH", "MY_VAR"}

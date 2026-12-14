@@ -32,6 +32,8 @@ def test_hive_schema_has_strict_work_section():
     assert set(work["properties"]) == {
         "workflow_by_label",
         "artifacts",
+        "agent_auth",
+        "shell_env_deny",
         "forge_identity",
         "usage_limit_max_wait",
         "ticket_source",

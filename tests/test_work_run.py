@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from conftest import CycloptsTestRunner
@@ -242,6 +240,81 @@ def test_startup_checks():
         {"claude"}, {"ANTHROPIC_API_KEY": "k"}, which=lambda name: "/bin/x"
     )
     assert "ANTHROPIC_API_KEY" in warnings[0]
+
+
+LOGINS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CODEX_API_KEY")
+FORGE = ("GH_TOKEN", "GITHUB_TOKEN")
+
+
+def _auth(repo, **modes):
+    from hive_cli.config import reset_settings
+
+    body = "".join(f"    {agent}: {mode}\n" for agent, mode in modes.items())
+    (repo / ".hive.yml").write_text(f"work:\n  agent_auth:\n{body}")
+    reset_settings()
+
+
+def _env_names(agent: FakeAgent, step: str | None = None) -> set[str]:
+    return {k for c in agent.calls if step in (None, c["step"]) for k in c["env"]}
+
+
+def test_logins_stay_out_by_default(repo, monkeypatch):
+    for name in (*LOGINS, *FORGE):
+        monkeypatch.setenv(name, "x")
+    agent = FakeAgent()
+    _run(repo, agent)
+    assert agent.calls
+    assert not _env_names(agent) & {*LOGINS, *FORGE}
+
+
+def test_oauth_token_mode_passes_only_the_token(repo, monkeypatch):
+    for name in (*LOGINS, *FORGE):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.chdir(repo)
+    _auth(repo, claude="oauth_token")
+    agent = FakeAgent()
+    _run(repo, agent)
+    claude = _env_names(agent, "implement")
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in claude
+    assert not claude & {"ANTHROPIC_API_KEY", "CODEX_API_KEY", *FORGE}
+    # codex keeps its default (login): no key of either agent reaches it.
+    assert not _env_names(agent, "verify/review") & {*LOGINS, *FORGE}
+
+
+def test_api_key_mode_passes_the_key_and_drops_the_warning(repo, monkeypatch):
+    def warned() -> list[str]:
+        return [
+            w
+            for w in startup_checks(
+                {"claude"}, {"ANTHROPIC_API_KEY": "k"}, which=lambda n: "/bin/x"
+            )
+            if "ANTHROPIC_API_KEY" in w
+        ]
+
+    monkeypatch.chdir(repo)
+    assert warned()  # default config: the key is set but not used
+    _auth(repo, claude="api_key")
+    assert warned() == []
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    agent = FakeAgent()
+    _run(repo, agent)
+    assert "ANTHROPIC_API_KEY" in _env_names(agent, "implement")
+
+
+def test_a_missing_login_key_fails_before_any_step(repo, monkeypatch):
+    from hive_cli.services import work_checks
+
+    def no_version():
+        raise AssertionError("codex --version ran before the auth check")
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(work_checks, "_codex_version", no_version)
+    _auth(repo, claude="oauth_token", codex="api_key")
+    with pytest.raises(HiveError, match="CLAUDE_CODE_OAUTH_TOKEN") as info:
+        startup_checks({"claude"}, {}, which=lambda n: "/bin/x")
+    assert "claude setup-token" in (info.value.hint or "")
+    with pytest.raises(HiveError, match="CODEX_API_KEY"):
+        startup_checks({"codex"}, {}, which=lambda n: "/bin/x")
 
 
 class TestCommands:
@@ -840,25 +913,9 @@ def test_a_looped_reviewer_without_resume_starts_fresh_each_round(repo):
 
 
 def _use_s3(repo, monkeypatch, s3):
-    from hive_cli.config import reset_settings
-    from hive_cli.services import work_s3
+    from fake_s3 import use_s3
 
-    (repo / ".hive.yml").write_text(
-        "work:\n  artifacts:\n    backend: s3\n    s3: {bucket: b, prefix: hive/}\n"
-    )
-    reset_settings()
-    boto3 = SimpleNamespace(calls=[])
-
-    def client(service, **kw):
-        boto3.calls.append(sorted(kw))
-        return s3
-
-    boto3.client = client
-    monkeypatch.setitem(sys.modules, "boto3", boto3)
-    monkeypatch.setattr(work_s3, "probe_cache", lambda: repo / "probes.json")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
-    return boto3
+    return use_s3(repo, monkeypatch, s3)
 
 
 def test_s3_backend_stores_artifacts_in_the_bucket(repo, monkeypatch):
@@ -973,3 +1030,56 @@ def test_local_shell_steps_keep_aws_names(repo, monkeypatch):
     seen = _shell_env_names(monkeypatch)
     assert _run(repo, FakeAgent()).finished == "done"
     assert seen and all("AWS_REGION" in names for names in seen)
+
+
+ENV_FLOW = """
+steps:
+  - name: implement
+    agent: claude
+    prompt: do it
+    env: {GITHUB_TOKEN: "x", GH_TOKEN: "x", AWS_SECRET_ACCESS_KEY: "x", KEEP_ME: "y"}
+  - name: names
+    shell: "env | cut -d= -f1 > \\"$NAMES_FILE\\""
+    env: {GH_TOKEN: "x", CODEX_API_KEY: "x", AWS_SESSION_TOKEN: "x", OWN_VAR: "y"}
+"""
+
+
+def _env_flow(repo, monkeypatch, tmp_path, config: str = "") -> set[str]:
+    """Runs ENV_FLOW; the env names its shell step saw."""
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive" / "workflows" / "t.yml").write_text(ENV_FLOW)
+    (repo / ".hive.yml").write_text(config)
+    reset_settings()
+    names = tmp_path / "names.txt"
+    monkeypatch.setenv("NAMES_FILE", str(names))
+    for name in (*LOGINS, *FORGE):
+        monkeypatch.setenv(name, "x")
+    agent = FakeAgent()
+    assert _run(repo, agent).finished
+    agent_names = _env_names(agent, "implement")
+    assert "KEEP_ME" in agent_names  # a step's env reaches its agent
+    # ...but never a forge or cloud key, even one the step names itself.
+    assert not agent_names & {*FORGE, "AWS_SECRET_ACCESS_KEY"}
+    return set(names.read_text().split())
+
+
+def test_a_step_env_cannot_hand_an_agent_a_forge_key(repo, monkeypatch, tmp_path):
+    shell = _env_flow(repo, monkeypatch, tmp_path)
+    # Nothing configured, nothing changes for shell steps.
+    assert {*LOGINS, *FORGE} <= shell
+
+
+def test_shell_steps_never_get_agent_logins_or_denied_names(
+    repo, monkeypatch, tmp_path
+):
+    config = (
+        "work:\n  agent_auth: {claude: oauth_token, codex: api_key}\n"
+        "  shell_env_deny: [GH_TOKEN, GITHUB_*]\n"
+    )
+    shell = _env_flow(repo, monkeypatch, tmp_path, config)
+    # Inherited or set by the step itself: a denied name never gets through.
+    assert not shell & {"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", *FORGE}
+    assert "OWN_VAR" in shell
+    assert "ANTHROPIC_API_KEY" in shell  # not granted, not denied
+    assert "NAMES_FILE" in shell

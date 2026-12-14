@@ -36,6 +36,25 @@ class S3StoreConfig(BaseModel):
     region: str | None = None
 
 
+class AgentAuthConfig(BaseModel):
+    """How agents log in on this host. `login`: the agent's own login on
+    disk (the default). A pod has no browser, so it passes a token or key
+    from the environment, by that exact name only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claude: Literal["login", "oauth_token", "api_key"] = Field(
+        default="login",
+        description="login: Claude's own login. oauth_token: pass "
+        "CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`). api_key: pass "
+        "ANTHROPIC_API_KEY (billed per use).",
+    )
+    codex: Literal["login", "api_key"] = Field(
+        default="login",
+        description="login: $CODEX_HOME/auth.json. api_key: pass CODEX_API_KEY.",
+    )
+
+
 class ArtifactsConfig(BaseModel):
     """One artifact store per repo; backends are never mixed."""
 
@@ -115,6 +134,17 @@ class WorkConfig(HiveBaseSettings):
 
     workflow_by_label: Annotated[dict[str, str], Field(default_factory=dict)]
     artifacts: Annotated[ArtifactsConfig, Field(default_factory=ArtifactsConfig)]
+    agent_auth: Annotated[AgentAuthConfig, Field(default_factory=AgentAuthConfig)]
+    shell_env_deny: Annotated[
+        list[str],
+        Field(
+            default_factory=list,
+            description="Env names (globs allowed) that shell steps never get, "
+            "for example GH_TOKEN on a background worker. Shell steps run code "
+            "the agents wrote. The names work.agent_auth lets through for "
+            "agents and the s3 store's AWS_* keys are always left out.",
+        ),
+    ]
     forge_identity: Annotated[
         ForgeIdentityConfig, Field(default_factory=ForgeIdentityConfig)
     ]

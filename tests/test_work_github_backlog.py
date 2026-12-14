@@ -172,13 +172,13 @@ def test_a_search_github_refuses_says_how_to_narrow_it(repo, gh):
     assert info.value.hint == "narrow it with --query"
 
 
-def test_github_source_refuses_the_s3_store(repo, gh):
-    (repo / ".hive.local.yml").write_text(
-        "work:\n  artifacts:\n    backend: s3\n    s3: {bucket: b}\n"
-    )
-    reset_settings()
-    with pytest.raises(HiveError, match="s3 artifact store takes local tickets"):
-        work_backlog.ticket_source("github", repo)
+def test_github_source_takes_the_s3_store(repo, gh, monkeypatch):
+    from fake_s3 import FakeS3, use_s3
+
+    config = CONFIG.replace("backend: local", "backend: s3\n    s3: {bucket: b}")
+    use_s3(repo, monkeypatch, FakeS3(), config, ".hive.local.yml")
+    source = work_backlog.ticket_source("github", repo)
+    assert isinstance(source, work_github_backlog.GitHubBacklog)
 
 
 def test_answered_is_a_settled_writer_reply_to_the_newest_question(repo, gh):
@@ -301,6 +301,20 @@ def test_next_on_github_leaves_human_and_interactive_states_alone(repo, gh):
     _left_alone(gh)
     assert work_backlog.run_next(repo, _opts(FakeAgent()), source="github") is None
     assert _markers(gh, 9, "claim") == [] and _markers(gh, 10, "claim") == []
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_loop_on_github_leaves_human_and_interactive_states_alone(repo, gh, headless):
+    """A headless worker (and `loop --interactive` too) takes only headless
+    agent states: a human state and an interactive one stay where they are."""
+    _left_alone(gh)
+    agent = FakeAgent()
+    report = work_backlog.run_loop(
+        repo, 2, _opts(agent, headless=headless), source="github", poll=0
+    )
+    assert report.finished == [] and agent.calls == []
+    assert _markers(gh, 9, "claim") == [] and _markers(gh, 10, "claim") == []
+    assert "hive:in-progress" not in gh.labels(9) + gh.labels(10)
 
 
 def test_a_ticket_the_loop_ran_is_not_picked_again_until_its_labels_change(repo, gh):

@@ -568,7 +568,12 @@ headless today.
 #### Artifacts in S3
 
 Set `work.artifacts.backend: s3` to keep artifacts in a bucket, under
-`<prefix>/<ticket-id>/<step>/<round>-<attempt>.md` (and `.log`). It needs
+`<prefix>/<ticket-id>/<step>/<round>-<attempt>.md` (and `.log`). A local
+ticket's id is its number. A GitHub ticket's id is
+`gh-<owner>--<repo>-<N>`, so `local:7` and `gh:acme/widgets#7` never share
+keys. On GitHub tickets, answers still come from reply comments on the
+issue. This store lets workers on several machines share one ticket's
+artifacts; see [docs/background-workers.md](docs/background-workers.md). It needs
 boto3: install hive with `'hive-cli[s3]'` in place of `hive-cli`.
 hive reads the S3 keys only from `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and (optionally) `AWS_SESSION_TOKEN` in the shell
@@ -576,6 +581,13 @@ that starts hive. It never reads `~/.aws`: agents run as your user and
 could read that file too. Agents get no `AWS_*` variables, and with this
 store shell steps get none either: they run code that agents may have
 edited. Use a key that can only reach this bucket.
+
+With this store on GitHub tickets, the next step of a ticket may run on
+another machine. So hive pushes the ticket's branch after each commit,
+before it stores the step's results, and a run, once it holds the
+claim, fetches the branch and moves to it. A branch with new commits on both sides stops
+the run with an error. An agent session is resumed only on the machine
+that started it; elsewhere a new session starts.
 
 The run folder keeps a copy of the artifacts, so agents and
 `hive work show` read them there. If that folder already holds artifacts
@@ -595,6 +607,35 @@ writes a test key twice and needs the second write refused. AWS S3
 passes. Garage (overwrites) and Backblaze B2 (rejects the header) are
 refused. A passed check is remembered in
 `$XDG_STATE_HOME/hive/s3-probes.json`.
+
+#### Agent logins (`work.agent_auth`)
+
+By default each agent uses its own login on disk, and hive passes no
+login key. A machine with no browser (a pod) can pass a token or key
+instead. Set it per host, in `$XDG_CONFIG_HOME/hive/hive.yml`:
+
+```yaml
+work:
+  agent_auth:
+    claude: oauth_token # login | oauth_token | api_key
+    codex: api_key      # login | api_key
+```
+
+| Mode | The agent gets |
+|---|---|
+| `claude: oauth_token` | `CLAUDE_CODE_OAUTH_TOKEN` (make it with `claude setup-token`) |
+| `claude: api_key` | `ANTHROPIC_API_KEY` (billed per use) |
+| `codex: api_key` | `CODEX_API_KEY` |
+
+hive passes only that exact name. It fails before any step when the name
+is not set. `GH_TOKEN`, `GITHUB_TOKEN`, `AWS_*` and `HIVE_GITHUB_APP_KEY`
+never reach an agent, whatever the mode. For Codex with `login`, mount
+`auth.json` into a writable `$CODEX_HOME`.
+
+Shell steps never get the login names a mode lets through, since they
+run code the agents wrote. To keep other names from them, for example
+`GH_TOKEN` on a background worker, list them in `work.shell_env_deny`
+(globs allowed). It is empty by default.
 
 #### Backlog mode
 
@@ -1205,6 +1246,12 @@ work:
   artifacts:
     backend: local # forge | s3 | local
     # s3: {bucket: agent-work, prefix: hive/, endpoint: ..., region: ...}
+  # How agents log in on this host (see "Agent logins" above).
+  agent_auth:
+    claude: login # login | oauth_token | api_key
+    codex: login # login | api_key
+  # Env names (globs allowed) shell steps never get, e.g. [GH_TOKEN].
+  shell_env_deny: []
   # An agent at its usage limit pauses until the reported reset time, up to
   # this long. A later reset sends the ticket to a human.
   usage_limit_max_wait: 6h

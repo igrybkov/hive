@@ -61,7 +61,7 @@ hive_cli/
            server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets
   git/     repo.py worktree.py status.py github.py analysis.py   (facts + effects on git/gh; no prompts, no prints)
   agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
-           runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist)
+           runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist; NEVER floor (also on a step's own env); AUTH_ENV login names granted by work.agent_auth)
            run_claude.py run_copilot.py run_codex.py (argv builders + loose stream parsers) runners.py (RUNNERS registry)
            headless.py (one headless step: Popen, per-line events, timeout; an agent launch, so it is in SUBPROCESS_OK)
   work/    models.py (Workflow, step kinds as a key-discriminated union) actions.py (ACTIONS registry: one model per action)
@@ -103,13 +103,13 @@ hive_cli/
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history)
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place
-            work_github_backlog.py GitHubBacklog: origin's issues as a BacklogSource; one `search/issues` per loop pass (snapshot until refresh), claims, settled replies, marker-only undo beside a state label; no cross-host admission lock yet
+            work_github_backlog.py GitHubBacklog: origin's issues as a BacklogSource; one `search/issues` per loop pass (snapshot until refresh), claims, settled replies, marker-only undo beside a state label; claims' host injectable (tests: two pods); no cross-host admission lock yet
             work_pick.py Picker: which tickets a headless worker takes (ready, headless agent states, needs-input with a settled reply); the labels a GitHub backlog searches for
-            work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use; MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers)
+            work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use (s3 for GitHub refs too, under `run_name`; `Sources.shared`: push commits, sync branches; HostSessions hides other hosts' agent sessions); MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers)
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
-            work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder), probe() refusing buckets that overwrite; boto3 imported lazily (extra hive-cli[s3])
-            work_checks.py startup checks before a run (agents on PATH, Copilot token, Codex version)
-            work_commits.py the runner's commits: one per batch of steps (a parallel block commits once)
+            work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder; local:N under `N`, GitHub tickets under `gh-<owner>--<repo>-<N>`), probe() refusing buckets that overwrite; boto3 imported lazily (extra hive-cli[s3])
+            work_checks.py startup checks before a run (agents on PATH, work.agent_auth login names set, Copilot token, Codex version); auth_grants for step envs; shell_deny/shell_env for shell steps (work.shell_env_deny)
+            work_commits.py the runner's commits: one per batch of steps (a parallel block commits once); sync_branch fast-forwards a branch another host pushed
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)

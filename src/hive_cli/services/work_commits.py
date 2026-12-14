@@ -3,6 +3,10 @@
 After a batch of steps ends, everything the agents changed is committed once,
 with the user's git identity and signing. A parallel block is one batch, so
 it makes one commit that names every step.
+
+With a store shared across hosts (s3 and GitHub tickets), each commit is
+pushed before its results are stored, and a run first brings its branch up
+to the remote's (`sync_branch`): the next step may run on another host.
 """
 
 from __future__ import annotations
@@ -10,7 +14,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..core import proc
+from ..core.errors import HiveError
+from ..git import worktree_paths
 from ..work.artifacts import Artifact
+
+GIT_TIMEOUT = 60.0
 
 
 def first_line(text: str) -> str:
@@ -56,7 +64,7 @@ def commit_message(done: list[Artifact]) -> str:
 
 def commit_batch(
     worktree: Path, done: list[Artifact], stopped: list[str] | None = None
-) -> None:
+) -> bool:
     """Commit what a batch of agent steps changed. Never retried unsigned:
     on failure every agent step of the batch becomes an error (and retries
     with backoff); the changes stay in the worktree for the next commit.
@@ -66,15 +74,165 @@ def commit_batch(
     says they are in this commit."""
     agents = [a for a in done if a.meta.kind in ("agent", "fix")]
     if not agents:
-        return
+        return False
     message = commit_message(agents)
     if stopped:
         names = ", ".join(stopped)
         message += f"\n\nAlso holds unfinished work of {names} (stopped)."
     failed = commit_changes(worktree, message)
     if not failed:
-        return
+        return True
     for artifact in agents:
         artifact.meta.outcome = "error"
         artifact.meta.error_kind = "commit"
         artifact.body += f"\n## Commit failed\n\n```\n{failed}\n```\n"
+    return False
+
+
+def _git(cwd: Path, *args: str) -> proc.Result:
+    return proc.run(["git", *args], cwd=cwd, timeout=GIT_TIMEOUT)
+
+
+def _ancestor(cwd: Path, older: str, newer: str) -> bool:
+    return _git(cwd, "merge-base", "--is-ancestor", older, newer).ok
+
+
+def _must(result: proc.Result, what: str) -> None:
+    if not result.ok:
+        detail = (result.stderr or result.stdout).strip()
+        raise HiveError(f"could not {what}: {detail or 'git failed'}")
+
+
+def fetch_prefix(main_repo: Path, prefix: str, remote: str = "origin") -> list[str]:
+    """The branches `remote` holds now that start with `prefix` (a ticket's
+    branches), fetched, so a branch another host pushed is found by its
+    prefix. Sorted; empty when there are none."""
+    heads = sorted(_remote_heads(main_repo, remote, f"{prefix}*"))
+    if heads:
+        refspec = f"+refs/heads/{prefix}*:refs/remotes/{remote}/{prefix}*"
+        _must(
+            _git(main_repo, "fetch", "-q", remote, refspec),
+            f"fetch {prefix}* from {remote}",
+        )
+    return heads
+
+
+def _remote_heads(main_repo: Path, remote: str, pattern: str) -> list[str]:
+    found = _git(main_repo, "ls-remote", "--heads", remote, f"refs/heads/{pattern}")
+    _must(found, f"ask {remote} for {pattern}")
+    return [
+        line.split("refs/heads/", 1)[1]
+        for line in found.stdout.splitlines()
+        if "refs/heads/" in line
+    ]
+
+
+def _clean(worktree: Path) -> bool:
+    """No staged or unstaged change to a tracked file (untracked files stay)."""
+    status = _git(worktree, "status", "--porcelain", "--untracked-files=no")
+    _must(status, f"read the status of {worktree}")
+    return not status.stdout.strip()
+
+
+def sync_branch(
+    main_repo: Path, branch: str, prefix: str | None = None, remote: str = "origin"
+) -> None:
+    """Bring `branch` to the remote's, where another host pushed newer
+    commits. Run it under the ticket's claim. `prefix`: the ticket's branch
+    prefix; the remote holding the ticket under another branch name is an
+    error. Never drops a local commit the remote lacks, or a change in the
+    worktree."""
+    heads = _remote_heads(main_repo, remote, f"{prefix}*" if prefix else branch)
+    if branch not in heads:
+        if heads:  # pushed under an older title, after this run named its branch
+            names = ", ".join(heads)
+            raise HiveError(
+                f"{remote} holds this ticket's work on {names}, not {branch}",
+                hint="run it again: the next run takes that branch",
+            )
+        return  # not pushed yet: nothing to take
+    theirs = f"refs/remotes/{remote}/{branch}"
+    fetched = _git(main_repo, "fetch", "-q", remote, f"+refs/heads/{branch}:{theirs}")
+    _must(fetched, f"fetch {branch} from {remote}")
+    ours = f"refs/heads/{branch}"
+    if not _git(main_repo, "rev-parse", "--verify", "-q", ours).ok:
+        return  # a new worktree starts from the remote's branch
+    if _ancestor(main_repo, theirs, ours):
+        return  # ours has every commit already
+    _move(main_repo, branch, theirs, remote)
+
+
+def _move(main_repo: Path, branch: str, theirs: str, remote: str) -> None:
+    ours = f"refs/heads/{branch}"
+    # Ours may be the default branch it started from: no commit of its own.
+    own = _git(main_repo, "rev-list", "--count", ours, "--not", f"--remotes={remote}")
+    _must(own, f"compare {branch} with {remote}")
+    if own.stdout.strip() != "0":
+        raise HiveError(
+            f"{branch} has commits here and on {remote} that the other lacks",
+            hint=f"merge or rebase {branch} onto {remote}/{branch} by hand",
+        )
+    wt = worktree_paths.compute_worktree_path(branch, main_repo)
+    if not wt.is_dir():
+        _must(_git(main_repo, "update-ref", ours, theirs), f"move {branch} to {theirs}")
+        return
+    if not _clean(wt):  # a reset could lose a staged or unstaged edit
+        raise HiveError(
+            f"{wt} has uncommitted changes, and {remote} has newer commits on {branch}",
+            hint="commit, stash or drop the changes, then run it again",
+        )
+    if taken := _in_the_way(wt, theirs):  # git would overwrite an ignored file
+        raise HiveError(
+            f"{remote}/{branch} adds {', '.join(taken)}, and {wt} has untracked or "
+            "ignored files there",
+            hint="move those files away, then run it again",
+        )
+    _must(_git(wt, "reset", "-q", "--keep", theirs), f"move {branch} to {theirs}")
+
+
+def _changes(worktree: Path, target: str) -> tuple[list[str], set[str]]:
+    """The paths `target` adds, and the paths it removes, against HEAD."""
+    diff = _git(
+        worktree, "diff", "--name-status", "--no-renames", "--diff-filter=AD",
+        "-z", "HEAD", target,
+    )  # fmt: skip
+    _must(diff, f"compare HEAD with {target}")
+    fields = diff.stdout.split("\0")
+    pairs = list(zip(fields[0::2], fields[1::2]))
+    return [p for k, p in pairs if k == "A"], {p for k, p in pairs if k == "D"}
+
+
+def _entry(spot: Path) -> bool:
+    """`spot` is there and is not a folder: a file, a symlink, a pipe, a
+    socket or a device."""
+    return spot.is_symlink() or (spot.exists() and not spot.is_dir())
+
+
+def _local(worktree: Path, spot: Path, removed: set[str]) -> bool:
+    """`spot` holds content HEAD does not track: an entry that is not one
+    of the tracked paths `target` removes, or a folder with one."""
+    if _entry(spot):
+        return spot.relative_to(worktree).as_posix() not in removed
+    if spot.is_dir():
+        return any(
+            _local(worktree, inner, removed)
+            for inner in spot.rglob("*")
+            if _entry(inner)
+        )
+    return False
+
+
+def _in_the_way(worktree: Path, target: str) -> list[str]:
+    """Paths `target` adds where the worktree already has untracked or
+    ignored content: at the path, or a file where it needs a folder. A
+    clean tracked file or folder that `target` replaces is not in the way."""
+    added, removed = _changes(worktree, target)
+    taken = []
+    for path in added:
+        here = worktree / path
+        parents = list(here.parents)[: len(Path(path).parts) - 1]  # inside
+        if _local(worktree, here, removed) or any(
+            _entry(p) and _local(worktree, p, removed) for p in parents
+        ):
+            taken.append(path)
+    return taken

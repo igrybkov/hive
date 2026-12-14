@@ -38,7 +38,7 @@ from ..work.engine import RunStep
 from ..work.models import Defaults, agent_of, effort_of, model_of
 from ..work.ports import Forge
 from ..work.preamble import DEFAULT_PREAMBLE
-from . import handoffs, work_actions
+from . import handoffs, work_actions, work_checks
 
 OUTBOX = ".work/outbox"
 DEFAULT_TIMEOUT = 30 * 60
@@ -76,7 +76,8 @@ class StepEnv:
     stops: CancelGroup | None = None  # `hive work stop --step`: one step each
     forge: Forge | None = None  # None: actions record a skip
     branch: str = ""
-    shell_env_deny: tuple[str, ...] = ()  # env prefixes shell steps never get
+    shell_env_deny: tuple[str, ...] = ()  # env globs shell steps never get
+    shared: bool = False  # the store is shared across hosts: push each commit
     # A state's earlier visit: step path -> its session, for a first try.
     carried: dict[str, str] = field(default_factory=dict)
 
@@ -373,7 +374,10 @@ def _request(
         k: _render(env, v, ctx) for k, v in getattr(run.step, "env", {}).items()
     }
     allowed = clean_env(
-        os.environ, runner.env_allow, {**_work_env(env, run, outbox), **step_env}
+        os.environ,
+        runner.env_allow,
+        {**_work_env(env, run, outbox), **step_env},
+        grant=work_checks.auth_grants(runner.name),
     )
     return StepRequest(
         worktree=env.worktree,
@@ -540,14 +544,12 @@ def run_shell(env: StepEnv, run: RunStep) -> tuple[Artifact, str]:
     # Its own owner, so a stop of this step kills this command only.
     owner = proc.Detached() if env.cancel is not None else env.detached
     with env.cancel.on_set(owner.close) if env.cancel else nullcontext():
-        parent = {
-            k: v for k, v in os.environ.items() if not k.startswith(env.shell_env_deny)
-        }
         result = proc.run(
             ["bash", *flags, "-c", f"{{ {line}\n}} 2>&1"],
             cwd=env.worktree,
             timeout=_timeout(env, step),
-            env={**parent, **extra},
+            # The deny list holds for the step's own env too.
+            env=work_checks.shell_env({**os.environ, **extra}, env.shell_env_deny),
             detach=True,  # no terminal: a test that reads keys fails, never waits
             owner=owner,
         )

@@ -65,6 +65,7 @@ class GitHubBacklog:
         quiet: float,
         clock: Callable[[], float] = time.time,
         recorded: Callable[[Ticket], str | None] = lambda ticket: None,
+        host: str | None = None,
     ):
         self.gh = gh
         self.repo = repo
@@ -76,6 +77,7 @@ class GitHubBacklog:
         self.clock = clock
         self._snapshots: dict[str | None, list[Ticket]] = {}
         self._recorded = recorded  # ticket -> the workflow its run used
+        self.host = host  # claims' host name; None: this machine's (tests: a pod)
         self._workflows: dict[str, str | None] = {}
         self._page = 1
         self._full = False  # the last search filled its page: more may follow
@@ -152,7 +154,7 @@ class GitHubBacklog:
         self.tickets.set_status(ticket_id, status, workflow=workflow)
 
     def claims(self, ticket_id: str) -> GitHubClaims:
-        return GitHubClaims(self.claims_gh, self.repo, int(ticket_id))
+        return GitHubClaims(self.claims_gh, self.repo, int(ticket_id), host=self.host)
 
     def admission(self) -> AbstractContextManager[object]:
         return contextlib.nullcontext()  # none across hosts yet (see above)

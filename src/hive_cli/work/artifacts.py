@@ -97,6 +97,8 @@ class ArtifactMeta(BaseModel):
     agent: AgentName | None = None
     model: str | None = None
     session_id: str | None = None
+    # Shared stores (s3): the host whose agent state holds that session.
+    host: str | None = None
     exit_code: int | None = None
     # error only: why (usage_limit, rate_limit, timeout, startup, bad_flag,
     # commit, stopped), and when an agent's usage limit resets (ISO 8601, UTC).
