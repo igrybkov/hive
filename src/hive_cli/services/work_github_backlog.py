@@ -18,8 +18,17 @@ is never picked. The search index can lag by seconds; every claim reads
 the issue again (`get()`, live) before it counts.
 
 Claims are marker comments (work_github_claims.py); a run takes the
-backlog's claim over by owner. There is no admission lock across hosts
-yet: per-ticket claims stay strict, but two loops on two machines can
+backlog's claim over by owner. With the s3 store, `admission()` holds a
+lease in the bucket (work_s3_lock.py), so loops on several hosts count
+and claim in turn; `admitting()` renews it before each claim and says
+stop once it is lost. The lease lists tickets set in progress under it:
+`confirm_admit()` writes each one there before its run starts, and a
+claim it cannot write is handed back. `list("in-progress")` adds those
+(read live) that the search does not show in progress (it lags, or they
+sit on another page). A ticket leaves the list once a pass reads it live
+and it is no longer in progress, or finds the issue deleted. With
+other stores (or a bucket without If-Match) there is no
+lock: per-ticket claims stay strict, but two loops on two machines can
 each start `--max` runs at the same moment.
 
 A ticket that holds a state label keeps it when its status changes: only
@@ -30,21 +39,36 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
+from typing import Protocol, cast
 
 from ..work import feedback
 from ..work.ports import Ticket, TicketStatus
-from .work_github import Gh
+from .work_github import Gh, GhError
 from .work_github_claims import GitHubClaims
 from .work_github_states import GitHubStateTickets
+from .work_s3_lock import Admitted, Lease
 
 CLOSED = "closed"  # a status no TicketStatus has: a worker never takes it
+GONE = (404, 410)  # what GitHub answers for a deleted issue
 
 
 PAGE = 100  # search results per page
 MAX_PAGE = 10  # GitHub's search returns the first 1000 results only
+
+
+class AdmissionLock(Protocol):
+    def acquire(self) -> Lease | None: ...
+
+    def renew(self, lease: Lease, recent: Iterable[Admitted]) -> Lease | None: ...
+
+    def record(self, lease: Lease, admitted: Iterable[Admitted]) -> Lease | None: ...
+
+    def release(self, lease: Lease, admitted: Iterable[Admitted]) -> bool: ...
+
+
+_UNOPENED = object()
 
 
 def search_query(repo: str, labels: Sequence[str], query: str | None) -> str:
@@ -69,6 +93,8 @@ class GitHubBacklog:
         clock: Callable[[], float] = time.time,
         recorded: Callable[[Ticket], str | None] = lambda ticket: None,
         host: str | None = None,
+        lock: Callable[[], AdmissionLock | None] = lambda: None,
+        warn: Callable[[str], None] = lambda line: None,
     ):
         self.gh = gh
         self.repo = repo
@@ -89,6 +115,15 @@ class GitHubBacklog:
         # query -> the search's total count, last seen in this cycle
         self._totals: dict[str | None, int] = {}
         self._shifted = False  # matches left an earlier page in this cycle
+        self._lock_factory = lock  # opened on the first admission()
+        self._lock: object = _UNOPENED
+        self.warn = warn
+        self._lease: Lease | None = None
+        self._lost = False  # the lease was taken over during this pass
+        self._recent: list[Admitted] = []  # admitted lately, from the lease
+        self._admitted: list[Admitted] = []  # set in progress under it
+        # recent tickets read this pass; None: the issue is gone
+        self._live: dict[str, Ticket | None] = {}
 
     @property
     def page(self) -> int:
@@ -98,6 +133,7 @@ class GitHubBacklog:
         """Search again on the next list()."""
         self._snapshots.clear()
         self._workflows.clear()
+        self._live.clear()
 
     def turn_page(self) -> bool:
         """Nothing to take in this page: the next pass searches the next one.
@@ -145,7 +181,34 @@ class GitHubBacklog:
             here = {t.id for t in found}
             earlier = self._earlier.get(query, {})
             found = found + [t for i, t in earlier.items() if i not in here]
+            found = found + self._recent_running(found)
         return [t for t in found if status is None or t.status == status]
+
+    def _recent_running(self, found: list[Ticket]) -> list[Ticket]:
+        """Tickets the lease says another pass admitted lately that this
+        search does not show in progress yet (the index lags): read live."""
+        have = {t.id for t in found if t.status == "in-progress"}
+        out = []
+        for item in self._recent:
+            if item.ticket in have:
+                continue
+            have.add(item.ticket)
+            if item.ticket not in self._live:
+                self._live[item.ticket] = self._still_there(item.ticket)
+            live = self._live[item.ticket]
+            if live is not None and live.status == "in-progress":
+                out.append(live)
+        return out
+
+    def _still_there(self, ticket_id: str) -> Ticket | None:
+        """The issue now; None when GitHub says it is gone (deleted): its
+        run has ended. Any other failure raises."""
+        try:
+            return self.get(ticket_id)
+        except GhError as exc:
+            if exc.status in GONE:
+                return None
+            raise
 
     def _shrank(self, query: str | None, total: int) -> None:
         before = self._totals.get(query)
@@ -169,14 +232,95 @@ class GitHubBacklog:
         if any(label in self.state_labels for label in labels):
             marker = None if status == "ready" else status
             self.tickets.set_marker(ticket_id, marker, labels, self.state_labels)
-            return
-        self.tickets.set_status(ticket_id, status, workflow=workflow)
+        else:
+            self.tickets.set_status(ticket_id, status, workflow=workflow)
+        if status == "in-progress" and self._lease is not None:
+            self._admitted.append(Admitted(ticket_id, self.clock()))
+
+    def _carried(self) -> list[Admitted]:
+        """The lease's list for the next holder: this pass's admits, and
+        earlier ones unless this pass read them live and they have ended."""
+        ended = {
+            i for i, t in self._live.items() if t is None or t.status != "in-progress"
+        }
+        newest = {a.ticket: a for a in self._recent if a.ticket not in ended}
+        newest.update((a.ticket, a) for a in self._admitted)
+        return list(newest.values())
+
+    def admitting(self) -> bool:
+        """May this pass claim one more? Under the lease: renew it when half
+        its life is gone; False (after one warning) once it is lost, since
+        another host may be counting now. Without a lease: True."""
+        lease = self._lease
+        if lease is None:
+            return not self._lost
+        if self.clock() < lease.renew_at:
+            return True
+        lock = cast(AdmissionLock, self._lock)
+        return self._kept(
+            lock.renew(lease, self._carried()),
+            "the admission lock expired during a long pass: this loop claims "
+            "nothing more until its next pass",
+        )
+
+    def confirm_admit(self, ticket_id: str) -> bool:
+        """Write the lease again with this just-claimed ticket listed (and
+        a fresh expiry), before its run starts. False (after one warning)
+        when that is not confirmed: the lease was lost or the write failed,
+        so another host may count without it; the caller hands the claim
+        back. Without a lease: True."""
+        lease = self._lease
+        if lease is None:
+            return not self._lost
+        lock = cast(AdmissionLock, self._lock)
+        return self._kept(
+            lock.record(lease, self._carried()),
+            f"could not write #{ticket_id} to the admission lock (another "
+            "host took it over, or the write failed): that ticket goes back "
+            "and this loop claims nothing more until its next pass",
+        )
+
+    def _kept(self, lease: Lease | None, lost: str) -> bool:
+        """Hold the rewritten lease; None: it is lost, say so once."""
+        self._lease = lease
+        if lease is None:
+            self._lost = True
+            self.warn(lost)
+        return lease is not None
 
     def claims(self, ticket_id: str) -> GitHubClaims:
         return GitHubClaims(self.claims_gh, self.repo, int(ticket_id), host=self.host)
 
-    def admission(self) -> AbstractContextManager[object]:
-        return contextlib.nullcontext()  # none across hosts yet (see above)
+    def _open_lock(self) -> AdmissionLock | None:
+        if self._lock is _UNOPENED:
+            self._lock = self._lock_factory()
+        return cast(AdmissionLock | None, self._lock)
+
+    @contextlib.contextmanager
+    def admission(self) -> Iterator[None]:
+        """Held while a loop counts runs in flight and claims more. With the
+        s3 lease (work_s3_lock) loops on other hosts wait their turn; without
+        it (local or forge store, or a bucket without If-Match) this is a
+        no-op and two hosts can overshoot --max for a moment. A stopping
+        loop gets no lease and should claim nothing."""
+        lock = self._open_lock()
+        lease = lock.acquire() if lock is not None else None
+        if lock is None or lease is None:
+            yield
+            return
+        self._lease, self._recent, self._admitted = lease, list(lease.recent), []
+        self._lost = False
+        try:
+            yield
+        finally:
+            held, self._lease = self._lease, None
+            carried, self._recent = self._carried(), []
+            if held is not None and not lock.release(held, carried):
+                self.warn(
+                    "could not release the admission lock (it expired while "
+                    "this loop held it, or the write failed): another host "
+                    "may have counted at the same time"
+                )
 
     def answered(self, ticket_id: str) -> bool:
         """hive's newest question has writers' replies, quiet long enough."""

@@ -675,10 +675,21 @@ and after a run from a later page the loop reads the first page again
 before it stops. `--query` adds GitHub search terms. A
 fresh issue with no hive label is never picked: add `hive:ready`. The
 in-flight count comes from the same search, so with `--query` only
-matching issues count. There is no admission lock across machines yet:
-claims stay strict per ticket, but two loops on two machines can overshoot
-`--max` for a moment. The search index can lag by seconds; every claim
-reads the issue again before it counts.
+matching issues count. With the s3 artifact store, loops on several
+machines take turns through a lease in the bucket
+(`<prefix>/.hive-admission/<owner>--<repo>.json`), which also lists the
+tickets started under it until a pass sees them end, so a lagging search
+or a later page does not hide them. Each claim is written to the lease
+before its run starts; a claim that cannot be written goes back. With
+other stores (or a bucket that ignores `If-Match`, which hive warns
+about) there is no lock across machines: claims stay strict per ticket,
+but two loops on two machines can overshoot `--max` for a moment. The
+search index can lag by seconds; every claim reads the issue again
+before it counts.
+
+`hive work next|loop|resume` drain on SIGTERM (a pod shutting down): the
+first one stops the runs as Ctrl+C does and hands their tickets back; a
+second one ends hive at once.
 
 `hive work resume --source github` continues origin's in-progress issues
 whose run is gone (its claim expired, or its process died on this

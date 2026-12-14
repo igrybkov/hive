@@ -64,6 +64,9 @@ class FakeGitHub:
         self.events: dict[int, list[dict]] = {}  # issue number -> events
         self.reviews: dict[int, list[dict]] = {}  # PR number -> reviews
         self._event_id = 9100000000
+        # issue number -> the label names the search index still shows (it
+        # lags behind label changes); live reads are not affected.
+        self.search_lag: dict[int, list[str]] = {}
 
     # -- helpers for tests -------------------------------------------------
 
@@ -243,9 +246,12 @@ class FakeGitHub:
         assert query.get("sort") == ["created"] and query.get("order") == ["asc"]
         words = shlex.split(query["q"][0])
         found = []
-        for issue in self.issues.values():
+        for live in self.issues.values():
+            issue = copy.deepcopy(live)
+            if live["number"] in self.search_lag:
+                issue["labels"] = [{"name": n} for n in self.search_lag[live["number"]]]
             if all(self._matches(issue, w) for w in words):
-                found.append(copy.deepcopy(issue) | {"score": 1.0})
+                found.append(issue | {"score": 1.0})
         found.sort(key=lambda i: i["number"])
         size = int(query.get("per_page", ["30"])[0])
         page = int(query.get("page", ["1"])[0])

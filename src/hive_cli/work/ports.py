@@ -128,7 +128,8 @@ class BacklogSource(TicketSource, Protocol):
     def admission(self) -> AbstractContextManager[object]:
         """Held while a runner counts the runs in flight and claims more, so
         two loops with `--max N` never both see a free slot and start 2N.
-        GitHub has none yet (a no-op): across hosts `--max` can overshoot."""
+        GitHub has one only with the s3 store (a lease in the bucket);
+        otherwise it is a no-op and across hosts `--max` can overshoot."""
         ...
 
     # Optional, looked up with getattr (GitHub has them, local tickets not):
@@ -136,6 +137,10 @@ class BacklogSource(TicketSource, Protocol):
     #     the source again (one search per loop pass).
     #   answered(ticket_id) -> bool: a needs-input ticket whose question
     #     has a settled reply, so a runner may continue it.
+    #   admitting() -> bool: under admission(), may it claim one more
+    #     (False once the s3 lease is lost).
+    #   confirm_admit(ticket_id) -> bool: under admission(), list a claimed
+    #     ticket in the lock before its run starts; False: hand it back.
 
 
 @dataclass(frozen=True)

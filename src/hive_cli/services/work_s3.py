@@ -8,6 +8,8 @@ Not every "S3" honors that header: Garage ignores it and overwrites, B2
 rejects it. So before a bucket is first used, `probe` writes one test key
 twice and needs a 412 on the second write. A bucket that passes is
 remembered (per endpoint and bucket) so the probe runs once.
+`probe_capability` runs other probes the same way, cached per capability:
+work_s3_lock probes If-Match for its admission lease.
 
 The bucket is the truth; the run folder holds a mirror of it. Agents have
 no S3 credentials (`AWS_*` is never passed to them), so template paths and
@@ -22,7 +24,7 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -55,7 +57,7 @@ class S3Client(Protocol):
     def list_objects_v2(self, **kw: Any) -> Any: ...
 
 
-def _error(exc: Exception) -> tuple[int | None, str]:
+def error_of(exc: Exception) -> tuple[int | None, str]:
     """(HTTP status, error code) of a botocore ClientError; (None, "") for
     anything else. Read by shape so botocore need not be imported."""
     response = getattr(exc, "response", None)
@@ -65,18 +67,18 @@ def _error(exc: Exception) -> tuple[int | None, str]:
     return status, str(response.get("Error", {}).get("Code", ""))
 
 
-def _exists(exc: Exception) -> bool:
-    status, code = _error(exc)
+def precondition_failed(exc: Exception) -> bool:
+    status, code = error_of(exc)
     return status == 412 or code == "PreconditionFailed"
 
 
-def _missing(exc: Exception) -> bool:
-    status, code = _error(exc)
+def not_found(exc: Exception) -> bool:
+    status, code = error_of(exc)
     return status == 404 or code in ("NoSuchKey", "404", "NotFound")
 
 
-def _describe(exc: Exception) -> str:
-    status, code = _error(exc)
+def describe(exc: Exception) -> str:
+    status, code = error_of(exc)
     if status is None and not code:
         return str(exc) or type(exc).__name__
     return f"{code or 'error'} (HTTP {status})"
@@ -89,6 +91,11 @@ def join_key(prefix: str, *parts: str) -> str:
 
 
 CREDENTIAL_VARS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+
+
+def has_keys(env: Mapping[str, str]) -> bool:
+    """Both S3 keys are in this env: a runner's shell (steps never get them)."""
+    return all(env.get(name) for name in CREDENTIAL_VARS)
 
 
 def _credentials(env: Mapping[str, str]) -> dict[str, str]:
@@ -139,7 +146,7 @@ def probe_cache() -> Path:
     return paths.xdg_state_home() / "hive" / "s3-probes.json"
 
 
-def _bucket_id(client: S3Client, cfg: S3StoreConfig) -> str:
+def bucket_id(client: S3Client, cfg: S3StoreConfig) -> str:
     """The endpoint the client really talks to, not the configured one:
     boto3 also takes it from AWS_ENDPOINT_URL(_S3) or a profile, and a pass
     on one store must never cover another."""
@@ -148,15 +155,15 @@ def _bucket_id(client: S3Client, cfg: S3StoreConfig) -> str:
     return f"{endpoint}|{cfg.bucket}"
 
 
-def _passed(cache: Path) -> set[str]:
+def probe_passes(cache: Path) -> set[str]:
     try:
         return set(json.loads(cache.read_text(encoding="utf-8")))
     except OSError, ValueError, TypeError:
         return set()
 
 
-def _remember(cache: Path, bucket_id: str) -> None:
-    known = _passed(cache) | {bucket_id}
+def remember_probe(cache: Path, bucket_id: str) -> None:
+    known = probe_passes(cache) | {bucket_id}
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(sorted(known)), encoding="utf-8")
@@ -174,41 +181,42 @@ def _refuse(cfg: S3StoreConfig, why: str) -> HiveError:
 def _access_problem(exc: Exception) -> bool:
     """No credentials, no access, no such bucket, no endpoint: the store
     was never reached, so the header is not to blame."""
-    status, _ = _error(exc)
-    return status is None or (status in (301, 400, 403, 404) and not _header_code(exc))
+    status, _ = error_of(exc)
+    reached = status in (301, 400, 403, 404) and not header_rejected(exc)
+    return status is None or reached
 
 
-def _header_code(exc: Exception) -> bool:
-    _, code = _error(exc)
+def header_rejected(exc: Exception) -> bool:
+    """The store refused a header it does not support."""
+    _, code = error_of(exc)
     return code in ("NotImplemented", "InvalidArgument", "InvalidRequest")
 
 
-def _probe_writes(client: S3Client, cfg: S3StoreConfig, key: str) -> None:
+def _probe_writes(client: S3Client, cfg: S3StoreConfig, key: str) -> str | None:
+    """None on a pass; a bucket that fails raises HiveError."""
     put = {"Bucket": cfg.bucket, "Key": key, "Body": b"probe", "IfNoneMatch": "*"}
     try:
         client.put_object(**put)
     except Exception as exc:
         if _access_problem(exc):
             raise HiveError(
-                f"could not write to s3://{cfg.bucket}: {_describe(exc)}",
+                f"could not write to s3://{cfg.bucket}: {describe(exc)}",
                 hint="check the AWS credentials, the endpoint and the bucket name",
             ) from None
-        raise _refuse(
-            cfg, f"a conditional write failed with {_describe(exc)}"
-        ) from None
+        raise _refuse(cfg, f"a conditional write failed with {describe(exc)}") from None
     try:
         client.put_object(**put)
     except Exception as exc:
-        if _error(exc)[0] == 412:
-            return
+        if error_of(exc)[0] == 412:
+            return None
         raise _refuse(
-            cfg, f"a second conditional write failed with {_describe(exc)}, not 412"
+            cfg, f"a second conditional write failed with {describe(exc)}, not 412"
         ) from None
     raise _refuse(cfg, "it overwrote an existing key despite If-None-Match: *")
 
 
 @contextlib.contextmanager
-def _locked(cache: Path) -> Iterator[None]:
+def probe_locked(cache: Path) -> Iterator[None]:
     """One probe per machine at a time, so two runs neither probe the same
     bucket twice nor drop each other's entry from the cache."""
     cache.parent.mkdir(parents=True, exist_ok=True)
@@ -223,23 +231,46 @@ def _locked(cache: Path) -> Iterator[None]:
 def probe(client: S3Client, cfg: S3StoreConfig, cache: Path | None = None) -> None:
     """Make sure the bucket refuses overwrites; raise HiveError if not."""
     cache = cache or probe_cache()
-    with _locked(cache):
-        _probe_once(client, cfg, cache)
+    with probe_locked(cache):
+        _probe_once(client, cfg, cache, bucket_id(client, cfg), _probe_writes)
 
 
-def _probe_once(client: S3Client, cfg: S3StoreConfig, cache: Path) -> None:
-    bucket_id = _bucket_id(client, cfg)
-    if bucket_id in _passed(cache):
-        return
+def probe_capability(
+    client: S3Client,
+    cfg: S3StoreConfig,
+    name: str,
+    writes: Callable[[S3Client, S3StoreConfig, str], str | None],
+    cache: Path | None = None,
+) -> str | None:
+    """None when the bucket has capability `name`; else why not. `writes`
+    runs on a fresh key under PROBE_DIR (deleted after) and returns None on
+    a pass. Passes are cached as '<bucket_id>|<name>'; failures are not."""
+    cache = cache or probe_cache()
+    with probe_locked(cache):
+        known = f"{bucket_id(client, cfg)}|{name}"
+        return _probe_once(client, cfg, cache, known, writes)
+
+
+def _probe_once(
+    client: S3Client,
+    cfg: S3StoreConfig,
+    cache: Path,
+    known: str,
+    writes: Callable[[S3Client, S3StoreConfig, str], str | None],
+) -> str | None:
+    if known in probe_passes(cache):
+        return None
     key = join_key(cfg.prefix, PROBE_DIR, uuid.uuid4().hex)
     try:
-        _probe_writes(client, cfg, key)
+        why = writes(client, cfg, key)
     finally:
         try:
             client.delete_object(Bucket=cfg.bucket, Key=key)
         except Exception:  # noqa: BLE001 - a leftover probe key is harmless
             pass
-    _remember(cache, bucket_id)
+    if why is None:
+        remember_probe(cache, known)
+    return why
 
 
 # ---------------------------------------------------------------------------
@@ -299,20 +330,20 @@ class S3Store:
                 ContentType="text/markdown; charset=utf-8",
             )
         except Exception as exc:
-            if _exists(exc):
+            if precondition_failed(exc):
                 raise FileExistsError(f"s3://{self.bucket}/{key}") from None
             raise HiveError(
-                f"could not write s3://{self.bucket}/{key}: {_describe(exc)}"
+                f"could not write s3://{self.bucket}/{key}: {describe(exc)}"
             ) from None
 
     def _get(self, key: str) -> str | None:
         try:
             obj = self.client.get_object(Bucket=self.bucket, Key=key)
         except Exception as exc:
-            if _missing(exc):
+            if not_found(exc):
                 return None
             raise HiveError(
-                f"could not read s3://{self.bucket}/{key}: {_describe(exc)}"
+                f"could not read s3://{self.bucket}/{key}: {describe(exc)}"
             ) from None
         try:
             return obj["Body"].read().decode("utf-8")
@@ -343,7 +374,7 @@ class S3Store:
                 page = self.client.list_objects_v2(**kw)
             except Exception as exc:
                 raise HiveError(
-                    f"could not list s3://{self.bucket}/{self.root}/: {_describe(exc)}"
+                    f"could not list s3://{self.bucket}/{self.root}/: {describe(exc)}"
                 ) from None
             keys += [item["Key"] for item in page.get("Contents", [])]
             if not page.get("IsTruncated"):
@@ -358,10 +389,13 @@ class S3Store:
         root = self.mirror.run_dir
         if not root.is_dir():
             return
+        # Local files first: one mirrored after this walk is not judged, and
+        # one in it was put in the bucket before it was mirrored.
+        local = sorted([*root.rglob("*-*.md"), *root.rglob("*-*.log")])
         keys = set(self._keys())
         extra = [
             rel
-            for path in sorted([*root.rglob("*-*.md"), *root.rglob("*-*.log")])
+            for path in local
             if f"{self.root}/{(rel := path.relative_to(root).as_posix())}" not in keys
         ]
         if extra:

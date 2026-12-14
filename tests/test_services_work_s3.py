@@ -298,6 +298,23 @@ class TestCheckMirror:
         (run / "claims" / "start.json").write_text("{}")
         work_s3.S3Store(s3, _cfg(), "1", run).check_mirror()
 
+    def test_an_artifact_published_during_the_check_is_not_refused(self, tmp_path):
+        """show/findings beside a running runner: the bucket gets the put,
+        then the mirror, while the check lists the bucket."""
+        s3 = FakeS3()
+        run = tmp_path / "run"
+        store = work_s3.S3Store(s3, _cfg(), "1", run)
+        store.put(_artifact())
+        real = store._keys
+
+        def keys_then_publish():
+            listed = real()
+            work_s3.S3Store(s3, _cfg(), "1", run).put(_artifact("verify/review"))
+            return listed
+
+        store._keys = keys_then_publish
+        store.check_mirror()
+
     def test_empty_or_missing_run_folder_passes(self, tmp_path):
         work_s3.S3Store(FakeS3(), _cfg(), "1", tmp_path / "none").check_mirror()
 
@@ -364,7 +381,7 @@ class TestProbe:
 
         monkeypatch.setattr(work_s3, "_probe_writes", racing)
         work_s3.probe(FakeS3(), _cfg(), cache)
-        assert work_s3._passed(cache) == {
+        assert work_s3.probe_passes(cache) == {
             "https://elsewhere|x",
             "https://s3.us-east-1.amazonaws.com|b",
         }
@@ -470,3 +487,10 @@ def test_answers_live_in_the_mirror(tmp_path):
     store.put_answer("plan", 1, 1, "yes")
     assert store.answers() == {("plan", 1, 1): "yes"}
     assert work_local.LocalStore(tmp_path / "run").answers() == store.answers()
+
+
+def test_has_keys_needs_both_names():
+    assert work_s3.has_keys({"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "y"})
+    assert not work_s3.has_keys({"AWS_ACCESS_KEY_ID": "x"})
+    assert not work_s3.has_keys({"AWS_SECRET_ACCESS_KEY": "y"})
+    assert not work_s3.has_keys({"AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "y"})

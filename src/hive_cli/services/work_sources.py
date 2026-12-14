@@ -35,6 +35,7 @@ from typing import Any
 
 from .. import git
 from ..config import get_settings
+from ..core.cancel import Cancel
 from ..core.errors import HiveError
 from ..git import github, worktree_paths
 from ..work import artifacts as art
@@ -51,6 +52,7 @@ from . import (
     work_local,
     work_pick,
     work_s3,
+    work_s3_lock,
 )
 from . import tickets as ticket_refs
 
@@ -347,8 +349,15 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
     )
 
 
-def github_backlog(main_repo: Path) -> work_github_backlog.GitHubBacklog:
-    """origin's issues as a backlog source."""
+def github_backlog(
+    main_repo: Path,
+    *,
+    cancel: Cancel | None = None,
+    warn: Callable[[str], None] = lambda line: None,
+) -> work_github_backlog.GitHubBacklog:
+    """origin's issues as a backlog source; with the s3 store, its admission
+    lease in the bucket (opened on the first admission, waits end on
+    `cancel`, a bucket without If-Match `warn`s)."""
     cfg = get_settings().work.checked()
     if cfg.artifacts.s3 is not None:  # a bad bucket or no keys: say so before claiming
         work_s3.probe(
@@ -364,6 +373,16 @@ def github_backlog(main_repo: Path) -> work_github_backlog.GitHubBacklog:
     overrides = {state: s.label for state, s in cfg.state_labels.items()}
     tickets = work_github_states.GitHubStateTickets(gh, repo, overrides)
     s3_cache: dict = {}  # ticket id -> its s3 store, for the backlog's life
+    pause = (cancel or Cancel()).wait
+
+    def lock() -> work_s3_lock.S3AdmissionLock | None:
+        s3cfg = cfg.artifacts.s3
+        if cfg.artifacts.backend != "s3" or s3cfg is None:
+            return None
+        return work_s3_lock.open_lock(
+            s3cfg, os.environ, repo_key(repo), pause=pause, warn=warn
+        )
+
     return work_github_backlog.GitHubBacklog(
         gh,
         repo,
@@ -375,6 +394,8 @@ def github_backlog(main_repo: Path) -> work_github_backlog.GitHubBacklog:
         recorded=lambda ticket: _recorded_workflow(
             gh, repo, ticket, main_repo, s3_cache
         ),
+        lock=lock,
+        warn=warn,
     )
 
 

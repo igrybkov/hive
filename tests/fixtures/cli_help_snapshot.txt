@@ -688,9 +688,10 @@ Keep N tickets in flight; start the next one when one ends.
 
 Picks tickets as hive work next does. Runs counted at the ticket source take slots too, wherever    
 they run. On GitHub the count comes from the same search (with --query, only matching tickets       
-count), and two loops on two machines can overshoot N for a moment. Stops when no ticket is left to 
-take. Ctrl+C (or hive work stop on any of its tickets) stops every run: the tickets go back to what 
-they were.
+count); with the s3 artifact store, loops on several machines take turns through a lock in the      
+bucket, otherwise they can overshoot N for a moment. Stops when no ticket is left to take. Ctrl+C   
+(or hive work stop on any of its tickets) stops every run: the tickets go back to what they were.   
+SIGTERM (a pod shutting down) stops it like Ctrl+C; a second SIGTERM ends it at once.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  --max          How many runs to keep in flight. [required]                                    │

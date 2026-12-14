@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -202,6 +203,30 @@ def run_dir_for(ticket: str | None, main_repo: Path | None) -> Path:
     root = work_local.work_root(main_repo, cfg.artifacts.local_dir)
     ticket_id = ref.removeprefix("local:")
     return root / "runs" / ticket_id
+
+
+def synced_run_dir(ticket: str | None, main_repo: Path | None) -> Path:
+    """run_dir_for, first copying the bucket's artifacts into the run
+    folder when a ticket is named, the s3 store is set and this shell holds
+    the S3 keys (a runner's shell; steps never get them). Read only: no
+    probe, no write."""
+    run_dir = run_dir_for(ticket, main_repo)
+    if ticket is not None:
+        _sync_from_bucket(run_dir, os.environ)
+    return run_dir
+
+
+def _sync_from_bucket(run_dir: Path, env: Mapping[str, str]) -> None:
+    from ..config import get_settings
+    from . import work_s3  # s3 users only: keep `done` light
+
+    store = get_settings().work.checked().artifacts
+    if store.backend != "s3" or store.s3 is None or not work_s3.has_keys(env):
+        return
+    client = work_s3.make_client(store.s3, env)
+    s3 = work_s3.S3Store(client, store.s3, run_dir.name, run_dir)
+    s3.check_mirror()  # a folder from another store: refuse, as a run does
+    s3.all()
 
 
 def artifacts(run_dir: Path) -> list[Artifact]:
