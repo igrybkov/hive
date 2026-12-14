@@ -135,8 +135,9 @@ class BacklogSource(TicketSource, Protocol):
     # Optional, looked up with getattr (GitHub has them, local tickets not):
     #   refresh() -> None: forget the cached search; the next list() asks
     #     the source again (one search per loop pass).
-    #   answered(ticket_id) -> bool: a needs-input ticket whose question
-    #     has a settled reply, so a runner may continue it.
+    #   answered(ticket_id, state=None) -> bool: a needs-input ticket whose
+    #     question (with `state`: a question of that state's visit) has a
+    #     settled reply, so a runner may continue it.
     #   admitting() -> bool: under admission(), may it claim one more
     #     (False once the s3 lease is lost).
     #   confirm_admit(ticket_id) -> bool: under admission(), list a claimed

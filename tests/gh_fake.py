@@ -54,6 +54,9 @@ class FakeGitHub:
         self.fail_next: dict[tuple[str, str], int] = {}  # (method, path) -> HTTP
         self.mangle = _as_is  # how "GitHub" stores a new comment
         self.hide_comments = False  # a comment list that lags behind
+        self.unlisted: set[int] = (
+            set()
+        )  # comment ids the list does not show yet (it lags)
         self._id = 2500000000
         # login -> permission (collaborators/{login}/permission); else 404.
         self.permissions: dict[str, str] = {
@@ -215,7 +218,10 @@ class FakeGitHub:
             case "GET", ["issues", num, "comments"]:
                 if self.hide_comments:
                     return []
-                return copy.deepcopy(self.comments.get(int(num), []))
+                listed = self.comments.get(int(num), [])
+                return copy.deepcopy(
+                    [c for c in listed if c["id"] not in self.unlisted]
+                )
             case "POST", ["issues", num, "comments"]:
                 return self._new_comment(int(num), body["body"])
             case "POST", ["issues", num, "labels"]:

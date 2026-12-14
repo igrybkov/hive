@@ -593,7 +593,10 @@ another machine. So hive pushes the ticket's branch after each commit,
 before it stores the step's results, and a run, once it holds the
 claim, fetches the branch and moves to it. A branch with new commits on both sides stops
 the run with an error. An agent session is resumed only on the machine
-that started it; elsewhere a new session starts.
+that started it; elsewhere a new session starts. A push that fails after
+the commit keeps the results like a failed commit: hive retries the push
+with backoff, then the ticket needs a person, and the next run pushes
+before it goes on.
 
 The run folder keeps a copy of the artifacts, so agents and
 `hive work show` read them there. If that folder already holds artifacts
@@ -911,6 +914,11 @@ anywhere from `needs-human`), unless `--force`. It never moves a ticket
 that a run holds. The next run records the move. You can also edit
 `status:` by hand; the next run treats it as a person's move.
 
+A move runs nothing, even a move to `done`: steps a state did not reach
+(say `pr-notes` after a verify loop gave up) stay unrun. A step that must
+run after a person takes over belongs in its own state; `needs-human` can
+move there.
+
 `hive work comment <ticket> "<text>"` adds feedback. The comments made since
 the ticket last entered an agent state go to the next agent state: the
 `state.comments` template variable, which the default preamble shows
@@ -1016,9 +1024,12 @@ The skill holds no state: it only calls hive commands.
   the prompt (for example `/grill`) in the ticket's worktree. A skill from
   the workflow folder comes as its text, since the chat does not load the
   workflow's plugin. Then `hive work done --ticket <ticket> --take <id>
-  --verdict pass|fail [--summary F] [--move S]` commits the worktree,
-  records the result as the step's artifact, and moves the ticket on when
-  the state is finished.
+  --verdict pass|fail [--summary F] [--move S] [--session ID]` commits
+  the worktree, records the result as the step's artifact, and moves the
+  ticket on when the state is finished. The skill passes the chat's
+  Claude session id. hive keeps it only when the chat ran in the
+  worktree (where `claude --resume` finds it), so a later take of the
+  state names it.
 - At a human state, it shows what needs review and records your answer
   with `hive work move` or `hive work comment`. On a GitHub ticket it asks
   you to change the state label or comment on the issue instead.

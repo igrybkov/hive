@@ -29,7 +29,7 @@ try errors (the agent no longer has the session), the retry starts fresh.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
@@ -464,10 +464,12 @@ def state_vars(d: Drive, visit: int, floor: int) -> dict[str, Any]:
     }
 
 
-def carried(store: Any, state: str, visit: int, pipeline: Workflow) -> dict[str, str]:
+def carried(
+    store: Any, state: str, visit: int, agents: Mapping[str, str]
+) -> dict[str, str]:
     """Agent step path -> its session in the state's newest earlier visit
-    that has one, where it ran the same agent."""
-    agents = step_agents(pipeline)
+    that has one, where it ran the agent `agents` names for it (the
+    pipeline's step_agents; a chat take: claude for every step)."""
     best: dict[str, tuple[tuple, str]] = {}
     for item in store.all():
         split = states.split_artifact_step(item.meta.step)
@@ -555,7 +557,7 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
         sessions={},
         artifacts_ctx={},
         retained_ctx=retained(d.store, d.model, d.state, visit),
-        carried=carried(d.store, d.state, visit, pipeline),
+        carried=carried(d.store, d.state, visit, step_agents(pipeline)),
         base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor)},
     )
     # A states run never runs an interactive step headless: it pauses there.

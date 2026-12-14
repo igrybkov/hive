@@ -251,3 +251,97 @@ def test_settled_sees_a_late_answer_after_a_state_comment():
                writer=False, hive=True)  # fmt: skip
     early = [_question(), _answer(12, "a"), later]
     assert not fb.settled(early, quiet=300, now=NOW)
+
+
+# ---------------------------------------------------------------------------
+# A late answer to another visit's question (two visits asked)
+# ---------------------------------------------------------------------------
+
+DEV = ("development@1/implement", 1, 1)
+PLAN = ("planning@1/planning", 1, 1)
+
+
+def _note(id_, seq) -> Remark:
+    return _r(id_, comments.marker("state", {"key": seq}), login="octo",
+              writer=False, hive=True)  # fmt: skip
+
+
+def _late(id_, key) -> Remark:
+    return Remark(
+        id_, "octo", False, True, fb.answer_body(key, "x"), FRESH, answer=True
+    )
+
+
+def test_settled_ignores_a_late_answer_to_another_states_question():
+    """development asked, then planning asked, the ticket went back to
+    development, and the answer is planning's: development still waits."""
+    remarks = [_question(10, DEV), _note(11, 5), _question(12, PLAN), _note(13, 6),
+               _late(14, PLAN)]  # fmt: skip
+    assert not fb.settled(remarks, quiet=300, now=NOW, state="development")
+    assert fb.settled(remarks, quiet=300, now=NOW, state="planning")
+    assert fb.settled(remarks, quiet=300, now=NOW)
+
+
+def test_settled_ignores_the_newest_question_of_another_state_in_a_lagging_list():
+    """The comment list does not show the newest state note yet: the newest
+    question is another state's, so the current state's is not answered."""
+    remarks = [_question(10, DEV), _note(11, 5), _question(12, PLAN), _late(14, PLAN)]
+    assert not fb.settled(remarks, quiet=300, now=NOW, state="development")
+    assert fb.settled(remarks, quiet=300, now=NOW, state="planning")
+
+
+def test_settled_takes_a_late_answer_to_the_current_states_question():
+    remarks = [_question(10, DEV), _note(11, 5), _question(12, PLAN), _note(13, 6),
+               _late(14, DEV)]  # fmt: skip
+    assert fb.settled(remarks, quiet=300, now=NOW, state="development")
+
+
+def test_settled_ignores_an_answered_question_of_an_earlier_visit_of_the_state():
+    """development@1 asked and was answered; the ticket is in development's
+    second visit, whose question GitHub does not list yet."""
+    remarks = [_question(10, DEV), _late(11, DEV)]
+    assert not fb.settled(remarks, quiet=300, now=NOW, state="development", visit=2)
+    assert fb.settled(remarks, quiet=300, now=NOW, state="development", visit=1)
+    assert fb.settled(remarks, quiet=300, now=NOW, state="development")
+    late = [_question(10, DEV), _note(11, 5), _late(12, DEV)]
+    assert not fb.settled(late, quiet=300, now=NOW, state="development", visit=2)
+    assert fb.settled(late, quiet=300, now=NOW, state="development", visit=1)
+
+
+def _asked(step, round_, attempt, outcome="needs_input", epoch=1):
+    from hive_cli.work.artifacts import ArtifactMeta
+
+    return ArtifactMeta(
+        ticket="gh:a/b#1", workflow="w", step=step, kind="agent", round=round_,
+        attempt=attempt, outcome=outcome, epoch=epoch,
+    )  # fmt: skip
+
+
+def test_open_keys_are_the_newest_attempts_that_asked():
+    step = "development@2/implement"
+    metas = [
+        _asked("development@1/implement", 1, 1),  # another visit
+        _asked(step, 1, 1),  # answered: attempt 2 ran
+        _asked(step, 1, 2),  # asks again
+        _asked("development@2/review", 1, 1, outcome="pass"),
+    ]
+    assert fb.open_keys(metas, "development", 2) == {(step, 1, 2)}
+    assert fb.open_keys(metas[:1], "development", 2) is None
+    restarted = [
+        _asked(step, 1, 1, epoch=1),
+        _asked(step, 1, 1, outcome="pass", epoch=2),
+    ]
+    assert fb.open_keys(restarted, "development", 2) is None
+
+
+def test_settled_ignores_an_answer_to_an_earlier_question_of_the_visit():
+    """The answer is to attempt 1; attempt 2 asked again, and GitHub does
+    not list its question yet."""
+    first = ("development@2/implement", 1, 1)
+    second = ("development@2/implement", 1, 2)
+    remarks = [_question(10, first), Remark(11, "octo", False, True,
+               fb.answer_body(first, "x"), FRESH, answer=True)]  # fmt: skip
+    kw = dict(quiet=300, now=NOW, state="development", visit=2)
+    assert not fb.settled(remarks, **kw, keys=frozenset({second}))
+    assert fb.settled(remarks, **kw, keys=frozenset({first}))
+    assert fb.settled(remarks, **kw)

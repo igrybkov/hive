@@ -14,6 +14,8 @@ gone at once, and no runner takes the state meanwhile. `done` and
 `done --ticket` records the chat's result as the step's artifact (stamped
 like any step, after hive commits the worktree), then gives the claim
 back. The next run (`hive work <ticket> --headless`) reads it and moves on.
+`--session` names the chat's Claude session: kept when `claude --resume`
+finds it from the worktree, so a later take of the state names it.
 `release` gives the claim back with nothing recorded.
 
 A GitHub ticket (`#10`, `gh:owner/repo#10`) works the same way: its claim
@@ -35,6 +37,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
+from ..agents import run_claude
 from ..agents import runners as agent_runners
 from ..core.errors import HiveError
 from ..work import engine, skills, states
@@ -93,6 +96,8 @@ class Taken:
     fingerprint: str | None = None
     again: bool = False  # a chat session had taken it already
     take_id: str = ""  # `done` and `release` name it
+    # the step's session in the state's earlier visit (a chat runs a new one)
+    resumes: str | None = None
 
     def extra(self) -> dict[str, str]:
         out = {
@@ -123,6 +128,8 @@ class Take:
         if not runs:
             return
         run = runs[0]
+        # A chat is a new session: the prompt is not a resume's.
+        env = replace(env, carried={})
         vars_ = work_steps.step_vars(env, run)
         ctx = work_steps.step_context(env, run, vars_)
         self.taken = Taken(
@@ -140,6 +147,7 @@ class Take:
             ),
             epoch=marks.epoch,
             fingerprint=marks.prints.get(run.path),
+            resumes=None if work_steps.resume_id(env, run) else _earlier(store, run),
         )
 
     def hand_over(self, claims: Any, claim: Claim) -> bool:
@@ -148,6 +156,20 @@ class Take:
         t = self.taken = replace(self.taken, take_id=uuid.uuid4().hex[:12])
         claims.hand_over(claim, chat_owner(t.take_id), t.step, CHAT_TTL, t.extra())
         return True
+
+
+def _earlier(view: Any, run: Any) -> str | None:
+    """The step's Claude session in the state's newest earlier visit (a
+    chat's, whatever agent the workflow names for the step: a runner
+    resumes only its own agent's sessions)."""
+    if (run.round, run.attempt) != (1, 1):
+        return None
+    split = states.split_artifact_step(view.prefix + run.path)
+    if split is None:
+        return None
+    state, visit, path = split
+    agents = {path: CHAT_AGENT}
+    return work_states.carried(view.store, state, visit, agents).get(path)
 
 
 def _inline_workflow_skill(folder: Path | None, prompt: str) -> str:
@@ -346,9 +368,11 @@ def finish(
     summary: str = "",
     findings: list[Finding] | None = None,
     move: str | None = None,
+    session: str | None = None,
 ) -> Finished:
     """Record the chat's result of the step it took, then give the claim
-    back. hive commits the worktree first, as after any agent step."""
+    back. hive commits the worktree first, as after any agent step.
+    `session`: the chat's Claude session id (see `_chat_session`)."""
     t = _open(ref, main_repo)
     claim = _chat_claim(t, take_id)
     # Ours, under this process, while we write: a runner cannot take it.
@@ -357,7 +381,7 @@ def finish(
     try:
         # A retry after the result was stored (settling failed) settles only.
         artifact = _recorded(t, claim) or _record(
-            t, claim, verdict, summary, findings, move
+            t, claim, verdict, summary, findings, move, session
         )
         state = _settle(t, claim, mine, main_repo)
     except BaseException:
@@ -386,16 +410,19 @@ def _record(
     summary: str,
     findings: list[Finding] | None,
     move: str | None,
+    session: str | None = None,
 ) -> Artifact:
     """Commit the worktree, then store the chat's result as the step's
-    artifact. A failed commit stores nothing: the take stays for a retry."""
+    artifact. A failed commit or push stores nothing: the take stays for a
+    retry."""
     body = f"## Summary\n\n{summary.strip()}\n" if summary.strip() else ""
     body += "\nRan in a chat session.\n"
+    worktree = Path(claim.extra["worktree"])
     artifact = _artifact(
         t.ticket.ref, claim, verdict, body,
         findings=findings or [], move=(move or "").strip() or None,
+        **_chat_session(session, worktree, t.push is not None),
     )  # fmt: skip
-    worktree = Path(claim.extra["worktree"])
     failed = work_commits.commit_changes(
         worktree, work_commits.commit_message([artifact])
     )
@@ -406,13 +433,38 @@ def _record(
             "run the same `hive work done` again",
         )
     if t.push:  # the next state may run on another host
-        t.push(worktree)
+        try:
+            t.push(worktree)
+        except HiveError as exc:
+            raise HiveError(
+                f"hive committed the chat's work in {worktree} but could not "
+                f"push it: {exc}",
+                hint="fix the cause (for example the remote's access), then run "
+                "the same `hive work done` again",
+            ) from exc
     artifact.meta.tree = work_restart.tree_stamp(worktree)
     try:
         t.store.put(artifact)
     except FileExistsError as exc:
         raise HiveError(f"{claim.step} was recorded already") from exc
     return artifact
+
+
+def _chat_session(session: str | None, worktree: Path, shared: bool) -> dict[str, Any]:
+    """ArtifactMeta fields for the chat's session: always agent=claude; the
+    session id only when it is a UUID that `claude --resume` finds from the
+    worktree (Claude scopes sessions to their project folder); its host on a
+    shared store."""
+    out: dict[str, Any] = {"agent": CHAT_AGENT}
+    try:
+        sid = str(uuid.UUID((session or "").strip()))
+    except ValueError:
+        return out
+    if run_claude.has_session(worktree, sid, os.environ):
+        out["session_id"] = sid
+        if shared:
+            out["host"] = socket.gethostname()
+    return out
 
 
 def _settle(t: work_open.Opened, claim: Claim, mine: Claim, main_repo: Path) -> str:

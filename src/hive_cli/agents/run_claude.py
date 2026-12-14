@@ -3,11 +3,33 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
+from pathlib import Path
 
 from .runner import AgentEvent, StepRequest
 
 ALLOW = ("Bash(hive work *)",)
 DENY = ("Bash(git push *)", "Bash(git push)")
+_NOT_SLUG = re.compile(r"[^A-Za-z0-9]")
+
+
+def project_slug(cwd: Path) -> str:
+    """Claude Code's folder name for a project: each character that is not a
+    letter or digit becomes '-'."""
+    return _NOT_SLUG.sub("-", str(cwd))
+
+
+def has_session(cwd: Path, session_id: str, env: Mapping[str, str]) -> bool:
+    """Would `claude --resume <session_id>` started in `cwd` find the session?
+    Claude keeps a transcript at <config>/projects/<slug of cwd>/<id>.jsonl
+    (<config>: CLAUDE_CONFIG_DIR, else ~/.claude). Checks cwd as given and
+    resolved. The caller validates session_id (a UUID)."""
+    root = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    return any(
+        (root / project_slug(d) / f"{session_id}.jsonl").is_file()
+        for d in {cwd, cwd.resolve()}
+    )
 
 
 class ClaudeRunner:

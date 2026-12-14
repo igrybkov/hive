@@ -9,6 +9,8 @@ runner retries the commit alone (work_publish).
 With a store shared across hosts (s3 and GitHub tickets), each commit is
 pushed before its results are stored, and a run first brings its branch up
 to the remote's (`sync_branch`): the next step may run on another host.
+A push that fails after the commit is held like a failed commit
+(`push_error` marks its text).
 """
 
 from __future__ import annotations
@@ -78,6 +80,12 @@ SIGNING_SIGNS = (
     "agent refused operation",
 )
 SIGNING_FAILED = "commit signing failed: unlock your signing agent, then rerun"
+PUSH_FAILED = "push failed: "
+
+
+def push_error(detail: str) -> str:
+    """A push's error, marked for failure_reason."""
+    return PUSH_FAILED + detail
 
 
 def batch_message(done: list[Artifact], stopped: list[str]) -> str | None:
@@ -121,6 +129,12 @@ def signing_failed(error: str) -> bool:
 def failure_reason(error: str) -> str:
     """Why a run that could not commit needs a person. Never retried
     unsigned: the person unlocks the agent (or fixes the hook) and reruns."""
+    if error.startswith(PUSH_FAILED):
+        line = first_line(error.removeprefix(PUSH_FAILED))
+        return (
+            f"hive committed the step's work but could not push it: {line}; "
+            "fix the cause, then rerun"
+        )
     line = first_line(error)
     if signing_failed(error):
         return f"{SIGNING_FAILED} (git: {line})"
