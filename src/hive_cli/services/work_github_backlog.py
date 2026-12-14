@@ -10,7 +10,10 @@ next page (`turn_page`), so every match is looked at, one page per pass,
 before a loop says the backlog is empty. Runs in flight on the pages
 already looked at in a cycle still count (`list("in-progress")` keeps
 them until the cursor is back on the first page), so a later page never
-frees their slots. A fresh issue with no hive label
+frees their slots. When the search shrank during a cycle (its total count
+went down on a later page), matches left an earlier page and the rest
+moved up a page, so the cycle starts over from the first page instead of
+ending. A fresh issue with no hive label
 is never picked. The search index can lag by seconds; every claim reads
 the issue again (`get()`, live) before it counts.
 
@@ -83,6 +86,9 @@ class GitHubBacklog:
         self._full = False  # the last search filled its page: more may follow
         # query -> in-progress tickets seen on earlier pages of this cycle
         self._earlier: dict[str | None, dict[str, Ticket]] = {}
+        # query -> the search's total count, last seen in this cycle
+        self._totals: dict[str | None, int] = {}
+        self._shifted = False  # matches left an earlier page in this cycle
 
     @property
     def page(self) -> int:
@@ -95,7 +101,8 @@ class GitHubBacklog:
 
     def turn_page(self) -> bool:
         """Nothing to take in this page: the next pass searches the next one.
-        False (and back to the first) after the last page."""
+        After the last page, back to the first: True when the search shrank
+        on a later page (the rest moved up: look again), else False."""
         if self._full and self._page < MAX_PAGE:
             for query, found in self._snapshots.items():
                 earlier = self._earlier.setdefault(query, {})
@@ -103,9 +110,13 @@ class GitHubBacklog:
             self._page += 1
             self.refresh()
             return True
-        self._page = 1
+        again = self._shifted and self._page > 1
+        self._page, self._shifted = 1, False
         self._earlier.clear()
-        return False
+        self._totals.clear()
+        if again:
+            self.refresh()
+        return again
 
     def recorded_workflow(self, ticket: Ticket) -> str | None:
         """The workflow the ticket's run recorded in its artifacts (read
@@ -122,7 +133,9 @@ class GitHubBacklog:
     ) -> list[Ticket]:
         if query not in self._snapshots:
             q = search_query(self.repo, self.search_labels, query)
-            items = self.gh.search(q, self._page)
+            page = self.gh.search(q, self._page)
+            self._shrank(query, page.total)
+            items = page.items
             self._full = len(items) >= PAGE
             self._snapshots[query] = [
                 self.tickets.from_issue(i) for i in items if "pull_request" not in i
@@ -133,6 +146,12 @@ class GitHubBacklog:
             earlier = self._earlier.get(query, {})
             found = found + [t for i, t in earlier.items() if i not in here]
         return [t for t in found if status is None or t.status == status]
+
+    def _shrank(self, query: str | None, total: int) -> None:
+        before = self._totals.get(query)
+        if self._page > 1 and before is not None and total < before:
+            self._shifted = True  # matches left an earlier page: the rest moved up
+        self._totals[query] = total
 
     def get(self, ticket_id: str) -> Ticket:
         """The issue now. A closed one reads as `closed`, whatever its labels

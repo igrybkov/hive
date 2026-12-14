@@ -1,5 +1,5 @@
 """`hive work move` and `hive work comment`: a person's side of a `states:`
-workflow, for local tickets. Registered lazily on `hive work`."""
+workflow, for local and GitHub tickets. Registered lazily on `hive work`."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def move(
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     state
         The state to move it to.
     """
@@ -67,7 +67,7 @@ def comment(ticket: str, text: str) -> None:
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     text
         The feedback, in plain words.
     """
@@ -78,4 +78,7 @@ def comment(ticket: str, text: str) -> None:
         added = work_control.comment(ticket, text, root)
     except HiveError as exc:
         _fail(exc)
-    sys.stdout.write(f"Added comment {added.number} to {ticket}.\n")
+    if added.url:
+        sys.stdout.write(f"Added a comment to {ticket}: {added.url}\n")
+    else:
+        sys.stdout.write(f"Added comment {added.number} to {ticket}.\n")

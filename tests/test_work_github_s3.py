@@ -9,6 +9,7 @@ run recorded from the bucket. No network, no boto3, no real agents.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import stat
@@ -553,3 +554,35 @@ def _ignore(repo, wt, pattern: str) -> None:
 def _assert_ignored(wt, path: str) -> None:
     probe = subprocess.run(["git", "check-ignore", "-q", path], cwd=wt, check=False)
     assert probe.returncode == 0, f"{path} is not ignored"
+
+
+def test_attach_names_the_host_of_a_session_recorded_elsewhere(
+    repo, gh, s3, monkeypatch
+):
+    from hive_cli.services import work_control
+
+    gh.add_issue(8, "Pick a db")
+    asked = _run(repo, 8, FakeAgent(verdicts={"planning": "ask"}))
+    assert asked.waiting == ("planning",)
+    here = socket.gethostname()
+    monkeypatch.setattr(socket, "gethostname", lambda: "laptop")  # not `here`
+    with pytest.raises(HiveError, match=f"are on {re.escape(here)}") as info:
+        work_control.attach(f"gh:{REPO}#8", repo)
+    assert "attach on that machine" in info.value.hint
+
+
+def test_attach_prefers_the_waiting_steps_host_over_an_older_local_session(
+    repo, gh, s3, monkeypatch
+):
+    from hive_cli.services import work_control
+
+    gh.add_issue(8, "Pick a db")
+    monkeypatch.setattr(socket, "gethostname", lambda: "laptop")
+    assert _run(repo, 8, FakeAgent()).state == "review"  # planning on laptop
+    gh.label(8, "hive:development", "alice")
+    monkeypatch.setattr(socket, "gethostname", lambda: "pod-1")
+    asked = _run(repo, 8, FakeAgent(verdicts={"implement": "ask"}))
+    assert asked.waiting == ("implement",)
+    monkeypatch.setattr(socket, "gethostname", lambda: "laptop")
+    with pytest.raises(HiveError, match="are on pod-1"):
+        work_control.attach(f"gh:{REPO}#8", repo)

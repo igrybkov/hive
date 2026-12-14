@@ -266,6 +266,15 @@ def test_the_stop_socket_stops_only_running_steps():
     assert not work_stops.sock_path("r9").exists()
 
 
+def test_the_stop_socket_says_which_ticket_it_serves():
+    from hive_cli.core.cancel import CancelGroup
+    from hive_cli.services import work_stops
+
+    assert work_stops.runner_of("r8") is None  # nobody serves it
+    with work_stops.serving("r8", CancelGroup(Cancel()), "gh:a/b#7"):
+        assert work_stops.runner_of("r8") == ("gh:a/b#7", os.getpid())
+
+
 def test_stop_is_a_registered_op(repo):
     from hive_cli.services import registry
 
@@ -275,3 +284,29 @@ def test_stop_is_a_registered_op(repo):
     # not serve its stop socket here, so the step stop gets no answer.
     with pytest.raises(HiveError, match="did not answer the stop of step p/b"):
         registry.call("work.stop", ref="local:1", main_repo=str(repo), step="p/b")
+
+
+@pytest.mark.parametrize("run_id", ["../r8", "/tmp/r8", "a/b", "", "r8\n"])
+def test_an_unsafe_run_id_never_reaches_a_socket(run_id, monkeypatch):
+    from hive_cli.services import work_stops
+
+    sent = []
+    monkeypatch.setattr(work_stops.client, "send", lambda *a, **k: sent.append(a))
+    assert work_stops.runner_of(run_id) is None
+    assert work_stops.stop_step(run_id, "p/a") is None
+    assert sent == []
+
+
+def test_a_runner_in_a_folder_others_can_write_is_not_trusted():
+    from hive_cli.core.cancel import CancelGroup
+    from hive_cli.services import work_stops
+
+    with work_stops.serving("r7", CancelGroup(Cancel()), "gh:a/b#7"):
+        folder = work_stops.sock_path("r7").parent
+        assert work_stops.runner_of("r7") == ("gh:a/b#7", os.getpid())
+        folder.chmod(0o777)
+        try:
+            assert work_stops.runner_of("r7") is None
+            assert work_stops.stop_step("r7", "p/a") is None
+        finally:
+            folder.chmod(0o755)

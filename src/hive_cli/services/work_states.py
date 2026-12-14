@@ -262,7 +262,7 @@ def drive(d: Drive) -> Ended:
         d.ticket.id, d.state, marker="in-progress", workflow=d.env.workflow
     )
     try:
-        with work_stops.serving(d.env.run_id, d.env.stops) as warning:
+        with work_stops.serving(d.env.run_id, d.env.stops, d.env.ticket_ref) as warning:
             if warning:
                 d.opts.progress(f"warning: {warning}")
             ended = _walk(d)

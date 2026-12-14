@@ -604,10 +604,11 @@ Usage: hive work answer [OPTIONS] TICKET TEXT
 
 Answer a waiting question, then continue the run.                                                   
 
-The step resumes its agent session with the answer as the next message.
+The step resumes its agent session with the answer as the next message. On GitHub it is posted as a 
+comment on the issue.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │ *  TEXT --text      The answer. [required]                                                       │
 │    --step           The asking step, when several wait.                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -632,7 +633,7 @@ The runner kills its agents, records each stopped step, and leaves the ticket re
 the other steps of the batch finish first.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │    --step           Stop only this step; the steps beside it run on.                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work approve --help ===
@@ -641,7 +642,7 @@ Usage: hive work approve TICKET
 Skip a paused interactive step (recorded as passed), then continue.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work resume --help ===
 Usage: hive work resume [OPTIONS]
@@ -661,7 +662,7 @@ Usage: hive work attach [OPTIONS] TICKET
 Print the command that reopens a step's agent session as a chat.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │    --step           The step (default: the waiting one).                                         │
 │    --exec           Open it now. [default: False]                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -704,7 +705,7 @@ Usage: hive work move [OPTIONS] TICKET STATE
 Move a ticket to another state (a person's move); --force for any state.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │ *  STATE --state    The state to move it to. [required]                                          │
 │    --force          Move it even if the state does not list it. [default: False]                 │
 │    --workflow -w    Workflow name.                                                               │
@@ -715,7 +716,7 @@ Usage: hive work comment TICKET TEXT
 Leave feedback on a ticket. The next agent state gets it as input.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ *  TICKET --ticket  Ticket reference: local:ID. [required]                                       │
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │ *  TEXT --text      The feedback, in plain words. [required]                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work take --help ===

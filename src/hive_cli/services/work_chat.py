@@ -36,24 +36,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ..agents import runners as agent_runners
-from ..config import get_settings
 from ..core.errors import HiveError
-from ..git import worktree_paths
 from ..work import engine, skills, states
 from ..work.artifacts import Artifact, ArtifactMeta, Finding
 from ..work.models import DONE
 from ..work.ports import Claim, ClaimTaken
 from . import (
     work_commits,
-    work_github,
     work_local,
+    work_open,
     work_restart,
     work_run,
-    work_sources,
     work_states,
     work_states_board,
     work_steps,
-    worktrees,
 )
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent / "work" / "plugin"
@@ -201,50 +197,17 @@ def render_skill(body: str, args: str, skill_dir: Path) -> str:
     return _PLACEHOLDER.sub(value, body)
 
 
-@dataclass(frozen=True)
-class _Ticket:
-    ticket: Any
-    tickets: Any  # LocalTickets, or GitHubStateTickets
-    store: Any  # the runner's store: LocalStore, S3Store, a GitHub one
-    claims: Any  # LocalClaims, or GitHubClaims
-    # A store shared across hosts: push(worktree) shares the chat's commit.
-    push: Any = None
+def _open(ref: str, main_repo: Path, take: bool = False) -> work_open.Opened:
+    """A take provisions the forge store's worktree; done and release need
+    the take's worktree. A local ref never checks it."""
+    hint = f"take its interactive state first: `hive work take {ref}`"
+    local = ref.startswith("local:")
+    return work_open.open_run(
+        ref, main_repo, provision=take, missing="" if take or local else hint
+    )
 
 
-def _open(ref: str, main_repo: Path, take: bool = False) -> _Ticket:
-    if not ref.startswith("local:"):
-        return _open_platform(ref, main_repo, take)
-    root, tickets = work_sources.local_sources(main_repo)
-    ticket = tickets.get(work_sources.parse_local_ref(ref))
-    # The runner's store (s3 too), so the next run reads what `done` wrote.
-    store = work_sources.local_store(ticket.id, root / "runs" / ticket.id)
-    return _Ticket(ticket, tickets, store, tickets.claims(ticket.id))
-
-
-def _open_platform(ref: str, main_repo: Path, take: bool) -> _Ticket:
-    """A GitHub ticket, with the store its runs use (in its worktree)."""
-    sources = work_sources.open_ticket(ref, main_repo)
-    branch = work_run.branch_for(sources.ticket, main_repo, sources.shared)
-    wt = worktree_paths.compute_worktree_path(branch, main_repo)
-    if not wt.is_dir():
-        if not take:
-            raise HiveError(
-                f"no worktree for {ref}",
-                hint=f"take its interactive state first: `hive work take {ref}`",
-            )
-        # Only the forge store keeps files in the worktree; with the others
-        # the take's run creates it, once the state proves takeable.
-        if get_settings().work.checked().artifacts.backend == "forge":
-            wt = worktrees.provision(branch, main_repo)
-    store, _ = sources.store(wt, branch)
-    push = None
-    if sources.shared and sources.forge:
-        forge = sources.forge
-        push = lambda worktree: forge.push(worktree, branch)  # noqa: E731
-    return _Ticket(sources.ticket, sources.tickets, store, sources.claims, push)
-
-
-def _bound(t: _Ticket, model: Any) -> Any:
+def _bound(t: work_open.Opened, model: Any) -> Any:
     """The ticket read again with the workflow's states bound on its source
     (a GitHub ticket's state is the label of one of them)."""
     work_states_board.bind(t.tickets, model)
@@ -262,23 +225,18 @@ def _check_takeable(ref: str, model: Any, view: Any, pipeline: Any) -> None:
         if pipeline
         else []
     )
-    local = ref.startswith("local:")
     if asked:
         q = asked[0]
         raise HiveError(
             f"{ref} waits for an answer: {q.step} asked: {q.question}",
-            hint=f'answer it with `hive work answer {ref} "<answer>"`'
-            if local
-            else work_github.REPLY_ON_GITHUB,
+            hint=f'answer it with `hive work answer {ref} "<answer>"`',
         )
     if states.is_human(model, state):
         moves = ", ".join(states.allowed_moves(model, state)) or "none"
         raise HiveError(
             f"{ref} is in {state}: {state} waits for a person (moves: {moves})",
             hint=f"see it with `hive work show {ref}`, then `hive work move` "
-            "or `hive work comment`"
-            if local
-            else "on GitHub, a person with write access changes its state label",
+            "or `hive work comment`",
         )
     headless = f"run `hive work {ref} --headless`"
     if not states.is_interactive(model, state):
@@ -341,7 +299,7 @@ class Finished:
     state: str  # where the ticket is now
 
 
-def _chat_claim(t: _Ticket, take_id: str) -> Claim:
+def _chat_claim(t: work_open.Opened, take_id: str) -> Claim:
     claim = t.claims.read()
     ref = t.ticket.ref
     if claim is None:
@@ -410,7 +368,7 @@ def finish(
     return Finished(t.ticket.ref, claim.step, artifact.meta.outcome, state)
 
 
-def _recorded(t: _Ticket, claim: Claim) -> Artifact | None:
+def _recorded(t: work_open.Opened, claim: Claim) -> Artifact | None:
     """The take's result, when an earlier `done` of it stored one."""
     x = claim.extra
     slot = (claim.step, int(x["round"]), int(x["attempt"]))
@@ -422,7 +380,7 @@ def _recorded(t: _Ticket, claim: Claim) -> Artifact | None:
 
 
 def _record(
-    t: _Ticket,
+    t: work_open.Opened,
     claim: Claim,
     verdict: str,
     summary: str,
@@ -457,7 +415,7 @@ def _record(
     return artifact
 
 
-def _settle(t: _Ticket, claim: Claim, mine: Claim, main_repo: Path) -> str:
+def _settle(t: work_open.Opened, claim: Claim, mine: Claim, main_repo: Path) -> str:
     """Apply the state's transition if the chat's step ended its visit;
     the ticket's state after it."""
     opts = work_run.Options(workflow=claim.extra["workflow"])
@@ -495,7 +453,7 @@ def release(ref: str, main_repo: Path, take_id: str) -> str:
     return claim.step
 
 
-def _released_ticket(t: _Ticket, claim: Claim, main_repo: Path) -> Any:
+def _released_ticket(t: work_open.Opened, claim: Claim, main_repo: Path) -> Any:
     """The ticket now; a platform ticket with its workflow's states bound."""
     if not hasattr(t.tickets, "bind_states"):
         return t.tickets.get(t.ticket.id)

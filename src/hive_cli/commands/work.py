@@ -349,11 +349,12 @@ def answer(
     """Answer a waiting question, then continue the run.
 
     The step resumes its agent session with the answer as the next message.
+    On GitHub it is posted as a comment on the issue.
 
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     text
         The answer.
     """
@@ -413,7 +414,7 @@ def stop(
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     """
     from ..services import work_control
 
@@ -432,7 +433,7 @@ def approve(ticket: str) -> None:
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     """
     from ..services import work_control
 
@@ -504,7 +505,7 @@ def attach(
     Parameters
     ----------
     ticket
-        Ticket reference: local:ID.
+        Ticket reference: local:ID, #N or gh:owner/repo#N.
     """
     from ..services import work_control
 

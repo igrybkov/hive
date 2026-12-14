@@ -491,6 +491,17 @@ def test_the_skill_uses_only_real_hive_work_commands():
     assert "hive ticket new" in text
 
 
+def test_the_skill_answers_moves_and_comments_on_github_tickets():
+    text = (
+        work_chat.plugin_dir() / "skills" / "hive-workflow" / "SKILL.md"
+    ).read_text()
+    assert "local tickets only" not in text
+    assert "reply to hive's question comment" not in text
+    assert "not a local ticket" not in text
+    assert "hive work stop <ref>" in text
+    assert "write access" in text
+
+
 # ---------------------------------------------------------------------------
 # hive ticket new
 # ---------------------------------------------------------------------------

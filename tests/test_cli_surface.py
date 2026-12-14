@@ -140,3 +140,11 @@ def test_bare_invocation_shows_help_and_does_not_crash(cli_runner):
     result = cli_runner.invoke(app, [])
     assert result.exit_code == 0
     assert "Usage: hive" in result.output
+
+
+def test_work_commands_take_github_refs(cli_runner, monkeypatch):
+    """`answer|move|comment|approve|stop|attach` take GitHub refs too."""
+    monkeypatch.setenv("COLUMNS", "200")
+    for sub in ("answer", "move", "comment", "approve", "stop", "attach"):
+        result = cli_runner.invoke(app, ["work", sub, "--help"])
+        assert "local:ID, #N or gh:owner/repo#N" in result.output, sub

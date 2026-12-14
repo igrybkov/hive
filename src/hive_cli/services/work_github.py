@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, get_args
 from urllib.parse import quote
@@ -65,20 +65,33 @@ def _writes(argv: list[str]) -> bool:
     return argv[2] == "-X" and argv[3] != "GET"
 
 
+@dataclass(frozen=True)
+class SearchPage:
+    items: list[dict[str, Any]]
+    total: int  # every match, on all pages
+
+
 class Gh:
     """`gh api`, one spawn per call; JSON in through stdin, JSON out."""
 
     def __init__(self, cwd: Path | None = None):
         self.cwd = cwd
-        self._viewer: int | None = None
+        self._viewer: dict[str, Any] | None = None
         # Called before every write; raises to stop it (see work_run).
         self.guard: Callable[[], None] | None = None
 
-    def viewer_id(self) -> int:
-        """The account id `gh` acts as (asked once): hive's own comments."""
+    def _user(self) -> dict[str, Any]:
+        """The account `gh` acts as (asked once)."""
         if self._viewer is None:
-            self._viewer = int(self.api("GET", "user")["id"])
+            self._viewer = dict(self.api("GET", "user") or {})
         return self._viewer
+
+    def viewer_id(self) -> int:
+        """The account id `gh` acts as: hive's own comments."""
+        return int(self._user()["id"])
+
+    def viewer_login(self) -> str:
+        return str(self._user().get("login") or "")
 
     def _run(self, argv: list[str], body: Any = None) -> Any:
         if self.guard and _writes(argv):
@@ -111,8 +124,9 @@ class Gh:
         pages = self._run([*argv, "--paginate", "--slurp"]) or []
         return [item for page in pages for item in page]
 
-    def search(self, q: str, page: int = 1) -> list[dict[str, Any]]:
-        """One page of `search/issues` (100, oldest first): one spawn."""
+    def search(self, q: str, page: int = 1) -> SearchPage:
+        """One page of `search/issues` (100, oldest first) and the number
+        of matches: one spawn."""
         path = (
             f"search/issues?q={quote(q, safe='')}&sort=created&order=asc&per_page=100"
         )
@@ -127,7 +141,10 @@ class Gh:
                     hint="narrow it with --query",
                 ) from exc
             raise
-        return list((data or {}).get("items") or [])
+        data = data or {}
+        return SearchPage(
+            list(data.get("items") or []), int(data.get("total_count") or 0)
+        )
 
     def graphql(self, query: str, **variables: str) -> Any:
         argv = ["gh", "api", "graphql", "-f", f"query={query}"]
