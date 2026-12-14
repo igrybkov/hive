@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.19.0 (2026-12-14)
+
+### Features
+
+- **work**: Hive work skill install|remove|status for Claude, Copilot and Codex
+  ([#40](https://github.com/igrybkov/hive/pull/40),
+  [`c741eb2`](https://github.com/igrybkov/hive/commit/c741eb2489a97f4561bd7deeae7fcaa648ae4e13))
+
+
 ## v0.18.1 (2026-12-14)
 
 ### Bug Fixes
