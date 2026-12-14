@@ -75,7 +75,7 @@ hive_cli/
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
-           plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it)
+           plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
            ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest)
@@ -132,6 +132,12 @@ hive_cli/
                          chat claim (expiry only, no pid), records its result as the step's artifact, settles the state;
                          local and GitHub tickets (each entry point binds the workflow's states first); records the
                          chat's Claude session when it lives in the worktree
+            work_skill.py the /hive-workflow skill as a copy in an agent's personal skills folder: claude
+                         (CLAUDE_CONFIG_DIR, ~/.claude, or a hive profile's), copilot and codex (one shared
+                         ~/.agents/skills copy; copilot with a profile: its COPILOT_HOME); select() takes the named
+                         agents or every detected one (detect(): the agent's config dir exists); targets() groups
+                         agents by folder; install/remove/check; a marker + digest tell current/stale/modified/legacy
+                         link/foreign; the two `hive doctor` rows
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             work_backlog.py `hive work next|loop` (local or `--source github`): claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
@@ -148,6 +154,7 @@ hive_cli/
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
             pane.py tab.py ticket.py work.py work_board.py (work move/comment for local and GitHub tickets, a lazy string target on work_app)
             work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
+            work_skill.py  work skill install|remove|status [--agent] (a lazy sub-app on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

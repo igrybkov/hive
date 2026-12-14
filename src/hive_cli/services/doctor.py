@@ -25,7 +25,7 @@ from ..core import proc, trace
 from ..core.errors import HiveError
 from ..git import list_worktrees
 from ..mux import get_mux
-from . import facts
+from . import facts, work_skill
 from . import status as status_service
 
 
@@ -117,7 +117,7 @@ def _version_of(binary: str, prefix: str) -> str:
 
 
 def environment() -> list[tuple[str, str]]:
-    """(name, value) rows: versions, multiplexer, agents on PATH."""
+    """(name, value) rows: versions, multiplexer, agents on PATH, the skill copy."""
     try:
         mux = get_mux()
         multiplexer = mux.name if mux else "none (not inside a session)"
@@ -130,4 +130,5 @@ def environment() -> list[tuple[str, str]]:
         ("zellij", _version_of("zellij", "zellij ")),
         ("multiplexer", multiplexer),
         ("agents", ", ".join(get_available_agents()) or "none found"),
+        *work_skill.doctor_rows(),
     ]

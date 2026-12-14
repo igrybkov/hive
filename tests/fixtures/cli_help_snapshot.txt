@@ -509,6 +509,8 @@ Drive tickets through agent workflows.
 │ resume      Continue every run in flight, one after another.                                     │
 │ schema      Print the workflow JSON Schema.                                                      │
 │ show        Show every artifact of a ticket's run, oldest first.                                 │
+│ skill       Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex (install,  │
+│             remove, status).                                                                     │
 │ status      List this repo's runs: status, last step, cost, and who runs them.                   │
 │ stop        Stop a running ticket's steps. Continue it later, or attach to a step.               │
 │ take        Take a ticket's interactive state into this chat session.                            │
@@ -745,6 +747,56 @@ Give back an interactive state a chat session took.
 Usage: hive work plugin-dir
 
 Print the folder of hive's Claude Code plugin (for --plugin-dir).
+=== hive work skill --help ===
+Usage: hive work skill COMMAND
+
+Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex (install, remove, status).
+
+╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
+│ install  Copy /hive-workflow into the skills folder of each agent found (or --agent).            │
+│ remove   Remove the installed /hive-workflow skill.                                              │
+│ status   Show whether /hive-workflow is installed and current (exit 1 if not).                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work skill install --help ===
+Usage: hive work skill install [OPTIONS]
+
+Copy /hive-workflow into the skills folder of each agent found (or --agent).
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ --agent       Agent to serve; repeat for more. Default: every agent found on this machine.       │
+│               copilot and codex share ~/.agents/skills. all: the three. [choices: claude,        │
+│               copilot, codex, all]                                                               │
+│ --profile -p  A hive profile: the agent config dir hive run -p NAME uses (claude and copilot     │
+│               only).                                                                             │
+│ --force       Replace a file or folder hive did not install (or a copy you edited). [default:    │
+│               False]                                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work skill remove --help ===
+Usage: hive work skill remove [OPTIONS]
+
+Remove the installed /hive-workflow skill.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ --agent       Agent to serve; repeat for more. Default: every agent found on this machine.       │
+│               copilot and codex share ~/.agents/skills. all: the three. [choices: claude,        │
+│               copilot, codex, all]                                                               │
+│ --profile -p  A hive profile: the agent config dir hive run -p NAME uses (claude and copilot     │
+│               only).                                                                             │
+│ --force       Replace a file or folder hive did not install (or a copy you edited). [default:    │
+│               False]                                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work skill status --help ===
+Usage: hive work skill status [OPTIONS]
+
+Show whether /hive-workflow is installed and current (exit 1 if not).
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ --agent       Agent to serve; repeat for more. Default: every agent found on this machine.       │
+│               copilot and codex share ~/.agents/skills. all: the three. [choices: claude,        │
+│               copilot, codex, all]                                                               │
+│ --profile -p  A hive profile: the agent config dir hive run -p NAME uses (claude and copilot     │
+│               only).                                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND
 

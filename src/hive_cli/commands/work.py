@@ -43,6 +43,11 @@ _RELEASE = "Give back an interactive state a chat session took."
 work_app.command(f"{_CHAT}:release", name="release", help=_RELEASE)
 _PLUGIN = "Print the folder of hive's Claude Code plugin (for --plugin-dir)."
 work_app.command(f"{_CHAT}:plugin_dir", name="plugin-dir", help=_PLUGIN)
+_SKILL = (
+    "Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex "
+    "(install, remove, status)."
+)
+work_app.command("hive_cli.commands.work_skill:skill_app", name="skill", help=_SKILL)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")

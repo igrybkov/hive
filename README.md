@@ -513,6 +513,7 @@ hive work take local:1         # a chat takes the interactive state; prints its 
 hive work done --ticket local:1 --take ID --verdict pass --summary s.md  # the chat records it
 hive work release local:1 --take ID  # give a taken state back, recording nothing
 hive work plugin-dir           # the Claude Code plugin with /hive:hive-workflow
+hive work skill install        # copy /hive-workflow for each agent found (--agent claude|copilot|codex|all, --profile NAME, --force; also remove, status)
 ```
 
 #### Running a local ticket
@@ -1023,9 +1024,32 @@ warning.
 hive ships a Claude Code plugin named `hive` with the `hive-workflow`
 skill. Load it with `claude --plugin-dir "$(hive work plugin-dir)"`.
 Claude Code names plugin skills `<plugin>:<skill>`, so the command is
-`/hive:hive-workflow`. To call it as `/hive-workflow` instead, link the
-skill into your user skills:
-`ln -s "$(hive work plugin-dir)/skills/hive-workflow" ~/.claude/skills/hive-workflow`.
+`/hive:hive-workflow`. To call it as `/hive-workflow` instead, run
+`hive work skill install`. For Claude Code it copies the skill into
+`$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`. With
+`--profile NAME` it uses the Claude config dir of that hive profile (the
+one `hive run -p NAME` gives Claude). After a hive upgrade,
+`hive work skill status` and `hive doctor` say the copy is stale, and
+`hive work skill install` refreshes it. An older hand-made symlink to the
+skill is replaced the same way. `hive work skill remove` takes it out.
+
+By default `install`, `status` and `remove` cover every agent found on
+this machine: Claude Code (`$CLAUDE_CONFIG_DIR` or `~/.claude` exists),
+Codex (`$CODEX_HOME`, `~/.codex` or `/etc/codex`) and Copilot CLI
+(`$COPILOT_HOME` or `~/.copilot`). Each agent that is not found gets a
+`skipped NAME: not found (...)` line. `--agent NAME` picks the agents
+instead, found or not: `claude`, `copilot`, `codex`, or `all`. Repeat it
+for more than one. Copilot CLI and Codex both read `~/.agents/skills`, so
+hive puts one shared copy there for both. Copilot also reads
+`~/.copilot/skills`; hive leaves that folder alone, because a second copy
+would make Copilot list the skill twice. With `--profile NAME`, Copilot
+gets its own copy in that profile's `COPILOT_HOME` instead. Codex reads
+personal skills only from `~/.agents/skills`: with a profile and no
+`--agent`, hive skips Codex, and `--agent codex --profile NAME` is
+refused. Each line of output names its agents when several are served,
+and `status` exits 1 unless every copy is current (or no agent is found). `hive doctor` shows the Claude copy and the shared copy on
+separate rows. Outside Claude the skill runs without a chat session, so a
+later visit of a state cannot find the chat.
 The examples below use the plugin form.
 
 `/hive:hive-workflow <ticket ref | free text>` drives a ticket from the
