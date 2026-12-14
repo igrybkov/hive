@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.18.1 (2026-12-14)
+
+### Bug Fixes
+
+- **work**: Admit a late answer for every question it fills; document report states after
+  needs-human ([#39](https://github.com/igrybkov/hive/pull/39),
+  [`c6d8e53`](https://github.com/igrybkov/hive/commit/c6d8e53bfed9163ee520e6751bede2fd5cde0c7d))
+
+
 ## v0.18.0 (2026-12-14)
 
 ### Features
