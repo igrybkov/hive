@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.17.0 (2026-12-14)
+
+### Features
+
+- **work**: S3 admission lock across hosts, SIGTERM drain, show/findings from the bucket
+  ([#37](https://github.com/igrybkov/hive/pull/37),
+  [`3ba37c2`](https://github.com/igrybkov/hive/commit/3ba37c2b520a76de18ba3019e98cfda9c29b0008))
+
+
 ## v0.16.0 (2026-12-14)
 
 ### Features
