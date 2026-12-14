@@ -99,6 +99,9 @@ chat or a pane again.
 2. Ask the user what to do, in plain words. The error lists the moves.
 3. Record the answer:
    - Approval or a decision: `hive work move <ref> <state>`.
+   - Leaving `needs-human`: if the workflow has a state that finishes the
+     work (for example a PR-notes or report state), offer a move there
+     rather than `done`. A move to `done` runs nothing.
    - Feedback: `hive work comment <ref> "<feedback>"`. Then, if the user
      sends it back, `hive work move <ref> <state>`. The next agent state
      gets the comments as input.

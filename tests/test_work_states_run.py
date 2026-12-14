@@ -44,7 +44,7 @@ def repo(temp_git_repo, isolated_worktrees):
     wf.mkdir(parents=True)
     for name in (
         "review", "loop", "triage", "interactive",
-        "selfloop", "handoff", "pick", "agents", "loopmove",
+        "selfloop", "handoff", "pick", "agents", "loopmove", "report",
     ):  # fmt: skip
         shutil.copy(STATES / f"{name}.yml", wf / f"{name}.yml")
     root = work_local.work_root(temp_git_repo)
@@ -304,6 +304,30 @@ def test_a_visit_moved_away_halfway_continues(repo):
     assert report.state == "done"
     # needs-human was an outcome: development came back as a new visit.
     assert "development@2/implement" in {m.step for m in report.artifacts}
+
+
+def test_a_report_state_runs_after_a_person_takes_over_from_needs_human(repo):
+    """The pattern README promises for report steps: a move runs nothing, so
+    a report lives in its own state, and a person sends the ticket there
+    from needs-human instead of done; the next run writes it."""
+    stuck = FakeAgent(results={"implement": StepResult(exit_code=1)})
+    first = _run(repo, stuck, workflow="report", error_retries=0)
+    assert first.state == "needs-human"
+    assert "pr-notes" not in [c["step"] for c in stuck.calls]
+    work_control.move("local:1", "pr-notes", repo)
+    agent = FakeAgent()
+    report = _run(repo, agent, workflow="report")
+    assert (report.state, report.finished) == ("done", "done")
+    assert [c["step"] for c in agent.calls] == ["pr-notes"]  # implement not rerun
+    assert "pr-notes@1/pr-notes" in {m.step for m in report.artifacts}
+    assert _moves(report)[-2:] == [("pr-notes", "human"), ("done", "agent")]
+
+
+def test_a_report_state_runs_on_the_happy_path(repo):
+    agent = FakeAgent()
+    report = _run(repo, agent, workflow="report")
+    assert (report.state, report.finished) == ("done", "done")
+    assert [c["step"] for c in agent.calls] == ["implement", "pr-notes"]
 
 
 def test_backlog_runs_a_ready_ticket_once_and_leaves_it_at_the_human_state(repo):

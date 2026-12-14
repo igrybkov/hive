@@ -21,7 +21,8 @@ them all); `state`, data `{"key": seq}` (the record's sequence number);
 and `answer`, data `{"key": [step, round, attempt]}` (`hive work answer`:
 its text and the replies before it answer every key of the question
 comment that asked that key, even after a state comment closed its
-window; an answer never answers another question comment).
+window, and admission (`settled`) counts every key it answers this way;
+an answer never answers another question comment).
 `posted` finds the first two, so neither is posted twice.
 """
 
@@ -38,6 +39,7 @@ from .ports import Comment
 
 SUMMARY_LIMIT = 4000
 _CLOSERS = frozenset({"question", "state"})
+Key = tuple[str, int, int]
 
 
 @dataclass(frozen=True)
@@ -90,10 +92,19 @@ def _keys(data: Any) -> list[tuple[str, int, int]]:
 
 def answers(
     remarks: Iterable[Remark], *, quiet: float, now: float
-) -> tuple[dict[tuple[str, int, int], str], frozenset[int]]:
+) -> tuple[dict[Key, str], frozenset[int]]:
     """(answer by question key, the ids of the replies used)."""
     ordered = sorted(remarks, key=lambda r: r.id)
-    out: dict[tuple[str, int, int], str] = {}
+    out, used = _in_windows(ordered, quiet=quiet, now=now)
+    _late_answers(ordered, out, used)
+    return out, frozenset(used)
+
+
+def _in_windows(
+    ordered: list[Remark], *, quiet: float, now: float
+) -> tuple[dict[Key, str], set[int]]:
+    """Answers inside question windows: (answer by key, reply ids used)."""
+    out: dict[Key, str] = {}
     used: set[int] = set()
     for index, remark in enumerate(ordered):
         keys = _question_keys(remark)
@@ -106,8 +117,7 @@ def answers(
             text = "\n\n".join(_said(r) for r in replies)
             out.update(dict.fromkeys(keys, text))
             used |= {r.id for r in replies}
-    _late_answers(ordered, out, used)
-    return out, frozenset(used)
+    return out, used
 
 
 def _question_keys(remark: Remark) -> list[tuple[str, int, int]]:
@@ -124,13 +134,15 @@ def _answer_key(remark: Remark) -> tuple[str, int, int] | None:
 
 
 def _late_answers(
-    ordered: list[Remark], out: dict[tuple[str, int, int], str], used: set[int]
-) -> None:
+    ordered: list[Remark], out: dict[Key, str], used: set[int]
+) -> dict[int, frozenset[Key]]:
     """Answer comments outside their question's window (a state comment
     closed it: the ticket moved away and back, and the same question is
     open again, not posted twice). The key names the question comment;
-    the answer answers its keys that have none yet."""
-    asked: list[list[tuple[str, int, int]]] = []
+    the answer answers its keys that have none yet. Returns, by answer
+    comment id, the keys it answered."""
+    asked: list[list[Key]] = []
+    resolved: dict[int, frozenset[Key]] = {}
     for remark in ordered:
         if keys := _question_keys(remark):
             asked.append(keys)
@@ -140,8 +152,11 @@ def _late_answers(
             continue
         group = next((g for g in reversed(asked) if key in g), None)
         if group is not None:
-            out.update({k: _said(remark) for k in group if k not in out})
+            fresh = frozenset(k for k in group if k not in out)
+            out.update(dict.fromkeys(fresh, _said(remark)))
             used.add(remark.id)
+            resolved[remark.id] = fresh
+    return resolved
 
 
 def _window(
@@ -162,9 +177,6 @@ def _window(
         if remark.writer and not remark.hive:
             replies.append(remark)
     return replies, False
-
-
-Key = tuple[str, int, int]
 
 
 @dataclass(frozen=True)
@@ -223,7 +235,7 @@ def settled(
     """Did writers reply to hive's newest question, the newest reply at
     least `quiet` seconds ago, or did an answer comment close it? (A later
     state comment: nothing is asked, unless an answer after it answers a
-    question late.)
+    question late; every key of its group it answers counts.)
 
     `state`: the ticket's state now, `visit` its current visit, `keys` the
     questions open in it, each when known (`Waits`). Only a question the
@@ -258,15 +270,14 @@ def _late_after(
     now: float,
     waits: Waits,
 ) -> bool:
-    """An answer after the newest state comment that answers a question
-    the ticket waits on late (it moved away and back): a run would take
-    it."""
-    _, used = answers(ordered, quiet=quiet, now=now)
-    return any(
-        r.id in used and waits.wants(key)
-        for r in ordered[index + 1 :]
-        if (key := _answer_key(r))
-    )
+    """An answer after the newest state comment that answers, late, a
+    question the ticket waits on (it moved away and back): a run would take
+    it. Every key the answer resolved counts, not only the one its marker
+    names: a late answer fills the rest of its question group."""
+    out, used = _in_windows(ordered, quiet=quiet, now=now)
+    late = _late_answers(ordered, out, used)
+    # No window reaches past a state comment: every answer after it is late.
+    return any(waits.wants(k) for r in ordered[index + 1 :] for k in late.get(r.id, ()))
 
 
 def replies(remarks: Iterable[Remark]) -> frozenset[int]:

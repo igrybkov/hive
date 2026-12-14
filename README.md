@@ -915,9 +915,27 @@ that a run holds. The next run records the move. You can also edit
 `status:` by hand; the next run treats it as a person's move.
 
 A move runs nothing, even a move to `done`: steps a state did not reach
-(say `pr-notes` after a verify loop gave up) stay unrun. A step that must
-run after a person takes over belongs in its own state; `needs-human` can
-move there.
+(say `pr-notes` after a verify loop gave up) stay unrun. A move only
+changes a label or the `status:`. It takes the ticket's claim for a moment
+(local) or refuses while a run holds it (GitHub), and it never starts an
+agent. On GitHub a person may also move the label by hand, with no hive
+process at all. A step that must run after a person takes over belongs in its own state;
+`needs-human` can move there:
+
+```yaml
+development:
+  steps: [...]          # implement, a verify loop with on_exhausted: needs-human
+  next: pr-notes
+pr-notes:               # its own state, so a person can send the ticket here
+  prompt_file: prompts/pr-notes.md
+  next: done
+```
+
+When the verify loop gives up, the ticket goes to `needs-human`. After
+fixing it, move it to `pr-notes` rather than `done`: the next run (or
+`loop`/`resume`) runs `pr-notes` as its own visit and finishes. Earlier
+results stay readable by the name of a step that ran
+(`{{ artifacts.implement.path }}`).
 
 `hive work comment <ticket> "<text>"` adds feedback. The comments made since
 the ticket last entered an agent state go to the next agent state: the

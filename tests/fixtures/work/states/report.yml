@@ -1,0 +1,12 @@
+# A report step in its own state: it runs after development on the happy
+# path, and after a person takes over from needs-human (a move runs nothing).
+defaults:
+  agent: claude
+states:
+  development:
+    steps:
+      - {name: implement, prompt: "Implement {{ ticket.title }}"}
+    next: pr-notes
+  pr-notes:
+    prompt: "Write the PR text for {{ ticket.title }}"
+    next: done

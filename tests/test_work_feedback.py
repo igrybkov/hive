@@ -345,3 +345,29 @@ def test_settled_ignores_an_answer_to_an_earlier_question_of_the_visit():
     assert not fb.settled(remarks, **kw, keys=frozenset({second}))
     assert fb.settled(remarks, **kw, keys=frozenset({first}))
     assert fb.settled(remarks, **kw)
+
+
+def test_settled_takes_a_late_answer_for_a_finished_member_of_the_group():
+    """Parallel steps KEY and K2 asked in one comment; a state comment
+    closed its window; KEY's step finished on record, K2 still waits. A
+    late answer naming KEY answers K2 too (the runner takes it for K2), so
+    admission must too."""
+    remarks = [_two_questions(10), _note(11, 5), _late(12, KEY)]
+    kw = dict(quiet=300, now=NOW, state="planning", visit=1)
+    assert fb.settled(remarks, **kw, keys=frozenset({K2}))
+    assert fb.settled(remarks, **kw, keys=frozenset({KEY}))
+    other = ("planning@1/c", 1, 1)
+    assert not fb.settled(remarks, **kw, keys=frozenset({other}))
+    got, used = fb.answers(remarks, quiet=300, now=NOW)
+    assert K2 in got and 12 in used
+
+
+def test_settled_ignores_group_keys_a_late_answer_did_not_resolve():
+    """A late answer naming K2 answered the whole group before the newest
+    state comment; a later one naming KEY resolves nothing new, so it does
+    not answer K2 again."""
+    remarks = [_two_questions(10), _note(11, 5), _late(12, K2), _note(13, 6),
+               _late(14, KEY)]  # fmt: skip
+    kw = dict(quiet=300, now=NOW, state="planning", visit=1)
+    assert not fb.settled(remarks, **kw, keys=frozenset({K2}))
+    assert 14 not in fb.answers(remarks, quiet=300, now=NOW)[1]
