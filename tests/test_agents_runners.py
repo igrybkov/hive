@@ -11,12 +11,15 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from hive_cli.agents import headless, run_copilot
 from hive_cli.agents import runner as runner_mod
+from hive_cli.agents.run_claude import clock_reset
 from hive_cli.agents.run_codex import RULES, parse_version, reset_time
 from hive_cli.agents.runner import StepRequest, StepResult, StopStep, clean_env
 from hive_cli.agents.runners import RUNNERS
@@ -41,6 +44,13 @@ STREAMS = Path(__file__).parent / "fixtures" / "work" / "streams"
 def req(**kw):
     base = dict(worktree=Path("/wt"), prompt="do it", model="m1", session_id="s-1")
     return StepRequest(**{**base, **kw})
+
+
+def _z(stamp: str) -> float:
+    return datetime.fromisoformat(stamp).timestamp()
+
+
+NOW = datetime(2026, 12, 15, 3, 3, 41, tzinfo=UTC).timestamp()  # local:8's limit
 
 
 def parse(name: str, fixture: str) -> StepResult:
@@ -179,6 +189,60 @@ class TestClaude:
     def test_parse_usage_limit(self):
         result = parse("claude", "claude_limit.jsonl")
         assert result.failed and result.error_kind == "usage_limit"
+
+    def test_parse_usage_limit_with_clock_reset(self):
+        result = parse("claude", "claude_limit_clock.jsonl")
+        assert result.failed and result.error_kind == "usage_limit"
+        assert 0 < result.retry_at - time.time() <= 86400
+
+    def test_failure_without_limit_has_no_reset(self):
+        line = (
+            '{"type":"result","subtype":"error_during_execution","is_error":true,'
+            '"result":"crashed; resets 11pm (UTC)"}'
+        )
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert event.failed and event.error_kind is None and event.retry_at is None
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                "You've hit your 5-hour limit \u00b7 resets 11pm (America/Chicago)"
+                " \u00b7 out of usage credits",
+                _z("2026-12-15T05:00:00+00:00"),
+            ),
+            ("resets 11:30pm (America/Chicago)", _z("2026-12-15T05:30:00+00:00")),
+            ("resets 5am (Europe/London)", _z("2026-12-15T05:00:00+00:00")),
+            ("resets 2am (Europe/London)", _z("2026-12-16T02:00:00+00:00")),  # passed
+            ("resets 12am (UTC)", _z("2026-12-16T00:00:00+00:00")),
+            ("resets 12pm (UTC)", _z("2026-12-15T12:00:00+00:00")),
+            # No zone: this host's (Tokyo here): 12:03 JST -> 17:00 JST.
+            (
+                "Claude usage limit reached. Resets at 5pm.",
+                _z("2026-12-15T08:00:00+00:00"),
+            ),
+            ("resets 5 PM (UTC)", _z("2026-12-15T17:00:00+00:00")),
+            ("resets Dec 16, 5am (America/Chicago)", _z("2026-12-16T11:00:00+00:00")),
+            ("resets Jan 2 at 5am (UTC)", _z("2027-01-02T05:00:00+00:00")),
+            ("Claude AI usage limit reached|1765861200", 1765861200.0),
+            ("resets 11pm (Mars/Olympus)", None),
+            ("resets 11pm (../etc)", None),
+            ("resets 13pm", None),
+            ("resets 11:75pm (UTC)", None),
+            ("resets Feb 30, 5am (UTC)", None),
+            ("resets Mon 9am", None),
+            ("resets 23:00", None),
+            ("resets soon", None),
+            ("You've hit your limit", None),
+        ],
+    )
+    def test_clock_reset_forms(self, text, expected):
+        assert clock_reset(text, now=NOW, local=ZoneInfo("Asia/Tokyo")) == expected
+
+    def test_clock_reset_follows_dst(self):
+        now = _z("2026-07-15T03:00:00+00:00")
+        found = clock_reset("resets 11pm (America/Chicago)", now=now)
+        assert found == _z("2026-07-15T04:00:00+00:00")  # CDT, UTC-5
 
     def test_init_reports_skills(self):
         line = (

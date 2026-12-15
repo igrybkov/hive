@@ -136,7 +136,7 @@ def _retry(p: Publisher, error: str) -> engine.Next | None:
     renews the claim meanwhile). None once it is committed."""
     held: engine.Next | None = None
     for wait in p.waits:
-        line = work_commits.first_line(error)
+        line = work_commits.headline(error)
         what = "push" if error.startswith(work_commits.PUSH_FAILED) else "commit"
         p.progress(f"  {what} failed ({line}); trying again in {wait:g}s")
         p.sleep(wait)

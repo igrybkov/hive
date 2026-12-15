@@ -44,6 +44,43 @@ def test_a_hook_failure_is_not_a_signing_failure():
     )
 
 
+# A signing failure as git prints it after pre-commit's output (local:7).
+REAL = (
+    "ruff (legacy alias)....Passed\nruff format....Passed\ncomplexipy....Passed\n"
+    "ruff (legacy alias)....(no files to check)Skipped\n"
+    "error: 1Password: agent returned an error\n\n"
+    "fatal: failed to write commit object\n"
+)
+GIT_SAID = "1Password: agent returned an error / failed to write commit object"
+
+
+def test_git_error_lines_win_over_hook_output():
+    assert work_commits.error_line(REAL) == GIT_SAID
+    assert work_commits.failure_reason(REAL) == (
+        "commit signing failed: unlock your signing agent, then rerun "
+        f"(git: {GIT_SAID})"
+    )
+
+
+def test_a_failed_hook_after_passing_ones_is_named():
+    text = (
+        "ruff....Passed\nruff format....Failed\n- hook id: ruff-format\n"
+        "- files were modified by this hook"
+    )
+    assert work_commits.error_line(text) == "ruff format....Failed"
+
+
+def test_error_line_falls_back_to_the_last_line():
+    assert work_commits.error_line("something odd\nlast words\n\n") == "last words"
+    assert work_commits.error_line("") == ""
+    assert len(work_commits.error_line("x" * 500)) == work_commits.LINE_MAX
+
+
+def test_headline_of_a_push_error():
+    error = work_commits.push_error("could not push b to origin: denied")
+    assert work_commits.headline(error).startswith("could not push b")
+
+
 def test_hold_keeps_each_agent_outcome_and_skips_shell():
     done = _art("a")
     failed = _art("b", outcome="fail")

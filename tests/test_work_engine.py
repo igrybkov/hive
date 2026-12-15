@@ -646,10 +646,37 @@ def _tries(*outcomes, **extra):
         (_tries("error", "pass"), 0.0),  # the last try decides
         (_tries("error", error_kind="stopped"), 0.0),  # a stop never counts
         (_tries("error", retry_at="2026-01-01T00:00:00Z"), 0.0),  # a limit waits
+        (_tries("error", error_kind="usage_limit"), 1800.0),  # no reset: a guess
+        (_tries("error", "error", "error", error_kind="usage_limit"), 1800.0),
+        (
+            _tries("error", error_kind="usage_limit", retry_at="2026-01-01T00:00:00Z"),
+            0.0,
+        ),
     ],
 )
 def test_backoff(tries, wait):
     assert _engine.backoff([("s", 1)], tries) == wait
+
+
+def test_backoff_limit_wait_is_the_callers():
+    tries = _tries("error", error_kind="usage_limit")
+    assert _engine.backoff([("s", 1)], tries, limit_wait=600.0) == 600.0
+
+
+@pytest.mark.parametrize(
+    ("tries", "unknown"),
+    [
+        (_tries("error", error_kind="usage_limit"), True),
+        (_tries("error"), False),
+        (
+            _tries("error", error_kind="usage_limit", retry_at="2026-01-01T00:00:00Z"),
+            False,
+        ),
+        (_tries("error", "pass", error_kind="usage_limit"), False),
+    ],
+)
+def test_unknown_limit(tries, unknown):
+    assert _engine.unknown_limit([("s", 1)], tries) is unknown
 
 
 def test_a_commit_error_stops_for_a_human_and_is_not_retried():

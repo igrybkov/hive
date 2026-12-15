@@ -2,7 +2,9 @@
 waiting for a limit's reset is past the cap.
 
 A usage limit belongs to the account, so a step that hit one pauses every
-step of that agent until the reset (`engine.agent_pauses`).
+step of that agent until the reset (`engine.agent_pauses`). A limit that
+named no reset time counts as an error, and its retry waits
+engine.LIMIT_WAIT, capped by the wait cap (`backoff`).
 """
 
 from __future__ import annotations
@@ -62,3 +64,19 @@ def wait_for_limit(wait: float, beat, opts, sleep) -> engine.Next | None:
         with beat:
             sleep(opts, wait)
     return stop
+
+
+def backoff(runs, found, opts) -> float:
+    """engine.backoff for a batch. A usage limit that named no reset time
+    waits engine.LIMIT_WAIT, capped by the wait cap, and says so. The cap is
+    read only then: a bad `work:` config never fails a run without a limit."""
+    pairs = [(r.path, r.round) for r in runs]
+    metas = [a.meta for a in found]
+    if not engine.unknown_limit(pairs, metas):
+        return engine.backoff(pairs, metas)
+    guess = min(engine.LIMIT_WAIT, max_wait(opts.max_limit_wait))
+    wait = engine.backoff(pairs, metas, limit_wait=guess)
+    opts.progress(
+        f"usage limit with no reset time: waiting until {at(opts.clock(), wait)}"
+    )
+    return wait

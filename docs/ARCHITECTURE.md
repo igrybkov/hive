@@ -140,7 +140,7 @@ hive_cli/
                          per-visit StateView of the store, apply next_state, record the move; stop at a human state
             work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
                          comment per state change, question comments; no-ops for local tickets
-            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap
+            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the capped wait for a limit with no reset time
             work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow;
                          show/findings sync the mirror from the bucket when the shell holds S3 keys)

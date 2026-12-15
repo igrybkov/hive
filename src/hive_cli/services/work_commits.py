@@ -33,6 +33,32 @@ def first_line(text: str) -> str:
     return ""
 
 
+LINE_MAX = 160  # room for git's two lines
+GIT_SAYS = ("error:", "fatal:")  # git's own lines, lowercase
+
+
+def error_line(text: str) -> str:
+    """Why a commit failed, in one line: git's own `error:`/`fatal:` lines
+    (prefix dropped, joined by " / "), else the pre-commit hook that Failed,
+    else the last non-empty line. Hook output comes first, so the first line
+    is usually a hook that passed."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    said = [
+        line.split(":", 1)[1].strip() for line in lines if line.startswith(GIT_SAYS)
+    ]
+    if said:
+        return " / ".join(said)[:LINE_MAX]
+    failed = next((line for line in lines if line.endswith("Failed")), None)
+    return (failed or (lines[-1] if lines else ""))[:LINE_MAX]
+
+
+def headline(error: str) -> str:
+    """One line for a failed commit or push, for progress and reasons."""
+    if error.startswith(PUSH_FAILED):
+        return first_line(error.removeprefix(PUSH_FAILED))
+    return error_line(error)
+
+
 def summary_of(artifact: Artifact) -> str:
     return artifact.body.split("## Summary", 1)[-1].split("\n## ", 1)[0].strip()
 
@@ -129,13 +155,12 @@ def signing_failed(error: str) -> bool:
 def failure_reason(error: str) -> str:
     """Why a run that could not commit needs a person. Never retried
     unsigned: the person unlocks the agent (or fixes the hook) and reruns."""
+    line = headline(error)
     if error.startswith(PUSH_FAILED):
-        line = first_line(error.removeprefix(PUSH_FAILED))
         return (
             f"hive committed the step's work but could not push it: {line}; "
             "fix the cause, then rerun"
         )
-    line = first_line(error)
     if signing_failed(error):
         return f"{SIGNING_FAILED} (git: {line})"
     return f"hive could not commit the step's work: {line}; fix the cause, then rerun"

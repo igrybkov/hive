@@ -28,6 +28,8 @@ STOPPED = "stopped"
 # error_kind of a step whose work hive could not commit (a locked signing
 # agent): `kept_outcome` holds its result, which counts once it is committed.
 COMMIT = "commit"
+# error_kind of a step that hit the agent's usage limit.
+USAGE_LIMIT = "usage_limit"
 
 
 class FindingInput(BaseModel):

@@ -708,11 +708,35 @@ def test_usage_limit_past_the_cap_goes_to_a_human(repo):
 def test_usage_limit_without_reset_time_backs_off_then_needs_human(repo):
     _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
     clock = Clock()
+    lines: list[str] = []
     report = _run(
-        repo, FakeAgent(results={"a": _limit()}), clock=clock, sleep=clock.sleep
+        repo,
+        FakeAgent(results={"a": _limit()}),
+        clock=clock,
+        sleep=clock.sleep,
+        progress=lines.append,
     )
     assert report.finished == "needs-human"
-    assert clock.slept == list(work_run.BACKOFF)
+    # No reset time: each retry waits the default guess, not 30/120/300 s.
+    assert clock.slept == [1800.0] * 3
+    assert any(
+        line.startswith("usage limit with no reset time: waiting until")
+        for line in lines
+    )
+
+
+def test_usage_limit_without_reset_time_wait_is_capped(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    clock = Clock()
+    report = _run(
+        repo,
+        FakeAgent(results={"a": _limit()}),
+        clock=clock,
+        sleep=clock.sleep,
+        max_limit_wait=600,
+    )
+    assert report.finished == "needs-human"
+    assert clock.slept == [600.0] * 3
 
 
 def test_missing_skill_is_a_startup_error_for_a_human(repo, monkeypatch):
@@ -772,9 +796,10 @@ def test_usage_limit_reset_in_the_past_counts_as_an_error(repo):
     _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
     sleeps: list[float] = []
     agent = FakeAgent(results={"a": _limit(time.time() - 1)})
-    report = _run(repo, agent, sleep=sleeps.append)
+    report = _run(repo, agent, sleep=sleeps.append, max_limit_wait=6 * 3600)
     assert report.finished == "needs-human"
-    assert sleeps == list(work_run.BACKOFF)
+    # A past reset is no reset: the default wait, and it counts.
+    assert sleeps == [1800.0] * 3
     assert all(m.retry_at is None for m in report.artifacts)
 
 

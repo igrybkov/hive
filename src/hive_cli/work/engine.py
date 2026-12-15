@@ -14,7 +14,8 @@ Rules:
   blocking problems. Then `on_exhausted` applies.
 - `error` (crash, timeout, limits) retries the same round with attempt+1,
   up to `error_retries`, then the run needs a human. A usage limit with a
-  reset time does not count (the runner waits for it). Deterministic errors
+  reset time does not count (the runner waits for it); one with no reset
+  time counts, and its backoff is LIMIT_WAIT. Deterministic errors
   (FATAL_ERRORS) go to a human at once, and so does a step whose work hive
   could not commit (COMMIT): its result is kept, never run again.
 - A shell step that fails retries up to `retry_flaky` times first.
@@ -42,7 +43,14 @@ from datetime import datetime
 from typing import Any, Literal
 
 from .actions import ActionStepBase
-from .artifacts import COMMIT, FATAL_ERRORS, STOPPED, ArtifactMeta, Finding
+from .artifacts import (
+    COMMIT,
+    FATAL_ERRORS,
+    STOPPED,
+    USAGE_LIMIT,
+    ArtifactMeta,
+    Finding,
+)
 from .models import (
     AgentStep,
     Defaults,
@@ -328,24 +336,53 @@ def counts_as_error(meta: ArtifactMeta) -> bool:
 
 
 BACKOFF = (30.0, 120.0, 300.0)  # seconds before the 1st, 2nd, 3rd+ re-run
+LIMIT_WAIT = 1800.0  # a usage limit that named no reset: wait this long (capped)
+
+Runs = Iterable[tuple[str, int]]
 
 
-def backoff(runs: Iterable[tuple[str, int]], metas: Iterable[ArtifactMeta]) -> float:
-    """Seconds to wait before re-running steps (path, round) whose last
-    attempt was a counted error. A usage limit waits for its reset time
-    instead, so it does not count here."""
-    metas = list(metas)
-    counted = 0
-    for path, round_ in runs:
-        tries = sorted(
-            (m for m in metas if (m.step, m.round) == (path, round_)),
-            key=lambda m: m.attempt,
-        )
-        if tries and counts_as_error(tries[-1]):
-            counted = max(counted, sum(1 for m in tries if counts_as_error(m)))
-    if not counted:
+def _tries(path: str, round_: int, metas: list[ArtifactMeta]) -> list[ArtifactMeta]:
+    return sorted(
+        (m for m in metas if (m.step, m.round) == (path, round_)),
+        key=lambda m: m.attempt,
+    )
+
+
+def _guessed(tries: list[ArtifactMeta]) -> bool:
+    """The last try is a usage limit that named no reset time."""
+    return (
+        bool(tries)
+        and counts_as_error(tries[-1])
+        and tries[-1].error_kind == USAGE_LIMIT
+    )
+
+
+def _wait_after(tries: list[ArtifactMeta], limit_wait: float) -> float:
+    if not tries or not counts_as_error(tries[-1]):
         return 0.0
+    if _guessed(tries):
+        return limit_wait
+    counted = sum(1 for m in tries if counts_as_error(m))
     return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
+
+
+def backoff(
+    runs: Runs, metas: Iterable[ArtifactMeta], limit_wait: float = LIMIT_WAIT
+) -> float:
+    """Seconds to wait before re-running steps (path, round) whose last
+    attempt was a counted error. A usage limit with a reset time waits for
+    it instead, so it does not count here; one that named no reset counts,
+    and waits `limit_wait`."""
+    metas = list(metas)
+    return max(
+        (_wait_after(_tries(p, r, metas), limit_wait) for p, r in runs), default=0.0
+    )
+
+
+def unknown_limit(runs: Runs, metas: Iterable[ArtifactMeta]) -> bool:
+    """Some run's last try is a usage limit that named no reset time."""
+    metas = list(metas)
+    return any(_guessed(_tries(p, r, metas)) for p, r in runs)
 
 
 def agent_pauses(metas: Iterable[ArtifactMeta], now: float) -> dict[str, float]:
