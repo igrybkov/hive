@@ -45,9 +45,9 @@ from typing import Any
 
 from ..core.errors import HiveError
 from ..work import comments
-from ..work.ports import Claim, ClaimTaken
+from ..work.ports import Claim, ClaimTaken, ForgeApiError
 from . import work_github, work_local
-from .work_github import Comments, Gh, GhError
+from .work_github import Comments, Gh
 
 _NOTE = "hive work: {text}"
 READ_BACK_WAITS = (1.0, 2.0, 4.0)  # seconds; far inside any claim's lease
@@ -229,7 +229,7 @@ class GitHubClaims:
             if cid < mine:
                 try:
                     self.comments.delete(cid)
-                except GhError:
+                except ForgeApiError:
                     pass
         return claim
 
@@ -251,7 +251,7 @@ class GitHubClaims:
             seen = dict(found).get(mine)
             if seen is not None and seen.owner == owner:
                 return found
-        with contextlib.suppress(GhError):
+        with contextlib.suppress(ForgeApiError):
             self.comments.delete(mine)
         raise HiveError(
             "GitHub did not show this run's claim comment back; not starting",
@@ -307,7 +307,7 @@ class GitHubClaims:
             self._expired(claim, "while it was renewed")
             self._check(claim, self.comments.edit(cid, claim_body(updated)))
             rival = self._replacer(cid)
-        except GhError as exc:
+        except ForgeApiError as exc:
             if exc.status == 404:
                 raise HiveError("this ticket's claim comment is gone") from exc
             return self._keep(claim, str(exc))
@@ -328,7 +328,7 @@ class GitHubClaims:
                 self.sleep(wait)
             try:
                 return self._retake(claim, ttl)
-            except GhError as exc:
+            except ForgeApiError as exc:
                 if exc.status == 404:
                     raise ClaimTaken("this ticket's claim comment is gone") from exc
                 why = str(exc)
@@ -377,6 +377,6 @@ class GitHubClaims:
             if cid in _replaces(current):
                 try:
                     self.comments.delete(cid)
-                except GhError:
+                except ForgeApiError:
                     left.append(str(cid))
         return ",".join(left)

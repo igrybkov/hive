@@ -1,7 +1,7 @@
 """The seams of `hive work`: ticket sources and artifact stores.
 
-Protocols only; implementations live in services/ (local folder and GitHub
-now; s3 and Gitea later). Capabilities that only some adapters have are flags, so the
+Protocols only; implementations live in services/ (local folder, GitHub
+and Gitea). Capabilities that only some adapters have are flags, so the
 core checks a flag and never an adapter's type.
 """
 
@@ -19,6 +19,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from .signals import Facts
+
+
+class ForgeApiError(HiveError):
+    """A forge API call failed (GitHub's `gh api`, Gitea's REST API);
+    `status` is the HTTP code when there is one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class ClaimTaken(HiveError):
@@ -238,7 +247,9 @@ class ForgeCapabilities:
 
     line_comments: bool = False  # review comments on diff lines
     check_runs: bool = False  # check runs (else commit statuses)
-    thread_resolve: bool = False  # resolve review threads
+    # The forge can list review threads and retire them; how (resolve, or
+    # a won't-fix note the adapter reads back as resolved) is its business.
+    thread_resolve: bool = False
     commit_statuses: bool = False  # a status per step on the head commit
 
 
@@ -292,8 +303,10 @@ class Forge(Protocol):
             (COMMENT) for one result; the adapter places each finding on a
             diff line, on the file, or in the review body
         threads(pr) -> list[ReviewThread]       thread_resolve
-        retire(threads)                         thread_resolve: resolve them
-            and minimize hive's comments in them as outdated
+        retire(threads)                         thread_resolve: retire them
+            (GitHub resolves them and minimizes hive's comments in them;
+            Gitea resolves them, or posts a won't-fix review it reads back
+            as resolved where the server cannot resolve)
         post_status(sha, context, state, description, url)
                                                 commit_statuses
         pr_commits(pr) -> set[str]              commit_statuses: the PR's

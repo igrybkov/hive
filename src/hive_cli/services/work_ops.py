@@ -198,8 +198,8 @@ def run_dir_for(ticket: str | None, main_repo: Path | None) -> Path:
         )
     if main_repo is None:
         raise HiveError("not inside a git repository")
-    if ref.startswith(("gh:", "#")):  # a bare id stays a local ticket
-        from . import work_sources  # GitHub refs only: keep `done` light
+    if ref.startswith(("gh:", "#", "gitea:")):  # a bare id stays a local ticket
+        from . import work_sources  # forge refs only: keep `done` light
 
         return work_sources.run_dir_of(ref, main_repo)
     from ..config import get_settings

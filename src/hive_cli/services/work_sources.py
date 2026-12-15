@@ -5,6 +5,8 @@ store and forge, chosen from the ticket ref and `work.artifacts.backend`.
                            `s3` store
     gh:owner/repo#N, #N, N GitHub tickets and claims; GitHub forge;
                            `local`, `forge` or `s3` store
+    gitea:owner/repo#N     Gitea or Forgejo tickets and claims; Gitea
+                           forge; `local` store (work_gitea_sources.py)
 
 A GitHub ticket's run folder (and its s3 key) is `gh-<owner>--<repo>-<N>`
 (`run_name`), so it never meets `local:<N>` in one folder or bucket.
@@ -58,6 +60,7 @@ from . import (
 from . import tickets as ticket_refs
 
 MIRROR = ".work/artifacts"
+REF_HINT = "use local:<id>, gh:owner/repo#N, #N, N or gitea:owner/repo#N"
 COPY_TTL = 3600.0  # seconds a `show` copy of forge artifacts is kept
 
 # (worktree, branch) -> (store, run dir: where steps find artifacts as
@@ -431,6 +434,10 @@ def _history(
 
 def _scope(ref: str, main_repo: Path) -> str:
     """An issue from a repo other than origin names that repo in its branch."""
+    if ref.startswith("gitea:"):
+        from . import work_gitea_sources  # it imports this module
+
+        return work_gitea_sources.scope(ref, main_repo)
     if not ref.startswith("gh:"):
         return ""
     repo = canonical(ref.removeprefix("gh:").partition("#")[0])
@@ -469,13 +476,17 @@ def run_dir_of(ref: str, main_repo: Path) -> Path:
     folder (`local` store, or the `s3` store's mirror), or the mirror in the
     ticket's worktree (`forge` store), with no GitHub call. A forge ticket
     with no worktree here (a fresh clone, a run elsewhere) is read from its
-    comments into a copy."""
+    comments into a copy. A Gitea ticket's is always the run folder."""
+    if ref.startswith("gitea:"):
+        from . import work_gitea_sources  # it imports this module
+
+        return work_gitea_sources.run_dir_of(ref, main_repo)
     try:
         parsed = ticket_refs.parse_ref(ref)
     except HiveError:
         raise HiveError(
             f"not a ticket reference: {ref!r}",
-            hint="use local:<id>, gh:owner/repo#N, #N or N",
+            hint=REF_HINT,
         ) from None
     origin = origin_repo(main_repo)
     repo = canonical(parsed.repo) if parsed.repo else origin
@@ -523,11 +534,15 @@ def open_ticket(ref: str, main_repo: Path) -> Sources:
     """The adapters for a ticket ref, with the ticket read once."""
     if ref.startswith("local:"):
         return _local(ref.removeprefix("local:"), main_repo)
+    if ref.startswith("gitea:"):
+        from . import work_gitea_sources  # it imports this module
+
+        return work_gitea_sources.sources(ref, main_repo)
     try:
         parsed = ticket_refs.parse_ref(ref)
     except HiveError:
         raise HiveError(
             f"not a ticket reference: {ref!r}",
-            hint="use local:<id>, gh:owner/repo#N, #N or N",
+            hint=REF_HINT,
         ) from None
     return _github(parsed, main_repo)

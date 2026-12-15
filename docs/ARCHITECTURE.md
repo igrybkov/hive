@@ -25,6 +25,12 @@ of being a review comment.
 | 4 | ui | `ui/` | everything that draws or reads keys: console messages, pickers, live boards, the Textual control plane, interactive flows | 0–3 | commands |
 | 5 | cli | `commands/`, `app.py` | cyclopts apps: parse → call services / ui → print → exit code | 0–4 | other `commands/*` modules (except `app` and completion) |
 
+Network clients (`urllib.request`, `http.client`, `boto3`, `botocore`,
+`requests`, `httpx`) are confined the same way (`NETWORK_LIBS` /
+`NETWORK_OK` in `tests/test_architecture.py`): only `services/work_s3.py`
+and `services/work_gitea_api.py` talk to a remote API themselves.
+Everything else reaches the network through `gh` or git, via `core.proc`.
+
 Two conventions make the rule cheap to follow: `core/models.py` holds the
 dataclasses that more than one layer-2 package needs (`WorktreeInfo`,
 `GitSummary`, `PaneInfo`, `TabSpec`, `PaneSpec`), and `core/errors.py`
@@ -78,8 +84,8 @@ hive_cli/
            plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex; the coordinator pane of the ticket tab runs it, see its "In the ticket's tab" section)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
-           ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest, ReviewThread)
-           review.py (pure: findings placed on a PR diff (line, file, review body), `hive:finding`/`hive:review` markers, agent threads vs people's, which threads a newer result supersedes, which threads `hive work fix` takes, the @fix step, commit status of a result)
+           ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest, ReviewThread; ForgeApiError, the base of GhError and GiteaError)
+           review.py (pure: findings placed on a PR diff (line, file, review body), `hive:finding`/`hive:review` markers, agent threads vs people's, which threads a newer result supersedes, which threads `hive work fix` takes, the @fix step, commit status of a result; diff_files (a full PR diff as `place` takes it); the `hive:retired` marker of a won't-fix review)
            comments.py (forge comment codec: hidden `hive:<kind>` markers, <details> bodies, split over 65,536 chars, status table)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
            work_tab.py   the per-ticket tab of `hive work <ticket>`: `#<id> <short title>`, one coordinator pane (pure)
@@ -104,6 +110,10 @@ hive_cli/
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F)
             work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses
+            work_gitea_api.py GiteaApi: Gh's shape (api, pages, viewer, guard) over Gitea's REST API through an injectable transport (urllib by default, imported lazily); token from HIVE_GITEA_TOKEN in the Authorization header only; pages() stops on a short page, X-Total-Count, a page with nothing new, or 200 pages; parse_version/can_resolve (Forgejo's `+gitea-` versions never resolve)
+            work_gitea.py GiteaTickets (issues as tickets, `hive:<state>` labels by id, made on first use; bind_states refuses `states:` workflows), GiteaForge (GitHubForge's push; PRs found by listing and filtering on head branch and repo; draft = `WIP:` title prefix, mark_ready strips it)
+            work_gitea_reviews.py GiteaReviewForge: findings as one COMMENT review (line comments by `new_position`, the rest in the body; a 400/422 posts body-only), threads from every review's comments grouped by path and signed line, retire: resolve a conversation's root on Gitea 1.26+ when nothing in it stays open, else one won't-fix review with a `hive:retired` marker read back as resolved until someone comments; commit statuses
+            work_gitea_sources.py `gitea:owner/repo#N` refs: parse, origin on the configured host, Sources (GitHubClaims and Access on GiteaApi; local store only; github_app refused), run folder `runs/gitea-<owner>--<repo>-<N>`, branch scope
             work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses; pushes first when the PR's head is behind; failures are warnings
             work_fix.py  `hive work fix`: the PR's open threads that count go to the first loop's fixer (step @fix), then the run restarts at that loop's block
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments; require_writer (hive's own write access), post_answer, add_comment
@@ -338,7 +348,9 @@ client with no end and no single return value.
 Test fixtures shared by every spec (added in A0): `short_tmp` (short path
 for sockets), `fake_proc` (records and scripts `core.proc.run`), `temp_git_repo`
 (exists), `FakeMux` (F0), `pane_server` (F0). Every test file runs in CI with
-no zellij, tmux, gh or network.
+no zellij, tmux, gh or network; the autouse `no_network` fixture makes
+`urllib.request.urlopen` raise, and Gitea tests swap in `FakeGitea`
+(tests/gitea_fake.py) as the transport.
 
 ## A0/F0/F1/F2/F3/F4/F5/F6 status and divergences from this doc
 

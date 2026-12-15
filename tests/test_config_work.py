@@ -172,3 +172,32 @@ def test_github_app_identity_is_refused_for_a_github_ticket(temp_git_repo, monke
         assert gh.calls == []
     finally:
         reset_settings()
+
+
+class TestGiteaConfig:
+    def test_default_is_none(self):
+        assert WorkConfig().gitea is None
+
+    def test_url_trailing_slash_is_stripped(self):
+        cfg = WorkConfig.model_validate({"gitea": {"url": "https://git.example.com/"}})
+        assert cfg.gitea is not None
+        assert cfg.gitea.url == "https://git.example.com"
+
+    def test_subpath_and_port_are_kept(self):
+        cfg = WorkConfig.model_validate({"gitea": {"url": "http://h:3000/git/"}})
+        assert cfg.gitea is not None
+        assert cfg.gitea.url == "http://h:3000/git"
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            {"url": "ftp://x"},
+            {"url": "https://"},
+            {"url": "git.example.com"},
+            {},
+            {"url": "https://g.test", "token": "nope"},
+        ],
+    )
+    def test_bad_blocks_are_refused(self, block):
+        with pytest.raises(ValidationError):
+            WorkConfig.model_validate({"gitea": block})

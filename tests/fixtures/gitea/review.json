@@ -1,0 +1,8 @@
+{
+  "id": 300, "user": {"id": 1, "login": "hive", "type": "User"},
+  "team": null, "state": "COMMENT", "body": "", "commit_id": "",
+  "stale": false, "official": false, "dismissed": false, "comments_count": 0,
+  "submitted_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T10:00:00Z",
+  "html_url": "https://g.test/acme/widgets/pulls/12#issuecomment-300",
+  "pull_request_url": "https://g.test/acme/widgets/pulls/12"
+}

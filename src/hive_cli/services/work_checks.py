@@ -10,6 +10,7 @@ from ..agents import run_codex, run_copilot, runner
 from ..config import get_settings
 from ..core import proc
 from ..core.errors import HiveError
+from . import work_gitea_api
 
 # work.agent_auth: what to do when a granted name is not set.
 _AUTH_HINTS = {
@@ -31,10 +32,11 @@ def auth_grants(agent: str) -> tuple[str, ...]:
 def shell_deny(store) -> tuple[str, ...]:
     """Env names shell steps never get: the store's runner-only prefixes
     (s3: AWS_), every agent login work.agent_auth lets through, and
-    work.shell_env_deny."""
+    work.shell_env_deny. The Gitea token never goes to a shell step."""
     prefixes = tuple(f"{p}*" for p in getattr(store, "runner_only_env", ()))
     logins = tuple(name for agent in runner.AUTH_ENV for name in auth_grants(agent))
-    return (*prefixes, *logins, *get_settings().work.checked().shell_env_deny)
+    cfg = get_settings().work.checked()
+    return (*prefixes, *logins, work_gitea_api.TOKEN_ENV, *cfg.shell_env_deny)
 
 
 def shell_env(parent: Mapping[str, str], deny: tuple[str, ...]) -> dict[str, str]:

@@ -36,6 +36,7 @@ def test_hive_schema_has_strict_work_section():
         "shell_env_deny",
         "forge_identity",
         "forge_reports",
+        "gitea",
         "usage_limit_max_wait",
         "ticket_source",
         "state_labels",

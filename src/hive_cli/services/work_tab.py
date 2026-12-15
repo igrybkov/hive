@@ -62,12 +62,19 @@ def _in_session(mux: Any) -> bool:
     return mux is not None and bool(mux.own_pane_id())
 
 
-def blocked() -> str | None:
+def blocked(ref: str | None = None) -> str | None:
     """Why the tab is not offered here, in a multiplexer session; None when
     it is. The tab's agents get no AWS keys, and a step pane's `hive work
-    done` would need them to write an s3 artifact store."""
+    done` would need them to write an s3 artifact store. The coordinator
+    gets no HIVE_GITEA_TOKEN either, and its `hive work` calls on a Gitea
+    ticket need it."""
     if not _in_session(muxes.get_mux()):
         return None
+    if ref is not None and ref.strip().startswith("gitea:"):
+        return (
+            "the ticket tab does not work with Gitea tickets yet: "
+            "running here, in this pane"
+        )
     if get_settings().work.checked().artifacts.backend == "s3":
         return (
             "the ticket tab does not work with the s3 artifact store yet: "
@@ -80,7 +87,7 @@ def mode(ref: str, env: Mapping[str, str] | None = None) -> Mode:
     """off: not in a multiplexer session (or `blocked`); here: in this
     ticket's own tab; elsewhere: in another ticket's tab; open: a new tab
     for this ticket."""
-    if not _in_session(muxes.get_mux()) or blocked():
+    if not _in_session(muxes.get_mux()) or blocked(ref):
         return "off"
     marker = (os.environ if env is None else env).get(TAB_ENV)
     if not marker:

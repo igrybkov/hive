@@ -275,3 +275,12 @@ def test_the_tab_marker_never_reaches_an_agent_step():
 
     env = {"PATH": "/bin", "HIVE_TICKET_TAB": "local:1", "HIVE_TAKE_ID": "x"}
     assert set(clean_env(env)) == {"PATH"}
+
+
+def test_no_tab_for_a_gitea_ticket(mux):
+    """The coordinator gets no HIVE_GITEA_TOKEN, and its `hive work` calls
+    on the ticket would need it: run here instead."""
+    assert "Gitea tickets" in (work_tab.blocked("gitea:acme/widgets#7") or "")
+    assert work_tab.mode("gitea:acme/widgets#7", {}) == "off"
+    assert work_tab.blocked("local:1") is None
+    assert work_tab.mode("local:1", {}) == "open"

@@ -1,0 +1,5 @@
+{
+  "id": 1, "name": "bug", "exclusive": false, "is_archived": false,
+  "color": "ee0701", "description": "Something is not working",
+  "url": "https://g.test/api/v1/repos/acme/widgets/labels/1"
+}

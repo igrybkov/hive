@@ -639,12 +639,12 @@ work:
 | `codex: api_key` | `CODEX_API_KEY` |
 
 hive passes only that exact name. It fails before any step when the name
-is not set. `GH_TOKEN`, `GITHUB_TOKEN`, `AWS_*` and `HIVE_GITHUB_APP_KEY`
-never reach an agent, whatever the mode. For Codex with `login`, mount
+is not set. `GH_TOKEN`, `GITHUB_TOKEN`, `AWS_*`, `HIVE_GITHUB_APP_KEY` and
+`HIVE_GITEA_TOKEN` never reach an agent, whatever the mode. For Codex with `login`, mount
 `auth.json` into a writable `$CODEX_HOME`.
 
-Shell steps never get the login names a mode lets through, since they
-run code the agents wrote. To keep other names from them, for example
+Shell steps never get the login names a mode lets through, nor
+`HIVE_GITEA_TOKEN`, since they run code the agents wrote. To keep other names from them, for example
 `GH_TOKEN` on a background worker, list them in `work.shell_env_deny`
 (globs allowed). It is empty by default.
 
@@ -1059,6 +1059,59 @@ even a finished run: the review and gate run again, new commits are
 pushed to the PR, and `mark_pr_ready` runs again. `fix` needs a `steps:`
 workflow with a loop that has `fix:`, and an open PR. `hive work dismiss`
 for findings is not built yet.
+
+#### Gitea and Forgejo
+
+A Gitea or Forgejo issue runs as `gitea:owner/repo#N`. In a clone whose
+origin is on that server, `gitea:#N` and `gitea:N` mean origin's repo.
+A bare `#N` or `N` stays a GitHub issue.
+
+```yaml
+work:
+  gitea:
+    url: https://git.example.com  # http(s)://host[:port][/subpath], no /api
+  artifacts:
+    backend: local                # the only store for Gitea tickets now
+  forge_reports:
+    reviews: true
+    checks: true
+```
+
+hive reads the token from `HIVE_GITEA_TOKEN`. It never passes that
+variable to an agent or to a shell step. For an app-style identity, make
+a bot user, give it write access to the repo, and put its token there
+(`forge_identity.mode: github_app` is refused for Gitea tickets).
+
+What a run does on Gitea:
+
+- The status is a `hive:<state>` label, and the claim is hive's marker
+  comment on the issue, as on GitHub.
+- `open_pr` opens a draft as a `WIP:` title prefix. `mark_pr_ready`
+  removes the prefix.
+- With `reviews`, each result is one review. A finding on diff lines sits
+  on its last line. Gitea has no file comments, so every other finding
+  goes in the review body.
+- When a newer result replaces hive's older threads, Gitea 1.26 and later
+  resolves them. Forgejo (up to 17) and older Gitea cannot resolve, so hive
+  posts one "won't fix" review that names those threads. hive reads them
+  as resolved until someone comments in them again.
+- With `checks`, each step gets a commit status. Gitea has no check runs.
+- `hive work fix gitea:owner/repo#N` works as on GitHub.
+
+Not built yet: `states:` workflows (hive refuses them on a Gitea ticket),
+the ticket tab (in Zellij or tmux a Gitea ticket runs in the current
+pane, because the tab's coordinator never gets `HIVE_GITEA_TOKEN`),
+the `forge` and `s3` stores, `hive work next|loop` and `hive ticket` for
+Gitea, `hive work config` for Gitea refs, more than one Gitea server per
+repo, and outdated-thread detection (the API has no such flag).
+
+Gitea puts every review comment on one line into one conversation, and
+resolves the whole conversation from its first comment. hive treats each
+round's finding as its own thread. It resolves a conversation only when
+no finding in it is still open. Until then it retires older rounds there
+with the "won't fix" review. A finding that lands later on a line whose
+conversation is already resolved stays hidden on Gitea's web page, while
+hive (and `hive work fix`) still sees it as open.
 
 #### Chat: `/hive-workflow`
 

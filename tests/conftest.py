@@ -127,6 +127,19 @@ def no_real_agent_launches(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Fail any test that reaches a real HTTP transport (Gitea's client goes
+    through a urllib opener; tests swap in a fake transport)."""
+    import urllib.request
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("network in tests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", refuse)
+
+
+@pytest.fixture(autouse=True)
 def clean_environment(tmp_path, short_tmp, monkeypatch):
     """Clean environment for all tests.
 

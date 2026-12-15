@@ -273,10 +273,35 @@ def test_cli_bare_start_with_a_forced_backend_outside_it_runs_here(cli, monkeypa
 def test_cli_bare_start_on_a_blocked_store_warns_and_runs_here(cli, monkeypatch):
     fake = FakeMux()
     monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
-    monkeypatch.setattr(work_tab, "blocked", lambda: "no tab on this store")
+    monkeypatch.setattr(work_tab, "blocked", lambda ref=None: "no tab on this store")
     result = _invoke("local:1")
     assert "warning: no tab on this store" in result.output
     assert "paused:" in result.output
+    assert not fake.named("new_tab") and not fake.named("new_pane")
+
+
+def test_cli_bare_start_on_a_gitea_ticket_runs_here(cli, monkeypatch):
+    """The coordinator would get no HIVE_GITEA_TOKEN: no tab, run here (and
+    here it stops at the missing work.gitea config)."""
+    fake = FakeMux()
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
+
+    def no_tab(*a, **kw):
+        raise AssertionError("open_tab called for a Gitea ticket")
+
+    ran: list[str] = []
+    real_run = work_run.run
+
+    def spy(ref, *a, **kw):
+        ran.append(ref)
+        return real_run(ref, *a, **kw)
+
+    monkeypatch.setattr(work_tab, "open_tab", no_tab)
+    monkeypatch.setattr(work_run, "run", spy)
+    result = _invoke("gitea:acme/widgets#7")
+    assert "warning: the ticket tab does not work with Gitea tickets" in result.output
+    assert ran == ["gitea:acme/widgets#7"]  # run here, in this process
+    assert "work.gitea.url" in result.output
     assert not fake.named("new_tab") and not fake.named("new_pane")
 
 

@@ -290,3 +290,102 @@ def test_fix_after_rules():
     held = [_try(1, "error", error_kind="commit", kept_outcome="pass"), _try(2, "pass")]
     assert review.fix_after(held, run, 3) == ("done", "")
     assert review.next_attempt(held + [_meta("@fix", 2, 7)], run) == 3
+
+
+DIFF = """\
+diff --git a/a.py b/a.py
+index 1111111..2222222 100644
+--- a/a.py
++++ b/a.py
+@@ -1,3 +1,4 @@
+ one
++two
+ three
+ four
+diff --git a/b.py b/b.py
+index 1111111..2222222 100644
+--- a/b.py
++++ b/b.py
+@@ -10,2 +10,2 @@ def f():
+-    old
++    new
+     same
+diff --git a/new.py b/new.py
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/new.py
+@@ -0,0 +1,2 @@
++x = 1
++y = 2
+diff --git a/gone.py b/gone.py
+deleted file mode 100644
+index 4444444..0000000
+--- a/gone.py
++++ /dev/null
+@@ -1,1 +0,0 @@
+-bye
+diff --git a/logo.png b/logo.png
+index 5555555..6666666 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/old name.py b/new name.py
+similarity index 90%
+rename from old name.py
+rename to new name.py
+index 7777777..8888888 100644
+--- a/old name.py
++++ b/new name.py
+@@ -1,1 +1,1 @@
+-a
++b
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+"""
+
+
+class TestDiffFiles:
+    def test_files_and_their_new_lines(self):
+        files = review.diff_files(DIFF)
+        assert files["a.py"] == {1, 2, 3, 4}
+        assert files["b.py"] == {10, 11}
+        assert files["new.py"] == {1, 2}
+        assert files["new name.py"] == {1}
+        assert "old name.py" not in files
+
+    def test_deleted_binary_and_mode_only_have_no_lines(self):
+        files = review.diff_files(DIFF)
+        assert files["gone.py"] is None
+        assert files["logo.png"] is None
+        assert files["run.sh"] is None
+
+    def test_empty(self):
+        assert review.diff_files("") == {}
+
+    def test_place_takes_it(self):
+        files = review.diff_files(DIFF)
+        placed = review.place(
+            [_finding("a.py", 2), _finding("logo.png", 1, "F2"),
+             _finding("c.py", 1, "F3")], files,
+        )  # fmt: skip
+        assert [f.id for f in placed.line] == ["F1"]
+        assert [f.id for f in placed.file] == ["F2"]
+        assert [f.id for f in placed.body] == ["F3"]
+
+
+class TestRetired:
+    def test_marker_round_trip(self):
+        body = review.retired_marker(["12", "34"]) + "\nWon't fix"
+        assert review.retired_ids(body) == {"12", "34"}
+
+    def test_other_bodies_have_none(self):
+        assert review.retired_ids("Won't fix") == set()
+        assert review.retired_ids(review.finding_comment(KEY, _finding())) == set()
+        assert review.retired_ids('<!-- hive:retired {"threads": 5} -->') == set()
+
+    def test_body_lists_the_threads(self):
+        t = ReviewThread("12", "a.py", 3, False, False, (_agent_comment(),))
+        body = review.retired_body([t])
+        assert review.retired_ids(body) == {"12"}
+        assert "Won't fix" in body
+        assert "- `a.py:3` **major**" in body

@@ -350,6 +350,22 @@
       "title": "GitHubConfig",
       "type": "object"
     },
+    "GiteaConfig": {
+      "additionalProperties": false,
+      "description": "The Gitea or Forgejo server of `gitea:owner/repo#N` tickets. The\ntoken comes from HIVE_GITEA_TOKEN only (never from config).",
+      "properties": {
+        "url": {
+          "description": "The server's web address: http(s)://host[:port][/subpath], without /api",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "GiteaConfig",
+      "type": "object"
+    },
     "HooksConfig": {
       "description": "Configuration for agent lifecycle hooks.\n\nAttributes:\n    enabled: When true, hive injects hook wiring per launch (or into a\n        named profile) so agent lifecycle events reach the pane socket.\n    task_context: When true, an agent started in an issue worktree gets\n        the task brief: Claude through a SessionStart hook, other agents\n        as their first prompt (see `AgentConfig.prompt_args`).",
       "properties": {
@@ -662,6 +678,18 @@
         },
         "forge_reports": {
           "$ref": "#/$defs/ForgeReportsConfig"
+        },
+        "gitea": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GiteaConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The Gitea or Forgejo server for gitea:owner/repo#N tickets"
         },
         "shell_env_deny": {
           "description": "Env names (globs allowed) that shell steps never get, for example GH_TOKEN on a background worker. Shell steps run code the agents wrote. The names work.agent_auth lets through for agents and the s3 store's AWS_* keys are always left out.",

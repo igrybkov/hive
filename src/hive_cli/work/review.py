@@ -1,8 +1,10 @@
 """Findings on a pull request, and its review threads: pure rules.
 
 What `work_reports` posts after each loop pass, and what `hive work fix`
-hands to the fixer. No forge calls here; the adapter
-(services/work_github_reviews.py) does the I/O.
+hands to the fixer. No forge calls here; the adapters
+(services/work_github_reviews.py, services/work_gitea_reviews.py) do the
+I/O. Where a forge cannot resolve threads (Forgejo, older Gitea), hive's
+won't-fix review carries a `hive:retired` marker naming them.
 
 hive's review comments start with a marker naming the result they come
 from (`hive:finding {"key": [step, round, attempt], "id": "F1"}`), and so
@@ -66,6 +68,36 @@ def review_body(key: Key, title: str, unplaced: Sequence[Finding]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def retired_marker(ids: Sequence[str]) -> str:
+    """Where a forge cannot resolve threads (Forgejo, older Gitea): the
+    marker of hive's won't-fix review, naming the threads it retires."""
+    return comments.marker("retired", {"threads": [str(i) for i in ids]})
+
+
+def retired_ids(body: str) -> set[str]:
+    """The thread ids a `hive:retired` marker names; empty for other text."""
+    found = comments.read_marker(body)
+    if not found or found[0] != "retired" or not isinstance(found[1], dict):
+        return set()
+    ids = found[1].get("threads")
+    return {str(i) for i in ids} if isinstance(ids, list) else set()
+
+
+def retired_body(threads: Sequence[ReviewThread]) -> str:
+    """hive's won't-fix review body: the marker, why, and each thread."""
+    lines = [
+        retired_marker([t.id for t in threads]),
+        "Won't fix: a newer round of the same review replaced these threads.",
+    ]
+    for t in threads:
+        where = f"{t.path}:{t.line}" if t.line else t.path
+        root = t.comments[0].body if t.comments else ""
+        text = comments.without_marker(root).strip()
+        first = text.splitlines()[0] if text else ""
+        lines.append(f"- `{where}` {first}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
 def posted_key(body: str, kind: str | None = None) -> Key | None:
     """The key of a `hive:review` or `hive:finding` marker (only `kind`'s
     when given); None for any other text."""
@@ -102,6 +134,45 @@ def right_lines(patch: str) -> set[int]:
         elif text.startswith(("+", " ")) and line:
             out.add(line)
             line += 1
+    return out
+
+
+def _diff_path(section: list[str]) -> str | None:
+    """The new path of one file's section of a full diff (the old one for
+    a deletion)."""
+    old = None
+    for text in section:
+        if text.startswith("rename to "):
+            return text.removeprefix("rename to ")
+        if text.startswith("+++ b/"):
+            return text.removeprefix("+++ b/")
+        if text.startswith("--- a/"):
+            old = text.removeprefix("--- a/")
+    if old is not None:
+        return old
+    head = section[0].removeprefix("diff --git ") if section else ""
+    _, sep, right = head.partition(" b/")
+    return right if sep else None
+
+
+def diff_files(diff: str) -> dict[str, set[int] | None]:
+    """A pull request's full diff (`git diff`'s format) as `place` takes it:
+    each file and its new-side lines. A file with no new lines to comment
+    on (deleted, binary, mode only) is None."""
+    out: dict[str, set[int] | None] = {}
+    sections: list[list[str]] = []
+    for text in diff.splitlines():
+        if text.startswith("diff --git "):
+            sections.append([text])
+        elif sections:
+            sections[-1].append(text)
+    for section in sections:
+        path = _diff_path(section)
+        if path is None:
+            continue
+        hunks = any(_HUNK.match(t) for t in section)
+        deleted = "+++ /dev/null" in section
+        out[path] = right_lines("\n".join(section)) if hunks and not deleted else None
     return out
 
 
