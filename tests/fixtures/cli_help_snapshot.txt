@@ -492,31 +492,33 @@ Usage: hive work COMMAND [OPTIONS] [ARGS]
 Drive tickets through agent workflows.
 
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
-│ answer      Answer a waiting question, then continue the run.                                    │
-│ approve     Skip a paused interactive step (recorded as passed), then continue.                  │
-│ ask         Ask the user a question (agents call this). Then stop working.                       │
-│ attach      Print the command that reopens a step's agent session as a chat.                     │
-│ comment     Leave feedback on a ticket. The next agent state gets it as input.                   │
-│ config      Show the workflow a ticket gets and why, and render every template.                  │
-│ done        End the current step (agents call this). Then stop working.                          │
-│ findings    List the run's current findings (each step's latest artifact).                       │
-│ fix         Run the workflow's fixer on the PR's open review threads, then rerun its checks.     │
-│ loop        Keep N tickets in flight; start the next one when one ends.                          │
-│ move        Move a ticket to another state (a person's move); --force for any state.             │
-│ new         Create a ticket from an idea, then start it.                                         │
-│ next        Claim the next ticket a worker may take and run it.                                  │
-│ plugin-dir  Print the folder of hive's Claude Code plugin (for --plugin-dir).                    │
-│ release     Give back an interactive state a chat session took.                                  │
-│ resume      Continue every run in flight, one after another.                                     │
-│ schema      Print the workflow JSON Schema.                                                      │
-│ show        Show every artifact of a ticket's run, oldest first.                                 │
-│ skill       Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex (install,  │
-│             remove, status).                                                                     │
-│ status      List this repo's runs: status, last step, cost, and who runs them.                   │
-│ stop        Stop a running ticket's steps. Continue it later, or attach to a step.               │
-│ take        Take a ticket's interactive state into this chat session.                            │
-│ validate    Validate a workflow file or folder; with no path, every visible workflow.            │
-│ workflows   List workflow names and the file each resolves to (first match wins).                │
+│ answer       Answer a waiting question, then continue the run.                                   │
+│ approve      Skip a paused interactive step (recorded as passed), then continue.                 │
+│ ask          Ask the user a question (agents call this). Then stop working.                      │
+│ attach       Print the command that reopens a step's agent session as a chat.                    │
+│ comment      Leave feedback on a ticket. The next agent state gets it as input.                  │
+│ config       Show the workflow a ticket gets and why, and render every template.                 │
+│ coordinator  Start the ticket tab's coordinator: Claude with hive's plugin.                      │
+│ done         End the current step (agents call this). Then stop working.                         │
+│ findings     List the run's current findings (each step's latest artifact).                      │
+│ fix          Run the workflow's fixer on the PR's open review threads, then rerun its checks.    │
+│ follow       Show one step's agent events from the ticket tab's run.                             │
+│ loop         Keep N tickets in flight; start the next one when one ends.                         │
+│ move         Move a ticket to another state (a person's move); --force for any state.            │
+│ new          Create a ticket from an idea, then start it.                                        │
+│ next         Claim the next ticket a worker may take and run it.                                 │
+│ plugin-dir   Print the folder of hive's Claude Code plugin (for --plugin-dir).                   │
+│ release      Give back an interactive state a chat session took.                                 │
+│ resume       Continue every run in flight, one after another.                                    │
+│ schema       Print the workflow JSON Schema.                                                     │
+│ show         Show every artifact of a ticket's run, oldest first.                                │
+│ skill        Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex (install, │
+│              remove, status).                                                                    │
+│ status       List this repo's runs: status, last step, cost, and who runs them.                  │
+│ stop         Stop a running ticket's steps. Continue it later, or attach to a step.              │
+│ take         Take a ticket's interactive state into this chat session.                           │
+│ validate     Validate a workflow file or folder; with no path, every visible workflow.           │
+│ workflows    List workflow names and the file each resolves to (first match wins).               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ TICKET --ticket  Ticket reference: local:ID (a markdown file in the work tickets folder), or a   │
@@ -525,6 +527,7 @@ Drive tickets through agent workflows.
 │ --headless       Run interactive steps headless too (a states workflow stops instead). [default: │
 │                  False]                                                                          │
 │ --from           Rerun from this top-level step.                                                 │
+│ --here           Run here, in this pane, even inside a mux session. [default: False]             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work workflows --help ===
 Usage: hive work workflows
@@ -748,6 +751,29 @@ Give back an interactive state a chat session took.
 Usage: hive work plugin-dir
 
 Print the folder of hive's Claude Code plugin (for --plugin-dir).
+=== hive work follow --help ===
+Usage: hive work follow --step STR TICKET
+
+Show one step's agent events from the ticket tab's run.                                             
+
+The ticket tab's step panes run this. It ends when the run ends.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
+│ *  --step           The step path, as the pane's title shows. [required]                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work coordinator --help ===
+Usage: hive work coordinator --repo PATH TICKET
+
+Start the ticket tab's coordinator: Claude with hive's plugin.                                      
+
+The ticket tab's first pane runs this. It drops agent, step and credential names from its own       
+environment, sets HIVE_TICKET_TAB and hands off to Claude.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
+│ *  --repo           The ticket's main repo (names the tab). [required]                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work skill --help ===
 Usage: hive work skill COMMAND
 

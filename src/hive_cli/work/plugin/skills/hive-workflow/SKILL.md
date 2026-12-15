@@ -47,6 +47,33 @@ The argument is one of:
 Then run `hive work status` and `hive work show <ref>` to see where the
 ticket is.
 
+## In the ticket's tab
+
+Run `printenv HIVE_TICKET_TAB`. If it prints this ticket's ref, you are
+the coordinator pane of the ticket's tab (opened by `hive work <ref>` in
+Zellij or tmux). Then follow this section instead of section 2:
+
+- Never run `hive work take` here, and never `--headless`. Run
+  `hive work <ref>` in the background (the Bash tool's background mode).
+  It runs the headless steps, each agent step in its own pane that shows
+  what the agent does, and stops where a person is needed.
+- When it ends, read its report:
+  - "Opened <step> in a pane": the interactive step waits in the new
+    pane, which has focus. Tell the user to work there. The step ends
+    when they finish it there (`hive work done` in that pane). When they
+    say it is done, or `hive work status` shows no chat session on the
+    ticket, run `hive work <ref>` in the background again.
+  - A question: ask the user, then run `hive work answer <ref> "<answer>"`
+    in the background. It continues the run here.
+  - A human state, done, or "claimed by": as in section 2.
+  - "interactive steps ... `hive work approve`" (a workflow without
+    states): offer `hive work approve <ref>` (skip the step),
+    `hive work attach <ref>` (reopen the step's session as a chat, only
+    when the step ran before), or
+    `hive work <ref> --headless` (run it headless).
+- `hive work stop <ref>` stops the run. Closing this pane loses nothing:
+  hive holds every bit of state.
+
 ## 2. Act on the ticket's state
 
 Run `hive work take <ref>`. It takes the state into this chat only when the

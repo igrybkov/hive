@@ -71,6 +71,13 @@ def done(
     verdict
         pass or fail.
     """
+    if not (ticket or take) and _pane_take():
+        rt = _pane_take()
+        _done_in_chat(
+            rt.take_ticket, rt.take_id, verdict, summary, findings, move,
+            session or rt.take_session, pane=True,
+        )  # fmt: skip
+        return
     if session is not None and not (ticket or take):
         _fail(
             HiveError(
@@ -101,7 +108,23 @@ def _read(path: Path | None) -> str:
         raise HiveError(f"cannot read summary {path}: {exc.strerror}") from exc
 
 
-def _done_in_chat(ticket, take_id, verdict, summary, findings, move, session) -> None:
+def _pane_take():
+    """The take of a ticket tab's step pane (its env names it), or None."""
+    from ..config.runtime import RuntimeSettings
+
+    rt = RuntimeSettings()
+    return rt if rt.take_id and rt.take_ticket else None
+
+
+PANE_DONE = (
+    "Tell the coordinator (the first pane of this tab) that you are done: "
+    "it continues the ticket.\n"
+)
+
+
+def _done_in_chat(
+    ticket, take_id, verdict, summary, findings, move, session, pane=False
+) -> None:
     from ..services import work_chat, work_ops
 
     if not (ticket and take_id):
@@ -118,8 +141,13 @@ def _done_in_chat(ticket, take_id, verdict, summary, findings, move, session) ->
     sys.stdout.write(
         f"Recorded {result.outcome} for {result.step}. "
         f"{ticket} is in {result.state} now.\n"
-        f"Continue it in the background: hive work {ticket} --headless\n"
     )
+    if pane:
+        sys.stdout.write(PANE_DONE)
+    else:
+        sys.stdout.write(
+            f"Continue it in the background: hive work {ticket} --headless\n"
+        )
     if result.outcome != verdict:
         sys.exit(1)
 

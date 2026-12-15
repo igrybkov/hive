@@ -127,6 +127,14 @@ class RuntimeSettings(HiveBaseSettings):
         Path | None, Field(None, validation_alias="HIVE_WORK_OUTBOX")
     ]
     work_dir: Annotated[Path | None, Field(None, validation_alias="HIVE_WORK_DIR")]
+    # The ticket tab (services/work_tab.py): the coordinator pane's marker,
+    # and the take an interactive step's pane finishes with `hive work done`.
+    ticket_tab: Annotated[str | None, Field(None, validation_alias="HIVE_TICKET_TAB")]
+    take_ticket: Annotated[str | None, Field(None, validation_alias="HIVE_TAKE_TICKET")]
+    take_id: Annotated[str | None, Field(None, validation_alias="HIVE_TAKE_ID")]
+    take_session: Annotated[
+        str | None, Field(None, validation_alias="HIVE_TAKE_SESSION")
+    ]
 
     zellij_session_name: Annotated[
         str, Field("default", validation_alias="ZELLIJ_SESSION_NAME")

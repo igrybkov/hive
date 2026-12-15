@@ -58,7 +58,7 @@ hive_cli/
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
            protocol.py   NDJSON ops (get/set/subscribe/restart/stop/ping/call), encode/decode
-           server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets
+           server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets/stream
   git/     repo.py worktree.py status.py github.py analysis.py   (facts + effects on git/gh; no prompts, no prints)
   agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
            runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist; NEVER floor (also on a step's own env); AUTH_ENV login names granted by work.agent_auth)
@@ -75,13 +75,14 @@ hive_cli/
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
-           plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex)
+           plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex; the coordinator pane of the ticket tab runs it, see its "In the ticket's tab" section)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
            ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest, ReviewThread)
            review.py (pure: findings placed on a PR diff (line, file, review body), `hive:finding`/`hive:review` markers, agent threads vs people's, which threads a newer result supersedes, which threads `hive work fix` takes, the @fix step, commit status of a result)
            comments.py (forge comment codec: hidden `hive:<kind>` markers, <details> bodies, split over 65,536 chars, status table)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
+           work_tab.py   the per-ticket tab of `hive work <ticket>`: `#<id> <short title>`, one coordinator pane (pure)
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
            zellij/       backend.py (CLI calls), kdl.py (render TabSpec/SessionSpec), keybinds.py (render keybind block)
            tmux/         backend.py (TmuxMux + bootstrap), conf.py (render tmux.conf), control.py (control-mode client/parser)
@@ -142,6 +143,15 @@ hive_cli/
                          agents or every detected one (detect(): the agent's config dir exists); targets() groups
                          agents by folder; install/remove/check; a marker + digest tell current/stale/modified/legacy
                          link/foreign; the two `hive doctor` rows
+            work_tab.py  the ticket tab: mode() (off/open/here/elsewhere from get_mux() and HIVE_TICKET_TAB), open_tab()
+                         (create, focus, or reopen the coordinator pane: `hive work coordinator <ref> --repo <repo>`,
+                         which execs Claude with hive's plugin and coordinator_env() of its own environment,
+                         `/hive:hive-workflow continue <ref>`), run_here() (the coordinator's in-place run: viewer panes, then the paused
+                         interactive state taken with work_chat.take into a focused pane; the process exits)
+            work_tab_panes.py the tab's other panes: step_pane_argv (`env -i` allowlisted env + HIVE_TAKE_*, Claude on
+                         the step prompt), FollowServer (one in-tab process's agent events, op `follow`; not a
+                         control-socket op, so not in registry.OPS), Viewers (one unfocused `hive work follow`
+                         pane per agent step), follow()
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             work_backlog.py `hive work next|loop` (local or `--source github`): claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
@@ -153,13 +163,15 @@ hive_cli/
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
            pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
-           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py
+           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines)
            tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
             pane.py tab.py ticket.py work.py work_board.py (work move/comment for local and GitHub tickets, a lazy string target on work_app)
             work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
             work_skill.py  work skill install|remove|status [--agent] (a lazy sub-app on work_app)
             work_fix.py    work fix (a lazy string target on work_app)
+            work_backlog.py work next|loop (lazy string targets on work_app; `help=` carries the full text)
+            work_tab.py    work follow: a ticket tab's step pane (lazy string target on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

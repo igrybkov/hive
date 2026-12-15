@@ -73,6 +73,8 @@ COMMANDS: dict[str, list[str]] = {
         "take",
         "release",
         "plugin-dir",
+        "follow",
+        "coordinator",
         "skill",
         "skill install",
         "skill remove",

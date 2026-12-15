@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -355,7 +356,7 @@ class ZellijMux:
         Returns the tab id Zellij prints on stdout, or None on failure.
         """
         session = self.own_session() or "hive"
-        path = paths.layouts_dir() / session / f"tab-{spec.name}.kdl"
+        path = paths.layouts_dir() / session / f"tab-{_slug(spec.name)}.kdl"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(render_tab_file(spec))
         opts = [] if focus else ["--no-focus"]
@@ -387,6 +388,14 @@ class ZellijMux:
         if cwd:
             cmd += ["--cwd", cwd]
         _run([*cmd, "--width", width, "--height", height, "--", *argv])
+
+
+_NOT_FILE_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _slug(name: str) -> str:
+    """A tab name as a file name: `#3 a/b` -> `3-a-b` (a `/` would be a folder)."""
+    return _NOT_FILE_SAFE.sub("-", name).strip("-") or "tab"
 
 
 def is_running_in_zellij() -> bool:

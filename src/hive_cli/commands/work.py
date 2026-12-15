@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -52,32 +52,49 @@ _FIX = (
     "Run the workflow's fixer on the PR's open review threads, then rerun its checks."
 )
 work_app.command("hive_cli.commands.work_fix:fix", name="fix", help=_FIX)
+# Backlog mode and the tab's step panes: lazy too.
+_BACKLOG = "hive_cli.commands.work_backlog"
+_NEXT = """Claim the next ticket a worker may take and run it.
+
+It takes ready tickets, tickets in a headless agent state, and (on
+GitHub) needs-input tickets whose question has a settled reply; never
+human or interactive states. The claim is read back, so two runners
+never take the same ticket: the one that lost moves on to the next."""
+work_app.command(f"{_BACKLOG}:next_ticket", name="next", help=_NEXT)
+_LOOP = """Keep N tickets in flight; start the next one when one ends.
+
+Picks tickets as `hive work next` does. Runs counted at the ticket
+source take slots too, wherever they run. On GitHub the count comes
+from the same search (with --query, only matching tickets count); with
+the s3 artifact store, loops on several machines take turns through a
+lock in the bucket, otherwise they can overshoot N for a moment. Stops
+when no ticket is left to take. Ctrl+C (or `hive work stop` on any of
+its tickets) stops every run: the tickets go back to what they were.
+SIGTERM (a pod shutting down) stops it like Ctrl+C; a second SIGTERM
+ends it at once."""
+work_app.command(f"{_BACKLOG}:loop", name="loop", help=_LOOP)
+_FOLLOW = """Show one step's agent events from the ticket tab's run.
+
+The ticket tab's step panes run this. It ends when the run ends."""
+work_app.command("hive_cli.commands.work_tab:follow", name="follow", help=_FOLLOW)
+_COORDINATOR = """Start the ticket tab's coordinator: Claude with hive's plugin.
+
+The ticket tab's first pane runs this. It drops agent, step and
+credential names from its own environment, sets HIVE_TICKET_TAB and
+hands off to Claude."""
+work_app.command(
+    "hive_cli.commands.work_tab:coordinator", name="coordinator", help=_COORDINATOR
+)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
 ]
 _HEADLESS = "Run interactive steps headless too (a states workflow stops instead)."
 HeadlessOpt = Annotated[bool, Parameter(negative="", help=_HEADLESS)]
-# next/loop run unattended, so headless is their default.
-InteractiveOpt = Annotated[
+HereOpt = Annotated[
     bool,
-    Parameter(
-        negative="",
-        help="Pause at interactive steps (needs-input) instead of running "
-        "them headless.",
-    ),
+    Parameter(negative="", help="Run here, in this pane, even inside a mux session."),
 ]
-HEADLESS_NOTE = (
-    "Running headless: interactive steps run without a pane. "
-    "Pass --interactive to pause at them instead."
-)
-
-
-def _backlog_options(interactive: bool):
-    opts = _options(headless=not interactive)
-    if not interactive:
-        opts.progress(HEADLESS_NOTE)
-    return opts
 
 
 def _repo_root() -> Path | None:
@@ -126,6 +143,34 @@ def _stoppable(opts: Options, drain: bool = False) -> Iterator[Options]:
 
     with sigint.stoppable(opts.cancel, drain=drain):
         yield opts
+
+
+def _progress(line: str) -> None:
+    sys.stderr.write(line + "\n")
+
+
+def _in_tab(
+    ticket: str,
+    root: Path,
+    opts: Options,
+    run: Callable[[Options], RunReport],
+    allowed: bool = True,
+) -> RunReport:
+    """Run in place; in the ticket's own tab, with step panes (work_tab)."""
+    from ..core import paths
+    from ..services import work_tab
+
+    mode = work_tab.mode(ticket) if allowed else "off"
+    if mode == "elsewhere":
+        opts.progress(
+            f"warning: this is another ticket's tab: {ticket} runs here, without panes"
+        )
+    if mode != "here":
+        return run(opts)
+    got = work_tab.run_here(ticket, root, opts, run, hive=paths.hive_executable())
+    if got.pane is not None:
+        sys.stdout.write(work_views.step_pane(got.pane, ticket))
+    return got.report
 
 
 def _report(report: RunReport) -> None:
@@ -199,6 +244,7 @@ def start(
         str | None,
         Parameter(name="--from", help="Rerun from this top-level step."),
     ] = None,
+    here: HereOpt = False,
 ) -> None:
     """Start or continue a run for a ticket.
 
@@ -206,6 +252,9 @@ def start(
     off. If the workflow or the repo changed since then, the block where the
     run stopped starts over. GitHub tickets push the branch and open a draft
     PR; without a forge the run ends at a local branch plus this report.
+
+    Inside Zellij or tmux, a bare `hive work <ticket>` opens (or focuses) the
+    ticket's tab, with a coordinator chat in its first pane.
 
     Parameters
     ----------
@@ -218,10 +267,28 @@ def start(
     if ticket is None:
         work_app.help_print([])
         return
+    from ..core import paths
+    from ..services import work_tab
+
     root = _need_repo("hive work")
+    bare = not (headless or here or workflow or from_step)
     try:
+        if bare and (note := work_tab.blocked()):
+            _progress(f"warning: {note}")
+        if bare and work_tab.mode(ticket) == "open":
+            opened = work_tab.open_tab(
+                ticket, root, progress=_progress, hive=paths.hive_executable()
+            )
+            sys.stdout.write(work_views.tab_opened(opened))
+            return
         with _stoppable(_options(workflow, headless, from_step)) as opts:
-            report = work_run.run(ticket, root, opts)
+            report = _in_tab(
+                ticket,
+                root,
+                opts,
+                lambda o: work_run.run(ticket, root, o),
+                allowed=not headless,
+            )
     except HiveError as exc:
         _fail(exc)
     _report(report)
@@ -354,7 +421,12 @@ def answer(
     root = _need_repo("hive work answer")
     try:
         with _stoppable(_options()) as opts:
-            report = work_control.answer(ticket, text, root, opts, step=step)
+            report = _in_tab(
+                ticket,
+                root,
+                opts,
+                lambda o: work_control.answer(ticket, text, root, o, step=step),
+            )
     except HiveError as exc:
         _fail(exc)
     _report(report)
@@ -429,9 +501,16 @@ def approve(ticket: str) -> None:
     from ..services import work_control
 
     root = _need_repo("hive work approve")
+    approved: list[str] = []
+
+    def run(o: Options) -> RunReport:
+        names, got = work_control.approve(ticket, root, o)
+        approved.extend(names)
+        return got
+
     try:
         with _stoppable(_options()) as opts:
-            approved, report = work_control.approve(ticket, root, opts)
+            report = _in_tab(ticket, root, opts, run)
     except HiveError as exc:
         _fail(exc)
     done = ", ".join(approved) or "nothing (the run moved on meanwhile)"
@@ -442,13 +521,6 @@ def approve(ticket: str) -> None:
 _Source = Annotated[
     str | None,
     Parameter(help="Ticket source: local (default) or github (origin's issues)."),
-]
-_Query = Annotated[
-    str | None,
-    Parameter(
-        help="Only matching tickets. Local: words, and label:NAME. "
-        "GitHub: a search string."
-    ),
 ]
 
 
@@ -464,8 +536,9 @@ def resume(*, source: _Source = None) -> None:
     from ..services import work_control
 
     root = _need_repo("hive work resume")
-    # Headless until Phase 3b reopens tabs: nobody watches a recovered run,
-    # so an interactive step must not pause it out of in-progress.
+    # Headless: reopening tabs after a reboot is Phase 7 (ticket 9). Nobody
+    # watches a recovered run, so an interactive step must not pause it
+    # out of in-progress.
     shared = _options(headless=True)
     try:
         with _stoppable(shared, drain=True):
@@ -510,75 +583,3 @@ def attach(
         return
     os.chdir(plan.worktree)
     os.execvp(plan.argv[0], plan.argv)
-
-
-@work_app.command(name="next")
-def next_ticket(
-    *,
-    source: _Source = None,
-    query: _Query = None,
-    interactive: InteractiveOpt = False,
-) -> None:
-    """Claim the next ticket a worker may take and run it.
-
-    It takes ready tickets, tickets in a headless agent state, and (on
-    GitHub) needs-input tickets whose question has a settled reply; never
-    human or interactive states. The claim is read back, so two runners
-    never take the same ticket: the one that lost moves on to the next.
-    """
-    from ..services import work_backlog
-
-    root = _need_repo("hive work next")
-    try:
-        with _stoppable(_backlog_options(interactive), drain=True) as opts:
-            report = work_backlog.run_next(root, opts, source=source, query=query)
-    except HiveError as exc:
-        _fail(exc)
-    if report is None:
-        sys.stdout.write("No ready tickets.\n")
-        return
-    _report(report)
-
-
-@work_app.command(name="loop")
-def loop(
-    *,
-    max_runs: Annotated[
-        int, Parameter(name="--max", help="How many runs to keep in flight.")
-    ],
-    source: _Source = None,
-    query: _Query = None,
-    interactive: InteractiveOpt = False,
-) -> None:
-    """Keep N tickets in flight; start the next one when one ends.
-
-    Picks tickets as `hive work next` does. Runs counted at the ticket
-    source take slots too, wherever they run. On GitHub the count comes
-    from the same search (with --query, only matching tickets count); with
-    the s3 artifact store, loops on several machines take turns through a
-    lock in the bucket, otherwise they can overshoot N for a moment. Stops
-    when no ticket is left to take. Ctrl+C (or `hive work stop` on any of
-    its tickets) stops every run: the tickets go back to what they were.
-    SIGTERM (a pod shutting down) stops it like Ctrl+C; a second SIGTERM
-    ends it at once.
-    """
-    from ..services import work_backlog
-
-    root = _need_repo("hive work loop")
-    progress = _options().progress
-    try:
-        with _stoppable(_backlog_options(interactive), drain=True) as opts:
-            report = work_backlog.run_loop(
-                root,
-                max_runs,
-                opts,
-                source=source,
-                query=query,
-                on_start=lambda t: progress(f"started {t.ref}: {t.title}"),
-                on_finish=lambda f: progress(f"{f.ticket}: {f.result}"),
-            )
-    except HiveError as exc:
-        _fail(exc)
-    sys.stdout.write(work_views.loop_report(report))
-    if report.interrupted:
-        sys.exit(130)
