@@ -12,7 +12,7 @@ import pytest
 from hive_cli.config import reset_settings
 from hive_cli.core.cancel import Cancel, CancelGroup
 from hive_cli.core.errors import HiveError
-from hive_cli.services import work_chat, work_local, work_stops, work_wt
+from hive_cli.services import work_chat, work_github, work_local, work_stops, work_wt
 from hive_cli.services.work_wt import ActiveRun
 from hive_cli.work.ports import Claim
 
@@ -173,7 +173,7 @@ def test_ending_an_unconfirmed_github_runner_goes_through_work_control():
 def test_a_github_claim_read_failure_is_a_claim_check_error(temp_git_repo, monkeypatch):
     class Down(FakeClaims):
         def read(self):
-            raise work_wt.work_github.GhError("gh api: 502")
+            raise work_github.GhError("gh api: 502")
 
     monkeypatch.setattr(work_wt.work_sources, "origin_repo", lambda repo: "o/r")
     monkeypatch.setattr(work_wt, "github_claims", lambda ref, repo: Down())

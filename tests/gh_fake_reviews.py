@@ -59,6 +59,10 @@ class ReviewsMixin:
         self.statuses: list[dict] = []  # posted bodies, with sha and call index
         self.file_comments: list[dict] = []  # POST pulls/{n}/comments bodies
         self.review_posts: list[dict] = []  # POST pulls/{n}/reviews bodies
+        # Check runs as stored: the create body, annotations appended by
+        # each PATCH, the call index ("at") and the number of requests.
+        self.check_runs: list[dict] = []
+        self.reject_annotations: set[str] = set()  # paths GitHub refuses (422)
         self._node = 0
         # (path, line) GitHub refuses though the diff shows it (a stale diff).
         self.reject_lines: set[tuple[str, int]] = set()
@@ -77,11 +81,13 @@ class ReviewsMixin:
         user = USERS[login]
         self._node += 1
         kind = "Bot" if user["type"] == "Bot" else "User"
+        # GraphQL names a Bot without its `[bot]` suffix.
+        name = login.removesuffix("[bot]") if kind == "Bot" else login
         comment = {
             "id": f"PRRC_{self._node}",
             "body": body,
             "createdAt": now(),
-            "author": {"login": login, "__typename": kind, "databaseId": user["id"]},
+            "author": {"login": name, "__typename": kind, "databaseId": user["id"]},
             "isMinimized": False,
         }
         thread["comments"]["nodes"].append(comment)
@@ -180,13 +186,13 @@ class ReviewsMixin:
 
     def review_comments(self, number: int) -> list[dict]:
         """GET pulls/{n}/comments: every thread comment, REST shaped."""
-        from gh_fake import USERS
+        from gh_fake import BY_ID
 
         return [
             {
                 "id": c["id"],
                 "body": c["body"],
-                "user": dict(USERS[c["author"]["login"]]),
+                "user": dict(BY_ID[c["author"]["databaseId"]]),
             }
             for t in self.threads.get(number, [])
             for c in t["comments"]["nodes"]
@@ -206,6 +212,10 @@ class ReviewsMixin:
                 return self._post_file_comment(int(num), body)
             case "POST", ["statuses", sha]:
                 return self._post_status(sha, body)
+            case "POST", ["check-runs"]:
+                return self._post_check_run(body)
+            case "PATCH", ["check-runs", rid]:
+                return self._patch_check_run(int(rid), body)
         raise AssertionError(f"FakeGitHub has no route for {method} {path}")
 
     def _check_line(self, files: dict[str, set[int] | None], c: dict) -> None:
@@ -233,7 +243,7 @@ class ReviewsMixin:
         self.review_posts.append(copy.deepcopy(body))
         for c in body.get("comments", []):
             t = self._new_thread(number, c["path"], c["line"])
-            self.reply(t, c["body"], "octo")
+            self.reply(t, c["body"], self.me)
         r = _recorded("review_created.json")
         items = self.reviews.setdefault(number, [])
         r.update(
@@ -242,7 +252,7 @@ class ReviewsMixin:
             commit_id=body["commit_id"],
             submitted_at=now(),
         )
-        r["user"] = dict(USERS["octo"])
+        r["user"] = dict(USERS[self.me])
         items.append(r)
         return r
 
@@ -264,7 +274,7 @@ class ReviewsMixin:
             line = body["line"]
         self.file_comments.append(copy.deepcopy(body))
         t = self._new_thread(number, body["path"], line)
-        self.reply(t, body["body"], "octo")
+        self.reply(t, body["body"], self.me)
         out = _recorded("review_comment_created.json")
         out.update(path=body["path"], body=body["body"], commit_id=body["commit_id"])
         return out
@@ -273,6 +283,32 @@ class ReviewsMixin:
         self.statuses.append({**body, "sha": sha, "at": len(self.calls) - 1})
         out = _recorded("status_created.json")
         out.update(body)
+        return out
+
+    def _annotations(self, output: dict) -> list[dict]:
+        found = list(output.get("annotations") or [])
+        assert len(found) <= 50, len(found)  # GitHub's limit per request
+        if any(a["path"] in self.reject_annotations for a in found):
+            raise Http(422)
+        return found
+
+    def _post_check_run(self, body: dict) -> dict:
+        if self.app is None:  # only a GitHub App may create check runs
+            raise Http(403)
+        notes = self._annotations(body.get("output") or {})
+        run = {**copy.deepcopy(body), "id": 4400000001 + len(self.check_runs)}
+        run.update(annotations=notes, at=len(self.calls) - 1, requests=1)
+        self.check_runs.append(run)
+        out = _recorded("check_run_created.json")
+        out.update(id=run["id"], name=body["name"], head_sha=body["head_sha"])
+        return out
+
+    def _patch_check_run(self, rid: int, body: dict) -> dict:
+        (run,) = [r for r in self.check_runs if r["id"] == rid]
+        run["annotations"] += self._annotations(body.get("output") or {})
+        run["requests"] += 1
+        out = _recorded("check_run_created.json")
+        out.update(id=rid, name=run["name"], head_sha=run["head_sha"])
         return out
 
     # -- GraphQL ------------------------------------------------------------

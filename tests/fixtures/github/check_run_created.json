@@ -1,0 +1,24 @@
+{
+  "id": 4400000001,
+  "head_sha": "0123456789abcdef0123456789abcdef01234567",
+  "node_id": "CR_kwDOAbCdEf8AAAABAAAA",
+  "external_id": "",
+  "url": "https://api.github.com/repos/acme/widgets/check-runs/4400000001",
+  "html_url": "https://github.com/acme/widgets/runs/4400000001",
+  "details_url": "https://github.com/acme/widgets/pull/12",
+  "status": "completed",
+  "conclusion": "success",
+  "started_at": "2026-12-15T11:00:00Z",
+  "completed_at": "2026-12-15T11:00:00Z",
+  "output": {
+    "title": "",
+    "summary": "",
+    "text": null,
+    "annotations_count": 0,
+    "annotations_url": "https://api.github.com/repos/acme/widgets/check-runs/4400000001/annotations"
+  },
+  "name": "hive/verify/review",
+  "check_suite": {"id": 5500000001},
+  "app": {"id": 123456, "slug": "hive-app", "name": "hive app"},
+  "pull_requests": []
+}

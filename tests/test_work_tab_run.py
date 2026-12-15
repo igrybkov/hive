@@ -297,7 +297,7 @@ def test_cli_bare_start_with_a_forced_backend_outside_it_runs_here(cli, monkeypa
 def test_cli_bare_start_on_a_blocked_store_warns_and_runs_here(cli, monkeypatch):
     fake = FakeMux()
     monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
-    monkeypatch.setattr(work_tab, "blocked", lambda ref=None: "no tab on this store")
+    monkeypatch.setattr(work_tab, "blocked", lambda *a, **kw: "no tab on this store")
     result = _invoke("local:1")
     assert "warning: no tab on this store" in result.output
     assert "paused:" in result.output

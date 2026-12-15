@@ -78,9 +78,9 @@ def coordinator(
     """
     from ..services import work_tab
 
-    del repo  # it only tells this repo's coordinator pane from another's
+    # The repo also tells this repo's coordinator pane from another's.
     argv = work_tab.claude_argv(ticket, workflow)
-    env = work_tab.coordinator_env(ticket, os.environ)
+    env = work_tab.coordinator_env(ticket, os.environ, repo)
     try:
         os.execvpe(argv[0], argv, env)
     except OSError as exc:

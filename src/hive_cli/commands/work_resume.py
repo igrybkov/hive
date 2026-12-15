@@ -61,7 +61,7 @@ def resume(*, source: _Source = None, headless: _Headless = False) -> None:
 
     root = _need_repo()
     if not headless and work_tab.in_session():
-        note = work_tab.blocked()
+        note = work_tab.blocked(source=source)
         if note is None:
             _restore(root, source)
             return

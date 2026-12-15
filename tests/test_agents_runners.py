@@ -124,6 +124,16 @@ class TestEnv:
         )
         assert not set(env) & {*grant, "HIVE_GITHUB_APP_KEY"}
 
+    def test_denied_names_never_pass(self):
+        parent = {"HIVE_WORK_APP_KEY": "k", "HIVE_WORK_STEP": "s", "PATH": "/b"}
+        env = clean_env(
+            parent,
+            extra={"HIVE_WORK_APP_KEY": "k2", "X": "1"},
+            grant=("HIVE_WORK_APP_KEY",),
+            deny=("HIVE_WORK_APP_KEY",),
+        )
+        assert sorted(env) == ["HIVE_WORK_STEP", "PATH", "X"]
+
     def test_auth_grants_by_mode(self):
         assert runner_mod.auth_grants("claude", "login") == ()
         assert runner_mod.auth_grants("claude", "oauth_token") == (

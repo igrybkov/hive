@@ -22,7 +22,7 @@ from ..core.errors import HiveError
 from . import (
     work_chat,
     work_control,
-    work_github,
+    work_github_app,
     work_github_claims,
     work_local,
     work_runs,
@@ -101,7 +101,8 @@ def _local(ref: str, branch: str, main_repo: Path, worktree: Path) -> ActiveRun 
 def github_claims(ref: str, main_repo: Path) -> Any:
     """The issue's claims (a GitHub read). Tests replace this."""
     repo, _, number = ref.removeprefix("gh:").rpartition("#")
-    return work_github_claims.GitHubClaims(work_github.Gh(main_repo), repo, int(number))
+    gh = work_github_app.gh(main_repo, repo)
+    return work_github_claims.GitHubClaims(gh, repo, int(number))
 
 
 def _github(ref: str, branch: str, main_repo: Path, worktree: Path) -> ActiveRun | None:

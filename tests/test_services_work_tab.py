@@ -432,3 +432,83 @@ def test_ticket_id_of():
     assert work_tab.ticket_id_of("local:7") == "7"
     assert work_tab.ticket_id_of("gh:o/r#12") == "12"
     assert work_tab.ticket_id_of("#12") == "12"
+
+
+APP_IDENTITY = (
+    "work:\n  forge_identity:\n    mode: github_app\n    app_id: 1\n"
+    "    private_key_env: {name}\n"
+)
+
+
+def _app_identity(repo, monkeypatch, name="ACME_APP_PEM"):
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive.yml").write_text(APP_IDENTITY.format(name=name))
+    monkeypatch.chdir(repo)
+    reset_settings()
+
+
+@pytest.mark.parametrize("name", ["ACME_APP_PEM", "HIVE_WORK_APP_KEY"])
+def test_the_coordinator_never_gets_the_app_key(repo, monkeypatch, name):
+    _app_identity(repo, monkeypatch, name)
+    env = {"PATH": "/bin", name: "k", "LANG": "C"}
+    names = set(work_tab.coordinator_env("local:1", env))
+    assert name not in names and {"PATH", "LANG"} <= names
+
+
+def test_no_tab_for_a_github_ticket_as_a_github_app(repo, mux, monkeypatch):
+    """The coordinator and the step panes never get the app's key, and
+    their `hive work` calls on a GitHub ticket would need it: run here."""
+    _app_identity(repo, monkeypatch)
+    for ref in ("gh:acme/widgets#7", "#7", "7"):
+        assert "GitHub App" in (work_tab.blocked(ref) or "")
+        assert work_tab.mode(ref, {}) == "off"
+    # resume: by its ticket source (local tickets keep their tabs).
+    assert work_tab.blocked() is None
+    assert work_tab.blocked(source="local") is None
+    assert "GitHub App" in (work_tab.blocked(source="github") or "")
+    assert work_tab.blocked("local:1") is None
+    assert work_tab.mode("local:1", {}) == "open"
+
+
+def test_a_fresh_coordinator_in_a_worktree_reads_the_key_name_from_the_repo(
+    repo, tmp_path, monkeypatch
+):
+    """The ignored .hive.local.yml lives in the main checkout only: the
+    coordinator (cwd: the worktree, no such file) still strips the key
+    named there, read through --repo."""
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive.local.yml").write_text(APP_IDENTITY.format(name="ACME_APP_PEM"))
+    worktree = tmp_path / "wt"
+    (worktree / ".git").mkdir(parents=True)
+    monkeypatch.chdir(worktree)
+    reset_settings()
+    env = {"PATH": "/bin", "ACME_APP_PEM": "k"}
+    assert "ACME_APP_PEM" in work_tab.coordinator_env("local:1", env)  # cwd only
+    names = set(work_tab.coordinator_env("local:1", env, repo))
+    assert names == {"PATH", "HIVE_TICKET_TAB"}
+    reset_settings()
+
+
+def test_the_coordinator_command_strips_the_repos_key(repo, tmp_path, monkeypatch):
+    import os
+
+    from conftest import CycloptsTestRunner
+
+    from hive_cli.app import app
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive.local.yml").write_text(APP_IDENTITY.format(name="ACME_APP_PEM"))
+    worktree = tmp_path / "wt"
+    (worktree / ".git").mkdir(parents=True)
+    monkeypatch.chdir(worktree)
+    reset_settings()
+    monkeypatch.setenv("ACME_APP_PEM", "k")
+    seen = []
+    monkeypatch.setattr(os, "execvpe", lambda f, argv, env: seen.append(set(env)))
+    args = ["work", "coordinator", "local:1", "--repo", str(repo)]
+    CycloptsTestRunner().invoke(app, args)
+    (names,) = seen
+    assert "ACME_APP_PEM" not in names and "HIVE_TICKET_TAB" in names
+    reset_settings()

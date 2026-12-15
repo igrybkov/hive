@@ -39,7 +39,9 @@ USERS = {
     "mallory": {"login": "mallory", "id": 3, "type": "User"},
     "ci-bot[bot]": {"login": "ci-bot[bot]", "id": 4, "type": "Bot"},
     "bob": {"login": "bob", "id": 5, "type": "User"},
+    "hive-app[bot]": {"login": "hive-app[bot]", "id": 6, "type": "Bot"},
 }
+BY_ID = {user["id"]: user for user in USERS.values()}
 
 
 def _as_is(body: str) -> str:
@@ -78,6 +80,14 @@ class FakeGitHub(ReviewsMixin):
         # issue number -> the label names the search index still shows (it
         # lags behind label changes); live reads are not affected.
         self.search_lag: dict[int, list[str]] = {}
+        # Who gh runs as: hive's own comments, reviews and labels. In app
+        # mode "hive-app[bot]", and `app` (a FakeAppApi) issues the tokens.
+        self.me = "octo"
+        self.app = None
+        # Every gh call's env= NAMES (None: no env=). Values are never kept;
+        # in app mode the fake only checks the token was issued (`app`).
+        self.envs: list[set[str] | None] = []
+        self.argvs: list[list[str]] = []  # every gh call's argv
 
     # -- helpers for tests -------------------------------------------------
 
@@ -148,6 +158,11 @@ class FakeGitHub(ReviewsMixin):
         if argv[0] != "gh":
             return real_run(argv, **kwargs)
         assert argv[1] == "api", argv
+        self.argvs.append(argv)
+        env = kwargs.get("env")
+        self.envs.append(None if env is None else set(env))
+        if self.app is not None and not self._app_token(kwargs.get("env")):
+            return self._error(argv, 401)  # no token the app issued
         if argv[2] == "graphql":
             return self._graphql(argv)
         method, path = argv[3], argv[4]
@@ -165,6 +180,9 @@ class FakeGitHub(ReviewsMixin):
         text = "" if out is None else json.dumps(out)
         return proc.Result(tuple(argv), 0, text, "")
 
+    def _app_token(self, env: dict | None) -> bool:
+        return bool(env) and env.get("GH_TOKEN") in self.app.tokens
+
     def _error(self, argv, status: int):
         text = {404: "Not Found", 422: "Validation Failed"}.get(status, "Error")
         return proc.Result(tuple(argv), 1, "", f"gh: {text} (HTTP {status})")
@@ -173,6 +191,8 @@ class FakeGitHub(ReviewsMixin):
         """A new comment; by hive's own account unless `user` says otherwise."""
         self._id += 1
         c = recorded("comment.json")
+        if user is None and self.me != "octo":
+            user = dict(USERS[self.me])
         if user is not None:
             c["user"] = user
         c.update(
@@ -196,6 +216,8 @@ class FakeGitHub(ReviewsMixin):
         url = urlsplit(path)
         query = parse_qs(url.query)
         if (method, url.path) == ("GET", "user"):
+            if self.app is not None:  # an installation token has no user
+                raise _Http(403)
             return dict(recorded("comment.json")["user"])  # who gh runs as
         if (method, url.path) == ("GET", "search/issues"):
             return self._search(query)
@@ -234,9 +256,9 @@ class FakeGitHub(ReviewsMixin):
             case "POST", ["issues", num, "comments"]:
                 return self._new_comment(int(num), body["body"])
             case "POST", ["issues", num, "labels"]:
-                return self._add_labels(int(num), body["labels"])
+                return self._add_labels(int(num), body["labels"], self.me)
             case "DELETE", ["issues", num, "labels", name]:
-                self.unlabel(int(num), unquote(name), "octo")
+                self.unlabel(int(num), unquote(name), self.me)
                 return self.issues[int(num)]["labels"]
             case "POST", ["labels"]:
                 if body["name"] in self.repo_labels:

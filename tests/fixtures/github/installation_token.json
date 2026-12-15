@@ -1,0 +1,13 @@
+{
+  "token": "ghs_recorded0000000000000000000000000000",
+  "expires_at": "2026-12-15T13:00:00Z",
+  "permissions": {
+    "checks": "write",
+    "contents": "read",
+    "issues": "write",
+    "metadata": "read",
+    "pull_requests": "write",
+    "statuses": "write"
+  },
+  "repository_selection": "selected"
+}

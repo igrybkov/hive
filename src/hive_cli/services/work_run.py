@@ -552,13 +552,13 @@ def _loop(
 ) -> engine.Next:
     while True:
         beat.check()
-        if opts.cancel.is_set():
-            return engine.Next(reason=STOPPED_REASON)
         found = store.all()
         _refresh(env, model, found, store)
         current = engine.current(model, [a.meta for a in found])
         reports = env.reports or work_reports.ForgeReports(progress=opts.progress)
         reports.after_pass(env.run_id, store, found, current)
+        if opts.cancel.is_set():  # stopped: what finished is reported above
+            return engine.Next(reason=STOPPED_REASON)
         nxt = engine.advance(
             model,
             [a.meta for a in found],
@@ -574,10 +574,10 @@ def _loop(
         runs, wait = work_limits.runnable(
             env, _headless_runs(nxt, model, opts), found, opts.clock()
         )
-        if runs:
-            stop = _batch(env, model, store, beat, runs, found, opts, marks)
-        else:
+        if not runs:
             stop = work_limits.wait_for_limit(wait or 0.0, beat, opts, _sleep)
+        elif stop := _batch(env, model, store, beat, runs, found, opts, marks):
+            reports.after_stop(env.run_id, store, model)  # no pass follows
         if stop:
             return stop
 

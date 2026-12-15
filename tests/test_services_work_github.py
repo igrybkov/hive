@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from gh_fake import install
 
@@ -290,3 +292,71 @@ def test_graphql_sends_ints_with_capital_f(monkeypatch):
         "-F",
         "number=12",
     ]
+
+
+HIDDEN = ("GITHUB_TOKEN", "GH_HOST", "HIVE_WORK_APP_KEY", "GH_ENTERPRISE_TOKEN")
+
+
+class StubIdentity:
+    """A GhIdentity that renews its token on every call (t1, t2, ...); a
+    renewal revokes the older token. As FakeGitHub's `app`, only `tokens`
+    (the valid one) authenticates."""
+
+    hidden = ("HIVE_WORK_APP_KEY",)
+
+    def __init__(self):
+        self.calls = 0
+        self.tokens: list[str] = []
+
+    def token(self) -> str:
+        self.calls += 1
+        self.tokens = [f"t{self.calls}"]
+        return self.tokens[0]
+
+    def viewer(self) -> dict:
+        return {"login": "hive-app[bot]", "id": 6, "type": "Bot"}
+
+    def writes(self) -> bool:
+        return True
+
+
+class TestIdentity:
+    def test_token_mode_passes_no_env_to_gh(self, gh):
+        tickets = wg.GitHubTickets(wg.Gh(), REPO)
+        tickets.get("7")
+        tickets.set_status("7", "in-progress")
+        assert gh.envs and all(env is None for env in gh.envs)
+
+    def test_app_mode_puts_the_current_token_in_gh_env_only(self, gh, monkeypatch):
+        for name in HIDDEN:
+            monkeypatch.setenv(name, "x")
+        monkeypatch.delenv("GH_TOKEN", raising=False)
+        identity = StubIdentity()
+        gh.app = identity  # a stale (revoked) token would get HTTP 401
+        client = wg.Gh(identity=identity)
+        assert client.app
+        client.api("GET", f"repos/{REPO}/issues/7")
+        client.api("POST", f"repos/{REPO}/issues/7/comments", {"body": "hi"})
+        assert identity.calls == 2  # asked per call: the current token
+        for names in gh.envs:
+            assert {"GH_TOKEN", "PATH"} <= names
+            assert not set(HIDDEN) & names
+        assert not any("t1" in arg or "t2" in arg for argv in gh.argvs for arg in argv)
+        assert "GH_TOKEN" not in os.environ
+
+    def test_app_mode_viewer_comes_from_the_identity(self, gh):
+        client = wg.Gh(identity=StubIdentity())
+        assert (client.viewer_id(), client.viewer_login()) == (6, "hive-app[bot]")
+        assert gh.count("GET", "^user$") == 0
+
+    def test_a_real_app_identity_against_the_fakes(self, gh):
+        from github_app_fake import app_gh
+
+        client = app_gh(gh)
+        store = wg.ForgeStore(client, REPO, 7, list)
+        store.put(Artifact(meta=_meta(), body="## Summary\nok\n"))
+        assert [a.meta.step for a in wg.ForgeStore(client, REPO, 7, list).all()] == [
+            "implement"
+        ]
+        assert gh.comments[7][-1]["user"]["login"] == "hive-app[bot]"
+        assert gh.app.count("POST", "app/installations/") == 1

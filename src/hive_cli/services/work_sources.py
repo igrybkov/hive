@@ -16,6 +16,9 @@ comments (`TicketAnswers`) on a `states:` workflow, and posts
 `hive work answer`'s `hive:answer` comment there. `github_backlog`
 builds the GitHub source for backlog mode (`--source github`).
 
+Every `Gh` client comes from `work_github_app.gh`: gh's own login, or
+the GitHub App of `work.forge_identity` (one installation per client).
+
 The `forge` store keeps a mirror in `<worktree>/.work/artifacts/`. It is a
 cache, the forge is the truth. Agents read the mirror (`hive work findings`
 inside a step) without any forge credentials.
@@ -48,6 +51,7 @@ from . import (
     handoffs,
     work_commits,
     work_github,
+    work_github_app,
     work_github_backlog,
     work_github_claims,
     work_github_reviews,
@@ -305,11 +309,6 @@ def _s3_github(
 
 
 def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
-    if get_settings().work.checked().forge_identity.mode == "github_app":
-        raise HiveError(
-            "work.forge_identity mode github_app is not supported yet",
-            hint="use mode: token (gh's own login) for now",
-        )
     backend, root = _backend(main_repo)
     origin = origin_repo(main_repo)
     repo = canonical(ref.repo) if ref.repo else origin
@@ -319,7 +318,7 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
             hint="name the repo: gh:owner/repo#N",
         )
     cfg = get_settings().work.checked()
-    gh = work_github.Gh(main_repo)
+    gh = work_github_app.gh(main_repo, repo, origin)
     labels = {state: s.label for state, s in cfg.state_labels.items()}
     tickets = work_github_states.GitHubStateTickets(gh, repo, labels)
     forge = work_github_reviews.GitHubReviewForge(gh, origin or repo, tickets.access)
@@ -349,7 +348,7 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
         tickets=tickets,
         # Claims have their own client: renewing a claim is never guarded.
         claims=work_github_claims.GitHubClaims(
-            work_github.Gh(main_repo), repo, ref.number
+            work_github_app.gh(main_repo, repo, origin), repo, ref.number
         ),
         forge=forge,
         store=store,
@@ -378,7 +377,7 @@ def github_backlog(
             "--source github: origin is not a GitHub repository",
             hint="run it in a clone of the GitHub repo whose issues to take",
         )
-    gh = work_github.Gh(main_repo)
+    gh = work_github_app.gh(main_repo, repo)
     overrides = {state: s.label for state, s in cfg.state_labels.items()}
     tickets = work_github_states.GitHubStateTickets(gh, repo, overrides)
     s3_cache: dict = {}  # ticket id -> its s3 store, for the backlog's life
@@ -396,7 +395,7 @@ def github_backlog(
         gh,
         repo,
         tickets,
-        claims_gh=work_github.Gh(main_repo),
+        claims_gh=work_github_app.gh(main_repo, repo),
         search_labels=work_pick.search_labels(main_repo, tickets.label_of),
         state_labels=work_pick.state_labels(main_repo, tickets.label_of),
         quiet=parse_duration(cfg.answer_quiet_period),
@@ -436,7 +435,7 @@ def github_history(ticket: Ticket, main_repo: Path) -> list[art.ArtifactMeta]:
     """A GitHub ticket's artifact metas, read only (`_history`): no worktree
     needed, so a run on another machine shows from any clone."""
     repo = canonical(ticket.ref.removeprefix("gh:").partition("#")[0])
-    return _history(work_github.Gh(main_repo), repo, ticket, main_repo)
+    return _history(work_github_app.gh(main_repo, repo), repo, ticket, main_repo)
 
 
 def _scope(ref: str, main_repo: Path) -> str:
@@ -518,12 +517,13 @@ def _forge_copy(repo: str, number: int, main_repo: Path, under: Path) -> Path:
     written into a folder of this call's own under `under` (read only on
     GitHub). Copies older than COPY_TTL are removed, never a fresh one,
     so a concurrent reader keeps its copy."""
-    gh = work_github.Gh(main_repo)
+    origin = origin_repo(main_repo)
+    gh = work_github_app.gh(main_repo, repo, origin)
     issue = gh.api("GET", f"repos/{repo}/issues/{number}")
     ref = f"gh:{repo}#{number}"
     title = issue.get("title") or ""
     branch = ticket_branch("github", ref, str(number), title, main_repo)
-    forge = work_github.GitHubForge(gh, origin_repo(main_repo) or repo)
+    forge = work_github.GitHubForge(gh, origin or repo)
     store = work_github.ForgeStore(gh, repo, number, lambda: forge.prs(branch))
     under.mkdir(parents=True, exist_ok=True)
     for old in under.iterdir():

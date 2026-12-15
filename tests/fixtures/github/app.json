@@ -1,0 +1,23 @@
+{
+  "id": 123456,
+  "slug": "hive-app",
+  "node_id": "A_kwDOAbCdEf4AAeJA",
+  "client_id": "Iv23liAbCdEfGhIjKlMn",
+  "owner": {"login": "acme", "id": 9000001, "type": "Organization"},
+  "name": "hive app",
+  "description": "Runs hive work",
+  "external_url": "https://example.test/hive",
+  "html_url": "https://github.com/apps/hive-app",
+  "created_at": "2026-12-01T10:00:00Z",
+  "updated_at": "2026-12-01T10:00:00Z",
+  "permissions": {
+    "checks": "write",
+    "contents": "read",
+    "issues": "write",
+    "metadata": "read",
+    "pull_requests": "write",
+    "statuses": "write"
+  },
+  "events": [],
+  "installations_count": 1
+}

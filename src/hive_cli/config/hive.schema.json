@@ -286,6 +286,7 @@
             }
           ],
           "default": null,
+          "description": "The GitHub App's id (github_app mode)",
           "title": "App Id"
         },
         "mode": {
@@ -307,6 +308,7 @@
             }
           ],
           "default": null,
+          "description": "The env var holding the app's PEM private key. hive reads it, and never passes it to agents, shell steps or gh",
           "title": "Private Key Env"
         }
       },
@@ -319,7 +321,7 @@
       "properties": {
         "checks": {
           "default": false,
-          "description": "Set a commit status per step (hive/<step path>) on the pull request's head commit",
+          "description": "Set a commit status per step (hive/<step path>) on the pull request's head commit, or in github_app mode a check run with the findings as annotations",
           "title": "Checks",
           "type": "boolean"
         },

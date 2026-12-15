@@ -140,6 +140,16 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_cached_github_app():
+    """Each test starts without a GitHub App's cached tokens."""
+    from hive_cli.services import work_github_app
+
+    work_github_app.forget()
+    yield
+    work_github_app.forget()
+
+
+@pytest.fixture(autouse=True)
 def clean_environment(tmp_path, short_tmp, monkeypatch):
     """Clean environment for all tests.
 

@@ -9,8 +9,11 @@ read as one or touched. hive's markers (`hive:in-progress`,
 Who counts: a person with write access (`Access`, asked once per login),
 or hive's own account. A person moves the ticket by changing its state
 label; the newest `labeled` event says who. Comments from writers are
-feedback; hive's own marked comments and bots never are. With no bound
-states (a plain `steps:` workflow) this is exactly GitHubTickets.
+feedback; hive's own marked comments and bots never are. In github_app
+mode, hive's own unmarked comments (`hive work comment`, posted as the
+app) are feedback too, and the installation's grants say whether hive may
+write. With no bound states (a plain `steps:` workflow) this is exactly
+GitHubTickets.
 """
 
 from __future__ import annotations
@@ -58,6 +61,11 @@ class Access:
                 data = {}  # not a collaborator
             self._known[login] = data.get("permission") in self.write
         return self._known[login]
+
+
+def _app(gh: Any) -> bool:
+    """Does `gh` act as a GitHub App (GiteaApi never does)?"""
+    return getattr(gh, "identity", None) is not None
 
 
 class GitHubStateTickets(work_github.GitHubTickets):
@@ -192,10 +200,12 @@ class GitHubStateTickets(work_github.GitHubTickets):
         marked = found is not None
         login = str(user.get("login") or "")
         person = not marked and user.get("type") != "Bot" and bool(login)
+        # App mode: `hive work comment` posts as the app, unmarked.
+        own_note = _app(self.gh) and not marked and user.get("id") == me
         return Remark(
             id=int(item["id"]),
             login=login,
-            writer=writers and person and self.access.writer(login),
+            writer=writers and ((person and self.access.writer(login)) or own_note),
             hive=marked and user.get("id") == me,
             body=body,
             created=str(item.get("created_at") or ""),
@@ -244,7 +254,18 @@ class GitHubStateTickets(work_github.GitHubTickets):
 
     def require_writer(self, what: str) -> None:
         """Refuse `what` when hive's own GitHub identity has no write
-        access: its moves, comments and answers would not count."""
+        access: its moves, comments and answers would not count. A GitHub
+        App's write access is its installation's grants."""
+        identity = getattr(self.gh, "identity", None)  # GiteaApi has none
+        if identity is not None:
+            if not identity.writes():
+                raise HiveError(
+                    f"the GitHub App cannot {what} in {self.repo}: its "
+                    "installation lacks issues: write or pull_requests: write",
+                    hint="give the app Issues and Pull requests write access, "
+                    "then accept the new permissions on the installation",
+                )
+            return
         login = self.gh.viewer_login()
         if not self.access.writer(login):
             raise HiveError(
