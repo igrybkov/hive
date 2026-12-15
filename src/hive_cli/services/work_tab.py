@@ -32,7 +32,14 @@ from ..config import get_settings
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..layout import work_tab as tab_layout
-from . import work_chat, work_run, work_sources, work_tab_panes, worktrees
+from . import (
+    work_chat,
+    work_checks,
+    work_run,
+    work_sources,
+    work_tab_panes,
+    worktrees,
+)
 
 TAB_ENV = "HIVE_TICKET_TAB"
 Mode = Literal["off", "open", "here", "elsewhere"]
@@ -68,14 +75,20 @@ def in_session() -> bool:
     return _in_session(muxes.get_mux())
 
 
-def blocked(ref: str | None = None) -> str | None:
+def blocked(ref: str | None = None, *, source: str | None = None) -> str | None:
     """Why the tab is not offered here, in a multiplexer session; None when
     it is. The tab's agents get no AWS keys, and a step pane's `hive work
     done` would need them to write an s3 artifact store. The coordinator
     gets no HIVE_GITEA_TOKEN either, and its `hive work` calls on a Gitea
-    ticket need it."""
+    ticket need it. Nor the GitHub App's key, which a GitHub ticket's calls
+    need in app mode (`ref` None, as `hive work resume`: by its `source`)."""
     if not _in_session(muxes.get_mux()):
         return None
+    if _app_ticket(ref, source):
+        return (
+            "the ticket tab does not work with a GitHub App identity yet: "
+            "running here, in this pane"
+        )
     if ref is not None and ref.strip().startswith("gitea:"):
         return (
             "the ticket tab does not work with Gitea tickets yet: "
@@ -87,6 +100,16 @@ def blocked(ref: str | None = None) -> str | None:
             "running here, in this pane"
         )
     return None
+
+
+def _app_ticket(ref: str | None, source: str | None) -> bool:
+    """A GitHub ticket (`ref`, or with no ref the `github` ticket source)
+    while hive acts as a GitHub App."""
+    if get_settings().work.checked().forge_identity.mode != "github_app":
+        return False
+    if ref is None:
+        return source == "github"
+    return not ref.strip().startswith(("local:", "gitea:"))
 
 
 def mode(ref: str, env: Mapping[str, str] | None = None) -> Mode:
@@ -122,13 +145,24 @@ def coordinator_argv(
     return [*argv, "--workflow", workflow] if workflow else argv
 
 
-def coordinator_env(ref: str, env: Mapping[str, str]) -> dict[str, str]:
+def coordinator_env(
+    ref: str, env: Mapping[str, str], main_repo: Path | None = None
+) -> dict[str, str]:
     """The coordinator's environment: `env` (the pane's own) minus agent,
-    step and credential names, plus the tab marker."""
+    step and credential names, plus the tab marker. The GitHub App's key
+    never stays: the name this cwd's config sets, and `main_repo`'s (the
+    coordinator runs in a worktree, without the main checkout's ignored
+    `.hive.local.yml`)."""
+    names = (
+        work_checks.secret_env_of(main_repo)
+        if main_repo is not None
+        else work_checks.secret_env()
+    )
+    strip = (*_STRIP_PATTERNS, *names)
     kept = {
         k: v
         for k, v in env.items()
-        if k in _KEEP or not any(fnmatch.fnmatchcase(k, p) for p in _STRIP_PATTERNS)
+        if k in _KEEP or not any(fnmatch.fnmatchcase(k, p) for p in strip)
     }
     kept[TAB_ENV] = ref
     return kept

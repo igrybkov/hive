@@ -6,7 +6,9 @@ Always: the run's status comment, on stores that keep one. With
     reviews  each step's newest result with open findings becomes one PR
              review (COMMENT); hive's own threads that a newer result of
              the same step replaced are resolved and minimized as outdated
-    checks   a commit status per step, `hive/<step path>`, on the PR's head
+    checks   a commit status per step, `hive/<step path>`, on the PR's head;
+             as a GitHub App, a check run per step instead, with the open
+             findings as annotations
 
 Work happens only on passes where the run's results changed, and only once
 a PR is open. Results recorded before the PR existed are posted then. Fix
@@ -25,7 +27,7 @@ from typing import Any
 from ..config import get_settings
 from ..core import proc
 from ..core.errors import HiveError
-from ..work import comments, review, states
+from ..work import comments, engine, review, states
 from ..work.artifacts import RECORD_KINDS, Artifact, ArtifactMeta
 from ..work.ports import Forge, Key, PullRequest
 from . import work_states
@@ -113,6 +115,18 @@ class ForgeReports:
             return  # try again on the next pass
         self._seen = keys
 
+    def after_stop(self, run_id: str, store: Any, model: Any) -> None:
+        """The run ends after a batch (a stop cut a step short): one more
+        pass, so its results reach the PR without a later run. Never
+        raises: the run's own result stands."""
+        try:
+            found = store.all()
+        except (HiveError, OSError) as exc:  # a file gone mid-read: local store
+            self.progress(f"warning: could not report on the pull request: {exc}")
+            return
+        current = engine.current(model, [a.meta for a in found])
+        self.after_pass(run_id, store, found, current)
+
     def _status_comment(self, run_id: str, store, metas) -> None:
         """Stores that can (forge) keep one status comment per run, edited.
         It shows the results that count now (engine.current)."""
@@ -136,7 +150,8 @@ class ForgeReports:
         if self.reviews and caps.line_comments:
             posted = forge.review_keys(pr)
             due = [a for a in latest.values() if _open(a) and a.meta.key not in posted]
-        steps = latest_steps(found) if self.checks and caps.commit_statuses else {}
+        marks = caps.commit_statuses or caps.check_runs
+        steps = latest_steps(found) if self.checks and marks else {}
         statuses = self._unposted(steps)
         wanted = {checked(a) for a in [*due, *statuses]} - {None}
         if wanted:
@@ -150,14 +165,22 @@ class ForgeReports:
             forge.post_review(pr, a.meta.key, _open(a), title)
             posted.add(a.meta.key)
         for a in statuses:
-            state, text = review.status_of(a)
-            forge.post_status(checked(a), f"hive/{a.meta.step}", state, text, pr.url)
-            self._statused.add(a.meta.key)
+            self._mark(forge, pr, a)
         if posted and caps.thread_resolve:
             newest = {base: a.meta.key for base, a in latest.items()}
             old = review.superseded(forge.threads(pr), newest)
             if old:
                 forge.retire(old)
+
+    def _mark(self, forge: Any, pr: PullRequest, a: Artifact) -> None:
+        """A check run (check_runs) or else a commit status for one result."""
+        sha, name = checked(a), f"hive/{a.meta.step}"
+        state, text = review.status_of(a)
+        if forge.capabilities.check_runs:
+            forge.post_check(sha, name, review.check_state(a), text, pr.url, _open(a))
+        else:
+            forge.post_status(sha, name, state, text, pr.url)
+        self._statused.add(a.meta.key)
 
     def _unposted(self, steps: dict[str, Artifact]) -> list[Artifact]:
         """Step results with no status yet that checked a commit. Each goes

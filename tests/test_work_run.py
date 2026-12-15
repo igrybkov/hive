@@ -705,6 +705,30 @@ def test_usage_limit_past_the_cap_goes_to_a_human(repo):
     assert clock.slept == []
 
 
+def test_a_wait_past_the_cap_adds_no_report_pass(repo, monkeypatch):
+    """The stop comes from the wait, not a batch: the pass before it
+    already reported everything, so no extra store read or forge call."""
+    from hive_cli.services import work_reports
+
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    clock = Clock()
+    agent = FakeAgent(results={"a": _limit(clock.now + 7 * 3600)})
+    passes, stops = [], []
+    real = work_reports.ForgeReports.after_pass
+    monkeypatch.setattr(
+        work_reports.ForgeReports,
+        "after_pass",
+        lambda self, *a: (passes.append(1), real(self, *a))[1],
+    )
+    monkeypatch.setattr(
+        work_reports.ForgeReports, "after_stop", lambda self, *a: stops.append(1)
+    )
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "needs-human"
+    assert stops == []
+    assert len(passes) == 2  # before the batch, and before the wait
+
+
 def test_usage_limit_without_reset_time_backs_off_then_needs_human(repo):
     _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
     clock = Clock()

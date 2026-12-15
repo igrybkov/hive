@@ -153,23 +153,34 @@ def test_forge_reports_merge_key_by_key():
     assert merged["work"]["forge_reports"] == {"reviews": True, "checks": True}
 
 
-def test_github_app_identity_is_refused_for_a_github_ticket(temp_git_repo, monkeypatch):
+def test_github_app_identity_opens_a_github_ticket_with_check_runs(
+    temp_git_repo, monkeypatch
+):
     from gh_fake import install
+    from github_app_fake import KEY_ENV, FakeAppApi, rsa_key
 
-    from hive_cli.services import work_sources
+    from hive_cli.services import work_github_app, work_sources
 
     gh = install(monkeypatch)
+    api = FakeAppApi()
+    gh.app, gh.me = api, "hive-app[bot]"
+    monkeypatch.setattr(work_github_app, "default_transport", api)
+    monkeypatch.setenv(KEY_ENV, rsa_key()[0])
     tmp_path = temp_git_repo
     (tmp_path / ".hive.local.yml").write_text(
-        "work:\n  forge_identity:\n    mode: github_app\n    app_id: 1\n"
-        "    private_key_env: HIVE_APP_KEY\n"
+        "work:\n  forge_identity:\n    mode: github_app\n    app_id: 123456\n"
+        f"    private_key_env: {KEY_ENV}\n"
     )
     monkeypatch.chdir(tmp_path)
     reset_settings()
     try:
-        with pytest.raises(HiveError, match="mode github_app is not supported yet"):
-            work_sources.open_ticket("gh:acme/widgets#7", tmp_path)
-        assert gh.calls == []
+        sources = work_sources.open_ticket("gh:acme/widgets#7", tmp_path)
+        assert sources.ticket.title == "Add greeting"
+        assert sources.forge.capabilities.check_runs
+        assert sources.forge.gh.identity.repo == "acme/widgets"
+        assert sources.claims.comments.gh.identity is not None
+        assert api.count("POST", "app/installations/") == 1
+        assert all(env and "GH_TOKEN" in env for env in gh.envs)
     finally:
         reset_settings()
 

@@ -1,17 +1,21 @@
 """GitHub's review side for `hive work`: findings as pull request review
-comments, review threads (GraphQL), and commit statuses.
+comments, review threads (GraphQL), and commit statuses, or check runs
+with annotations when hive acts as a GitHub App (work_github_checks.py).
 
 `GitHubReviewForge` is the GitHub forge plus the optional, capability-gated
 methods of `ports.Forge` (work_reports and work_fix call them). Reviews are
 always posted as COMMENT: hive never approves or requests changes. Thread
 rules (whose thread is whose, what a newer round replaces) are in
-work/review.py; this module only talks to GitHub.
+work/review.py; this module only talks to GitHub. hive's own thread
+comments are its account's: a User in token mode, the app's Bot (by id)
+in app mode.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from ..work import comments, review
@@ -23,7 +27,7 @@ from ..work.ports import (
     ReviewThread,
     ThreadComment,
 )
-from . import work_github, work_github_states
+from . import work_github, work_github_checks, work_github_states
 from .work_github import Gh, GhError
 
 MUTATIONS_PER_CALL = 50
@@ -93,7 +97,8 @@ def _aliased(ops: Sequence[str]) -> str:
 
 
 class GitHubReviewForge(work_github.GitHubForge):
-    """The GitHub forge with review comments, threads and commit statuses."""
+    """The GitHub forge with review comments, threads and commit statuses
+    (check runs instead, as a GitHub App)."""
 
     capabilities = ForgeCapabilities(
         line_comments=True, thread_resolve=True, commit_statuses=True
@@ -107,6 +112,8 @@ class GitHubReviewForge(work_github.GitHubForge):
         remote: str = "origin",
     ):
         super().__init__(gh, repo, remote)
+        if gh.app:  # only an app may create check runs
+            self.capabilities = replace(type(self).capabilities, check_runs=True)
         # Who may write, per repo: a thread's people count by their access to
         # the repo that owns the PR, not the ticket's (they differ for an
         # issue from another repo).
@@ -263,9 +270,10 @@ class GitHubReviewForge(work_github.GitHubForge):
         author = node.get("author") or {}  # null: a deleted account
         login = str(author.get("login") or "")
         body = node.get("body") or ""
+        kind = "Bot" if self.gh.app else "User"  # GraphQL drops a Bot's [bot]
         hive = (
             author.get("databaseId") == self.gh.viewer_id()
-            and author.get("__typename") == "User"
+            and author.get("__typename") == kind
             and comments.read_marker(body) is not None
         )
         person = author.get("__typename") == "User" and bool(login) and not hive
@@ -297,3 +305,13 @@ class GitHubReviewForge(work_github.GitHubForge):
             "target_url": url,
         }
         self.gh.api("POST", f"repos/{self.repo}/statuses/{sha}", data)
+
+    # -- check runs (app mode) ----------------------------------------------
+
+    def post_check(
+        self, sha: str, name: str, state: str, title: str, url: str,
+        findings: Sequence[Finding],
+    ) -> None:  # fmt: skip
+        work_github_checks.post_check(
+            self.gh, self.repo, sha, name, state, title, url, findings
+        )

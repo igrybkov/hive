@@ -533,7 +533,7 @@ def test_cli_resume_headless_in_a_mux_runs_here(repo, monkeypatch):
 def test_cli_resume_on_the_s3_store_warns_and_runs_here(repo, monkeypatch):
     _reboot(monkeypatch)
     seen = _headless(monkeypatch)
-    monkeypatch.setattr(work_tab, "blocked", lambda ref=None: "no tab on s3")
+    monkeypatch.setattr(work_tab, "blocked", lambda *a, **kw: "no tab on s3")
     result = CycloptsTestRunner().invoke(app, ["work", "resume"])
     assert result.exit_code == 0, result.output
     assert seen == [None]

@@ -371,6 +371,7 @@ def _request(
         runner.env_allow,
         {**_work_env(env, run, outbox), **step_env},
         grant=work_checks.auth_grants(runner.name),
+        deny=work_checks.secret_env(),
     )
     return StepRequest(
         worktree=env.worktree,

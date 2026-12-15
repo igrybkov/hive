@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import shutil
 from collections.abc import Mapping
+from pathlib import Path
 
 from ..agents import run_codex, run_copilot, runner
-from ..config import get_settings
+from ..config import get_settings, loader
 from ..core import proc
 from ..core.errors import HiveError
 from . import work_gitea_api
@@ -29,14 +31,51 @@ def auth_grants(agent: str) -> tuple[str, ...]:
     return runner.auth_grants(agent, _mode(agent))
 
 
+def secret_env() -> tuple[str, ...]:
+    """Env names no agent, step pane or shell step gets: the GitHub App
+    key's variable (work.forge_identity.private_key_env), when set."""
+    name = get_settings().work.checked().forge_identity.private_key_env
+    return (name,) if name else ()
+
+
+def secret_env_of(repo: Path) -> tuple[str, ...]:
+    """secret_env, plus the key name `repo`'s own config files set. A
+    process whose cwd is a worktree reads no main-checkout
+    `.hive.local.yml`; the repo's name must still be denied."""
+    names = list(secret_env())
+    for path in loader.find_config_files(repo):
+        work = loader.load_yaml_file(path).get("work") or {}
+        name = (work.get("forge_identity") or {}).get("private_key_env")
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def without_secrets(env: Mapping[str, str]) -> dict[str, str]:
+    """`env` without what no agent ever gets (runner.NEVER: forge tokens,
+    AWS keys) and secret_env's names: for what hive starts outside a step
+    (an attached chat, a version probe)."""
+    deny = (*runner.NEVER, *secret_env())
+    return {
+        k: v for k, v in env.items() if not any(fnmatch.fnmatchcase(k, p) for p in deny)
+    }
+
+
 def shell_deny(store) -> tuple[str, ...]:
     """Env names shell steps never get: the store's runner-only prefixes
-    (s3: AWS_), every agent login work.agent_auth lets through, and
-    work.shell_env_deny. The Gitea token never goes to a shell step."""
+    (s3: AWS_), every agent login work.agent_auth lets through, the GitHub
+    App key (secret_env), and work.shell_env_deny. The Gitea token never
+    goes to a shell step."""
     prefixes = tuple(f"{p}*" for p in getattr(store, "runner_only_env", ()))
     logins = tuple(name for agent in runner.AUTH_ENV for name in auth_grants(agent))
     cfg = get_settings().work.checked()
-    return (*prefixes, *logins, work_gitea_api.TOKEN_ENV, *cfg.shell_env_deny)
+    return (
+        *prefixes,
+        *logins,
+        work_gitea_api.TOKEN_ENV,
+        *secret_env(),
+        *cfg.shell_env_deny,
+    )
 
 
 def shell_env(parent: Mapping[str, str], deny: tuple[str, ...]) -> dict[str, str]:
@@ -96,7 +135,8 @@ def startup_checks(
 
 
 def _codex_version() -> list[str]:
-    result = proc.run(["codex", "--version"], timeout=15)
+    env = without_secrets(os.environ)
+    result = proc.run(["codex", "--version"], timeout=15, env=env)
     version = run_codex.parse_version(result.stdout)
     shown = ".".join(map(str, version)) if version else "unknown"
     if version and version < run_codex.SUPPORTED_MIN:

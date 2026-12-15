@@ -85,18 +85,21 @@ def clean_env(
     extra: Mapping[str, str] | None = None,
     *,
     grant: tuple[str, ...] = (),
+    deny: tuple[str, ...] = (),
 ) -> dict[str, str]:
     """Allowlisted copy of `parent`, plus `extra` (step env, HIVE_WORK_*).
-    `grant`: exact names (an agent's login) that pass ENV_DENY, not NEVER."""
+    `grant`: exact names (an agent's login) that pass ENV_DENY, not NEVER.
+    `deny`: names or globs treated like NEVER (a configured app key)."""
     patterns = BASE_ENV_ALLOW + allow
+    never = NEVER + deny
     env = {
         k: v
         for k, v in parent.items()
-        if (k in grant and not _matches(k, NEVER))
-        or (_matches(k, patterns) and not _matches(k, ENV_DENY))
+        if (k in grant and not _matches(k, never))
+        or (_matches(k, patterns) and not _matches(k, ENV_DENY + deny))
     }
     # A step's own env may not bring a forge or cloud key back either.
-    env.update({k: v for k, v in (extra or {}).items() if not _matches(k, NEVER)})
+    env.update({k: v for k, v in (extra or {}).items() if not _matches(k, never)})
     return env
 
 

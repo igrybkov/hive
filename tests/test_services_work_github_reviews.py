@@ -265,3 +265,129 @@ def test_a_retry_after_a_partial_failure_comments_each_finding_once(gh):
     ids = [review.posted_key(b) and b.split('"id":"')[1].split('"')[0] for b in bodies]
     assert sorted(ids) == ["gone", "next", "ok"]  # one comment each
     assert len(gh.review_posts) == 1
+
+
+# -- app mode: Bot authorship and check runs ----------------------------------
+
+
+def _app_forge(gh) -> wr.GitHubReviewForge:
+    from github_app_fake import app_gh
+
+    client = app_gh(gh)
+    return wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+
+
+class TestAppMode:
+    def test_hives_threads_are_the_bots_by_id(self, gh):
+        forge = _app_forge(gh)
+        mark = review.finding_comment(KEY, _f("F1", line=2))
+        gh.thread(12, "feature.py", 2, mark, "hive-app[bot]")
+        gh.thread(12, "feature.py", 2, mark, "ci-bot[bot]")
+        gh.thread(12, "feature.py", 2, "unmarked", "hive-app[bot]")
+        gh.thread(12, "feature.py", 2, mark, "octo")
+        own, other_bot, unmarked, user = forge.threads(PR)
+        assert own.comments[0].hive and own.comments[0].author == "hive-app"
+        assert not other_bot.comments[0].hive
+        assert not unmarked.comments[0].hive
+        assert not user.comments[0].hive  # a User is never the app
+
+    def test_token_mode_counts_its_user_and_never_a_bot(self, gh):
+        mark = review.finding_comment(KEY, _f("F1", line=2))
+        gh.thread(12, "feature.py", 2, mark, "octo")
+        gh.thread(12, "feature.py", 2, mark, "hive-app[bot]")
+        user, bot = _forge().threads(PR)
+        assert user.comments[0].hive and not bot.comments[0].hive
+
+    def test_check_runs_only_in_app_mode(self, gh):
+        assert _app_forge(gh).capabilities.check_runs
+        assert not _forge().capabilities.check_runs
+        assert not wr.GitHubReviewForge.capabilities.check_runs
+
+
+def _sev(fid, severity, line=None, path="feature.py", category="") -> Finding:
+    return Finding(id=fid, path=path, line=line, severity=severity,
+                   category=category, body=f"about {fid}")  # fmt: skip
+
+
+class TestCheckRuns:
+    def test_a_failed_review_with_annotations(self, gh):
+        findings = [
+            _sev("F1", "critical", [2, 4], category="bug"),
+            _sev("F2", "major", 3),
+            _sev("F3", "minor", 5),
+            _sev("F4", "nit", 6),
+            _sev("F5", "major", None, path="docs/x.md"),
+        ]
+        _app_forge(gh).post_check(SHA, "hive/verify/review", "failure",
+                                  "2 problems", PR.url, findings)  # fmt: skip
+        (run,) = gh.check_runs
+        assert (run["name"], run["head_sha"]) == ("hive/verify/review", SHA)
+        assert (run["status"], run["conclusion"]) == ("completed", "failure")
+        assert run["details_url"] == PR.url
+        assert run["output"]["title"] == "2 problems"
+        notes = run["annotations"]
+        assert [(a["path"], a["start_line"], a["end_line"], a["annotation_level"])
+                for a in notes] == [
+            ("feature.py", 2, 4, "failure"),
+            ("feature.py", 3, 3, "failure"),
+            ("feature.py", 5, 5, "warning"),
+            ("feature.py", 6, 6, "notice"),
+        ]  # fmt: skip
+        assert notes[0]["title"] == "critical · bug"
+        assert notes[0]["message"] == "about F1"
+        summary = run["output"]["summary"]
+        assert "docs/x.md" in summary and "about F5" in summary
+        assert all(f"about F{n}" in summary for n in range(1, 6))
+
+    def test_annotations_go_fifty_per_request(self, gh):
+        findings = [_sev(f"F{n}", "minor", n) for n in range(1, 121)]
+        _app_forge(gh).post_check(SHA, "hive/r", "failure", "t", PR.url, findings)
+        (run,) = gh.check_runs
+        assert run["requests"] == 3
+        assert [a["start_line"] for a in run["annotations"]] == list(range(1, 121))
+        assert gh.count("POST", "check-runs$") == 1
+        assert gh.count("PATCH", r"check-runs/\d+$") == 2
+
+    @pytest.mark.parametrize(
+        ("state", "url", "conclusion"),
+        [
+            ("success", PR.url, "success"),
+            ("error", PR.url, "failure"),
+            ("stopped", PR.url, "cancelled"),
+            ("pending", PR.url, "action_required"),
+            ("pending", "", "neutral"),
+        ],
+    )
+    def test_states_map_to_conclusions(self, gh, state, url, conclusion):
+        _app_forge(gh).post_check(SHA, "hive/x", state, "t", url, [])
+        (run,) = gh.check_runs
+        assert (run["status"], run["conclusion"]) == ("completed", conclusion)
+        assert ("details_url" in run) == bool(url)
+        assert run["output"]["summary"] == "No open findings."
+
+    def test_a_refused_create_retries_without_annotations(self, gh):
+        gh.reject_annotations.add("bad.py")
+        findings = [_sev("F1", "major", 1, path="bad.py"), _sev("F2", "minor", 2)]
+        _app_forge(gh).post_check(SHA, "hive/r", "failure", "t", PR.url, findings)
+        (run,) = gh.check_runs
+        assert run["annotations"] == []
+        assert "bad.py" in run["output"]["summary"]
+        assert gh.count("POST", "check-runs$") == 2
+
+    def test_a_refused_batch_is_skipped(self, gh):
+        gh.reject_annotations.add("bad.py")
+        findings = [_sev(f"F{n}", "minor", n) for n in range(1, 61)]
+        findings.append(_sev("B", "minor", 1, path="bad.py"))
+        findings += [_sev(f"G{n}", "minor", n) for n in range(1, 61)]
+        _app_forge(gh).post_check(SHA, "hive/r", "failure", "t", PR.url, findings)
+        (run,) = gh.check_runs
+        assert len(run["annotations"]) == 50 + 21  # the bad batch of 50 is lost
+        assert gh.count("PATCH", r"check-runs/\d+$") == 2
+
+    def test_a_huge_summary_is_capped(self, gh):
+        findings = [
+            Finding(id=f"F{n}", path="a.py", severity="minor", body="x" * 2000)
+            for n in range(60)
+        ]
+        _app_forge(gh).post_check(SHA, "hive/r", "failure", "t", PR.url, findings)
+        assert len(gh.check_runs[0]["output"]["summary"]) <= 65535

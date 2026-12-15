@@ -86,8 +86,14 @@ class ForgeIdentityConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["github_app", "token"] = "token"
-    app_id: int | None = None
-    private_key_env: str | None = None
+    app_id: int | None = Field(
+        default=None, description="The GitHub App's id (github_app mode)"
+    )
+    private_key_env: str | None = Field(
+        default=None,
+        description="The env var holding the app's PEM private key. hive reads "
+        "it, and never passes it to agents, shell steps or gh",
+    )
 
     @model_validator(mode="after")
     def _app_needs_key(self) -> ForgeIdentityConfig:
@@ -133,7 +139,8 @@ class ForgeReportsConfig(BaseModel):
     checks: bool = Field(
         default=False,
         description="Set a commit status per step (hive/<step path>) on the "
-        "pull request's head commit",
+        "pull request's head commit, or in github_app mode a check run with "
+        "the findings as annotations",
     )
 
 

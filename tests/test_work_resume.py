@@ -397,3 +397,33 @@ def test_cli_resume_takes_source(repo, monkeypatch):
 def test_cli_resume_reports_a_source_error(repo):
     result = CycloptsTestRunner().invoke(app, ["work", "resume", "--source", "jira"])
     assert result.exit_code == 1 and "unknown ticket source 'jira'" in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "restored"),
+    [([], True), (["--source", "local"], True), (["--source", "github"], False)],
+)
+def test_resume_as_a_github_app_keeps_tabs_for_local_tickets_only(
+    repo, monkeypatch, args, restored
+):
+    """In a multiplexer session, local tickets reopen their tabs; GitHub
+    tickets run here (the tab's panes never get the app's key)."""
+    from fakes import FakeMux
+
+    from hive_cli.commands import work_resume
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive.local.yml").write_text(
+        "work:\n  forge_identity:\n    mode: github_app\n    app_id: 1\n"
+        "    private_key_env: HIVE_WORK_APP_KEY\n"
+    )
+    reset_settings()
+    mux = FakeMux(pane_id="1")
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: mux)
+    seen = []
+    monkeypatch.setattr(work_resume, "_restore", lambda root, src: seen.append("tab"))
+    monkeypatch.setattr(work_resume, "_headless", lambda root, src: seen.append("here"))
+    result = CycloptsTestRunner().invoke(app, ["work", "resume", *args])
+    assert result.exit_code == 0, result.output
+    assert seen == ["tab" if restored else "here"]
+    reset_settings()

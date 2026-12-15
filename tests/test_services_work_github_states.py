@@ -189,3 +189,44 @@ def test_add_comment_returns_the_url(gh):
         "https://github.com/acme/widgets/issues/7#issuecomment-"
     )
     assert gh.bodies(7) == ["Use sqlite"]
+
+
+# -- app mode (work.forge_identity mode: github_app) --------------------------
+
+
+def _app_tickets(gh) -> GitHubStateTickets:
+    from github_app_fake import app_gh
+
+    tickets = GitHubStateTickets(app_gh(gh), REPO)
+    tickets.bind_states(STATES)
+    return tickets
+
+
+def test_app_mode_require_writer_trusts_the_installation_grants(gh):
+    _app_tickets(gh).require_writer("move tickets")
+    assert gh.count("GET", "collaborators/") == 0
+
+
+def test_app_mode_require_writer_refuses_without_write_grants(gh):
+    tickets = _app_tickets(gh)
+    gh.app.permissions["pull_requests"] = "read"
+    with pytest.raises(HiveError, match="lacks issues: write or pull_requests"):
+        tickets.require_writer("move tickets")
+    assert gh.count("GET", "collaborators/") == 0
+
+
+def test_app_mode_the_bots_unmarked_comment_is_feedback(gh):
+    tickets = _app_tickets(gh)
+    gh.comment(7, "Please also handle errors.", "hive-app[bot]")  # hive work comment
+    gh.comment(7, comments.marker("state", {"key": 1}) + "\nhive", "hive-app[bot]")
+    gh.comment(7, "lint passed", "ci-bot[bot]")
+    gh.comment(7, "ok", "alice")
+    texts = [c.text for c in tickets.comments("7")]
+    assert texts == ["@hive-app[bot]: Please also handle errors.", "@alice: ok"]
+    assert gh.count("GET", "collaborators/hive-app") == 0
+
+
+def test_token_mode_hives_own_unmarked_comment_still_needs_write_access(gh):
+    gh.comment(7, "by the user", "octo")
+    gh.permissions["octo"] = "read"
+    assert _tickets().comments("7") == []

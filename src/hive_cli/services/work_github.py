@@ -1,10 +1,12 @@
 """GitHub adapters for `hive work`: tickets, the `forge` store, and the
 forge that pushes and opens pull requests (claims: work_github_claims.py).
 
-Everything goes through `gh api` (core.proc.run), so `gh`'s own login is
-the identity. Tickets are issues, `gh:owner/repo#N`; status is a
-`hive:<state>` label. hive's comments carry a hidden marker
-(`work/comments.py`), so the runner finds its own comments:
+Everything goes through `gh api` (core.proc.run). The identity is `gh`'s
+own login, or a GitHub App's installation token (`GhIdentity`,
+work_github_app.py), which goes to `gh` only in its env. Tickets are
+issues, `gh:owner/repo#N`; status is a `hive:<state>` label. hive's
+comments carry a hidden marker (`work/comments.py`), so the runner finds
+its own comments:
 
     hive:claim     on the ticket: who runs it now (edited in place)
     hive:status    on the ticket: one per run, edited in place
@@ -21,11 +23,12 @@ claim or a status. Every runner of a repo must use the same forge identity.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, Protocol, get_args
 from urllib.parse import quote
 
 from ..core import proc
@@ -47,6 +50,8 @@ LABEL_PREFIX = "hive:"
 LABEL_COLOR = "5319e7"
 _STATES: tuple[str, ...] = get_args(TicketStatus)
 _HTTP = re.compile(r"\(HTTP (\d{3})\)")
+# Not passed to gh in app mode: the installation token is github.com's.
+_GH_DROP = ("GITHUB_TOKEN", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 REPLY_ON_GITHUB = (
     "on GitHub, reply to the question comment on the issue: that reply is the answer"
 )
@@ -62,6 +67,19 @@ def _writes(argv: list[str]) -> bool:
     return argv[2] == "-X" and argv[3] != "GET"
 
 
+class GhIdentity(Protocol):
+    """Who `gh` acts as instead of its own login (work_github_app)."""
+
+    @property
+    def hidden(self) -> tuple[str, ...]: ...  # env names gh never gets (the key)
+
+    def token(self) -> str: ...  # a valid token (cached, renewed when due)
+
+    def viewer(self) -> dict[str, Any]: ...  # {"login", "id", "type"}
+
+    def writes(self) -> bool: ...  # it may write issues and pull requests
+
+
 @dataclass(frozen=True)
 class SearchPage:
     items: list[dict[str, Any]]
@@ -69,19 +87,40 @@ class SearchPage:
 
 
 class Gh:
-    """`gh api`, one spawn per call; JSON in through stdin, JSON out."""
+    """`gh api`, one spawn per call; JSON in through stdin, JSON out.
+    `identity`: act as a GitHub App (None: gh's own login)."""
 
-    def __init__(self, cwd: Path | None = None):
+    def __init__(self, cwd: Path | None = None, identity: GhIdentity | None = None):
         self.cwd = cwd
+        self.identity = identity
         self._viewer: dict[str, Any] | None = None
         # Called before every write; raises to stop it (see work_run).
         self.guard: Callable[[], None] | None = None
 
+    @property
+    def app(self) -> bool:
+        return self.identity is not None
+
     def _user(self) -> dict[str, Any]:
-        """The account `gh` acts as (asked once)."""
+        """The account `gh` acts as (asked once). An app's token has no
+        `user`: its identity knows its bot user."""
         if self._viewer is None:
-            self._viewer = dict(self.api("GET", "user") or {})
+            self._viewer = (
+                dict(self.identity.viewer())
+                if self.identity is not None
+                else dict(self.api("GET", "user") or {})
+            )
         return self._viewer
+
+    def _env(self) -> dict[str, str] | None:
+        """App mode: gh's env with the token (never argv, never os.environ),
+        built per call so a renewed token is used. None: gh's own login."""
+        if self.identity is None:
+            return None
+        drop = {*_GH_DROP, *self.identity.hidden}
+        env = {k: v for k, v in os.environ.items() if k not in drop}
+        env["GH_TOKEN"] = self.identity.token()
+        return env
 
     def viewer_id(self) -> int:
         """The account id `gh` acts as: hive's own comments."""
@@ -96,7 +135,9 @@ class Gh:
         data = None if body is None else json.dumps(body)
         if data is not None:
             argv = [*argv, "--input", "-"]
-        result = proc.run(argv, cwd=self.cwd, timeout=TIMEOUT, input=data)
+        env = self._env()
+        extra = {} if env is None else {"env": env}
+        result = proc.run(argv, cwd=self.cwd, timeout=TIMEOUT, input=data, **extra)
         if not result.ok:
             detail = result.stderr.strip() or f"gh exited {result.returncode}"
             match = _HTTP.search(detail)

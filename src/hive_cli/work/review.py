@@ -392,6 +392,15 @@ def fix_after(
 _STATES = {"pass": "success", "fail": "failure", "error": "error"}
 
 
+def check_state(artifact: Artifact) -> str:
+    """status_of's state, but "stopped" for a stopped step: a check run
+    tells it apart (cancelled)."""
+    meta = artifact.meta
+    if meta.outcome == "error" and meta.error_kind == STOPPED:
+        return "stopped"
+    return status_of(artifact)[0]
+
+
 def status_of(artifact: Artifact) -> tuple[str, str]:
     """(state, description) of a step's commit status."""
     meta = artifact.meta

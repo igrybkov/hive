@@ -309,8 +309,13 @@ class Forge(Protocol):
             as resolved where the server cannot resolve)
         post_status(sha, context, state, description, url)
                                                 commit_statuses
-        pr_commits(pr) -> set[str]              commit_statuses: the PR's
-            own commits (a status never goes on a shared base commit)
+        post_check(sha, name, state, title, url, findings)
+                                                check_runs: one check run
+            per result, with the open findings as annotations; replaces
+            post_status
+        pr_commits(pr) -> set[str]              commit_statuses or
+            check_runs: the PR's own commits (a status or a check run
+            never goes on a shared base commit)
     """
 
     name: str

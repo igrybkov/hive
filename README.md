@@ -1139,9 +1139,48 @@ stay open for you. Results recorded before the PR existed are posted
 once it opens. With `checks`, each step result gets a commit status on
 the PR's head commit. hive pushes the branch first when the worktree is
 ahead of the PR, so comments and statuses land on the commit they are
-about. A failed GitHub call is a warning; it never stops the run.
-`work.forge_identity` mode `github_app` (check runs, an app identity) is
-not supported yet: hive refuses it.
+about. A failed GitHub call is a warning; it never stops the run. As a
+GitHub App (below), `checks` posts a check run per step instead of a
+commit status.
+
+#### GitHub App identity
+
+By default hive acts on GitHub as the account `gh` is logged in to. It
+can act as a GitHub App instead:
+
+```yaml
+work:
+  forge_identity:
+    mode: github_app
+    app_id: 123456
+    private_key_env: HIVE_WORK_APP_KEY # the env var that holds the key
+```
+
+Install hive with the extra first:
+`uv tool install --force 'hive-cli[github-app] @ git+https://github.com/igrybkov/hive.git'`. Put
+the app's private key (the `.pem` file's content) in that variable. A key
+on one line with literal `\n` works too, as CI secrets often keep it.
+
+The app needs these repository permissions: Issues (read and write),
+Pull requests (read and write), Checks (read and write), Commit statuses
+(read and write), Contents (read) and Metadata (read). Install it on the
+repo of your tickets.
+
+What changes in app mode:
+
+- hive makes a short-lived token from the key and gives it to `gh` only
+  in `gh`'s environment. The key and the token never reach agents, shell
+  steps or a command line. Tokens are reused until 5 minutes before they
+  expire.
+- Comments, labels, reviews and pull requests are the app's
+  (`<app>[bot]`).
+- With `forge_reports.checks`, each step gets a check run instead of a
+  commit status. Open findings with lines show as annotations.
+- `hive work comment` posts as the app, and those comments count as
+  feedback.
+- Pushes still use your own git credentials.
+- The ticket's repo and origin must have the same owner: one app
+  installation covers one owner.
 
 `hive work fix <ticket>` runs the workflow's first loop `fix:` on the PR's
 open review threads: hive's own and any thread a person with write access
@@ -1595,10 +1634,14 @@ work:
   # Where `hive ticket new` (and /hive-workflow) creates tickets: local or
   # github. Unset: it needs --source, and the chat skill asks you.
   ticket_source: null
+  # Who hive acts as on GitHub (see "GitHub App identity"): token is gh's
+  # own login; github_app needs app_id and private_key_env.
+  forge_identity:
+    mode: token # token | github_app
   # What a GitHub run shows on its PR (see "Reviews and review threads").
   forge_reports:
     reviews: false # findings as review comments; resolve hive's old threads
-    checks: false # a commit status per step (hive/<step path>)
+    checks: false # a commit status per step (hive/<step path>); app: a check run
 
 # Env re-read before every agent launch (see "env" below).
 env:

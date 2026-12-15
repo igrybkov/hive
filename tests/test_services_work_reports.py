@@ -56,6 +56,9 @@ class FakeForge:
     def post_status(self, sha, context, state, description, url):
         self.calls.append(("status", sha, context, state))
 
+    def post_check(self, sha, name, state, title, url, findings):
+        self.calls.append(("check", sha, name, state, [f.id for f in findings]))
+
     def named(self, name):
         return [c for c in self.calls if c[0] == name]
 
@@ -293,3 +296,63 @@ def test_checks_alone_post_no_reviews(monkeypatch):
     _pass(r, Store(), [_a("review", findings=["F1"])])
     assert forge.named("post_review") == [] and forge.named("threads") == []
     assert forge.named("status") == [("status", "old", "hive/review", "failure")]
+
+
+CHECKS = ForgeCapabilities(line_comments=True, thread_resolve=True, check_runs=True)
+
+
+def test_check_runs_replace_statuses(monkeypatch):
+    forge = FakeForge(PR, CHECKS)
+    r, _ = _reports(forge, monkeypatch, reviews=False, checks=True)
+    found = [_a("verify/review", findings=["F1", "F2"]), _a("verify/gate", "shell")]
+    _pass(r, Store(), found)
+    assert forge.named("check") == [
+        ("check", "old", "hive/verify/review", "failure", ["F1", "F2"]),
+        ("check", "old", "hive/verify/gate", "failure", []),
+    ]
+    assert forge.named("status") == []
+    _pass(r, Store(), [*found, _a("verify/review", outcome="pass", round_=2)])
+    assert forge.named("check")[-1] == (
+        "check",
+        "old",
+        "hive/verify/review",
+        "success",
+        [],
+    )
+    assert len(forge.named("check")) == 3  # each result once
+
+
+def test_check_runs_and_statuses_both_on_still_mark_once(monkeypatch):
+    caps = replace(CHECKS, commit_statuses=True)
+    forge = FakeForge(PR, caps)
+    r, _ = _reports(forge, monkeypatch, reviews=False, checks=True)
+    _pass(r, Store(), [_a("verify/gate", "shell")])
+    assert len(forge.named("check")) == 1 and forge.named("status") == []
+
+
+def test_a_stopped_result_is_sent_as_stopped(monkeypatch):
+    forge = FakeForge(PR, CHECKS)
+    r, _ = _reports(forge, monkeypatch, reviews=False, checks=True)
+    a = _a("verify/review", outcome="error")
+    a = a.model_copy(
+        update={"meta": a.meta.model_copy(update={"error_kind": "stopped"})}
+    )
+    _pass(r, Store(), [a])
+    assert forge.named("check") == [
+        ("check", "old", "hive/verify/review", "stopped", [])
+    ]
+
+
+@pytest.mark.parametrize(
+    "error", [HiveError("GitHub is down"), FileNotFoundError("GitHub is down")]
+)
+def test_after_stop_never_raises_on_a_store_error(monkeypatch, error):
+    class Broken(Store):
+        def all(self):
+            raise error
+
+    forge = FakeForge(PR, CHECKS)
+    r, progress = _reports(forge, monkeypatch, reviews=False, checks=True)
+    r.after_stop("run", Broken(), model=None)  # the run's own result stands
+    assert forge.calls == []
+    assert progress and "GitHub is down" in progress[0]

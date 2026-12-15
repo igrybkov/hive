@@ -29,6 +29,8 @@ Network clients (`urllib.request`, `http.client`, `boto3`, `botocore`,
 `requests`, `httpx`) are confined the same way (`NETWORK_LIBS` /
 `NETWORK_OK` in `tests/test_architecture.py`): only `services/work_s3.py`
 and `services/work_gitea_api.py` talk to a remote API themselves.
+`services/work_github_app.py` (a GitHub App's tokens) sends its requests
+through `work_gitea_api`'s transport, so it imports no network library.
 Everything else reaches the network through `gh` or git, via `core.proc`.
 
 Two conventions make the rule cheap to follow: `core/models.py` holds the
@@ -60,14 +62,14 @@ hive_cli/
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
            jsonschema.py hive.schema.json   generated hive.yml schema (`hive config schema`; a test keeps it in step)
-           work.py       the `work:` section (WorkConfig: artifacts, forge_identity, workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
+           work.py       the `work:` section (WorkConfig: artifacts, forge_identity (token, or github_app with app_id and private_key_env), workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
            protocol.py   NDJSON ops (get/set/subscribe/restart/stop/ping/call), encode/decode
            server.py     PaneStateServer (hive run)          client.py  send/get_state/set_fields/list_pane_sockets/stream
   git/     repo.py worktree.py status.py github.py analysis.py   (facts + effects on git/gh; no prompts, no prints)
   agents/  detection.py profiles.py launch.py        get_extra_dirs_args, hive_hook_path/hook_args (F5), task_prompt_args; no unified build_command -- see F5 divergences
-           runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist; NEVER floor (also on a step's own env); AUTH_ENV login names granted by work.agent_auth)
+           runner.py (AgentRunner protocol, StepRequest/AgentEvent/StepResult, clean_env allowlist; NEVER floor (also on a step's own env), plus `deny` names (the configured app key); AUTH_ENV login names granted by work.agent_auth)
            run_claude.py run_copilot.py run_codex.py (argv builders, loose stream parsers, the session lookup for a resume) runners.py (RUNNERS registry)
            headless.py (one headless step: Popen, per-line events, timeout; an agent launch, so it is in SUBPROCESS_OK)
   work/    models.py (Workflow, step kinds as a key-discriminated union) actions.py (ACTIONS registry: one model per action)
@@ -114,13 +116,15 @@ hive_cli/
                          resume: self, a fixer's resume, a state's earlier visit; StepBeat (a Heartbeat that keeps
                          each running step's session in the claim's extra, recorded before launch too); last_claim
                          (dead claims too: GitHubClaims.held)
-            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F)
-            work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses
+            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F); Gh(identity=GhIdentity): a GitHub App's installation token goes to gh only in its env (GH_TOKEN, per call), never argv or os.environ; the viewer is the app's bot user
+            work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses; in app mode hive's thread comments are its Bot's (by databaseId), and check_runs replaces statuses (post_check)
+            work_github_app.py work.forge_identity mode github_app: RS256 JWT (PyJWT, the `github-app` extra, imported lazily) from the key in private_key_env, installation lookup and token minting over work_gitea_api's transport, one AppAuth per app per process (tokens cached until 5 min before expiry, thread-safe); gh(cwd, repo, *others): the one factory for every hive work Gh (token mode: plain Gh(cwd); app mode: one installation, one owner)
+            work_github_checks.py check runs (app mode): one completed run per step result, `hive/<step path>`, conclusion from the result; open findings with lines as annotations, 50 per request (create, then PATCH); a 422 drops annotations, never the report
             work_gitea_api.py GiteaApi: Gh's shape (api, pages, viewer, guard) over Gitea's REST API through an injectable transport (urllib by default, imported lazily); token from HIVE_GITEA_TOKEN in the Authorization header only; pages() stops on a short page, X-Total-Count, a page with nothing new, or 200 pages; parse_version/can_resolve (Forgejo's `+gitea-` versions never resolve)
             work_gitea.py GiteaTickets (issues as tickets, `hive:<state>` labels by id, made on first use; bind_states refuses `states:` workflows), GiteaForge (GitHubForge's push; PRs found by listing and filtering on head branch and repo; draft = `WIP:` title prefix, mark_ready strips it)
             work_gitea_reviews.py GiteaReviewForge: findings as one COMMENT review (line comments by `new_position`, the rest in the body; a 400/422 posts body-only), threads from every review's comments grouped by path and signed line, retire: resolve a conversation's root on Gitea 1.26+ when nothing in it stays open, else one won't-fix review with a `hive:retired` marker read back as resolved until someone comments; commit statuses
             work_gitea_sources.py `gitea:owner/repo#N` refs: parse, origin on the configured host, Sources (GitHubClaims and Access on GiteaApi; local store only; github_app refused), run folder `runs/gitea-<owner>--<repo>-<N>`, branch scope
-            work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses; pushes first when the PR's head is behind; failures are warnings
+            work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses (check runs when the forge has check_runs); pushes first when the PR's head is behind; failures are warnings
             work_fix.py  `hive work fix`: the PR's open threads that count go to the first loop's fixer (step @fix), then the run restarts at that loop's block
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments; require_writer (hive's own write access), post_answer, add_comment
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place; retake extends our expired claim while nobody replaced it; held(): the claim that holds the ticket, live or not
@@ -130,7 +134,7 @@ hive_cli/
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
             work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder; local:N under `N`, GitHub tickets under `gh-<owner>--<repo>-<N>`), probe() refusing buckets that overwrite, probe_capability() for other probes (cached per capability), has_keys(); boto3 imported lazily (extra hive-cli[s3])
             work_s3_lock.py admission lease per repo on the s3 store (If-None-Match create, If-Match takeover, renew, record each admit and release as "free"), admits listed until seen ended (search lag, later pages); probe_if_match cached per capability; open_lock warns and returns None when the bucket shows no If-Match, raises when the probe cannot tell (5xx, no access, transient codes even as a 400)
-            work_checks.py startup checks before a run (agents on PATH, work.agent_auth login names set, Copilot token, Codex version); auth_grants for step envs; shell_deny/shell_env for shell steps (work.shell_env_deny)
+            work_checks.py startup checks before a run (agents on PATH, work.agent_auth login names set, Copilot token, Codex version); auth_grants for step envs; secret_env (the GitHub App key's name, denied to agents, step panes and shell steps); shell_deny/shell_env for shell steps (work.shell_env_deny)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once); hold keeps a step's result when its commit fails, never committed unsigned; sync_branch fast-forwards a branch another host pushed
             work_publish.py commit a batch, retry a failed commit with backoff (never the agent), store results; recover held results before restart planning; a failed push is held like a failed commit
             work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
@@ -386,7 +390,8 @@ for sockets), `fake_proc` (records and scripts `core.proc.run`), `temp_git_repo`
 (exists), `FakeMux` (F0), `pane_server` (F0). Every test file runs in CI with
 no zellij, tmux, gh or network; the autouse `no_network` fixture makes
 `urllib.request.urlopen` raise, and Gitea tests swap in `FakeGitea`
-(tests/gitea_fake.py) as the transport.
+(tests/gitea_fake.py) as the transport. GitHub App tests swap in
+`FakeAppApi` (tests/github_app_fake.py), with an RSA key made at test time.
 
 ## A0/F0/F1/F2/F3/F4/F5/F6 status and divergences from this doc
 
