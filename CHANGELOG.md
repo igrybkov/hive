@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.20.0 (2026-12-15)
+
+### Features
+
+- **work**: GitHub PR review comments, thread retirement, commit statuses and hive work fix
+  ([#41](https://github.com/igrybkov/hive/pull/41),
+  [`1355550`](https://github.com/igrybkov/hive/commit/1355550f7c1e1a53d55fb83e6975d4b63b5fb8b5))
+
+
 ## v0.19.0 (2026-12-14)
 
 ### Features
