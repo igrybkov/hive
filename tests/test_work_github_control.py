@@ -384,3 +384,17 @@ def test_cli_stop_takes_a_github_ref(repo, gh, cli_runner):
     assert result.exit_code != 0
     assert "is not running" in result.output
     assert "not a local ticket" not in result.output
+
+
+def test_safe_delete_never_signals_an_unconfirmed_github_runner(repo, gh):
+    """`hive wt delete` finds the runner only on the issue: it goes through
+    work_control.stop's checks, which refuse, so nothing is signalled."""
+    from hive_cli.services import work_wt
+
+    _live_claim(gh)
+    found = work_wt._github(REF, "gh-7-x", repo)
+    assert found is not None and found.confirmed is False
+    sent = []
+    with pytest.raises(HiveError, match="no runner of run r1 on this host confirms"):
+        work_wt.end_run(found, repo, kill=lambda pid, sig: sent.append((pid, sig)))
+    assert sent == []

@@ -173,6 +173,7 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
         "HIVE_TAKE_TICKET",
         "HIVE_TAKE_ID",
         "HIVE_TAKE_SESSION",
+        "HIVE_TAKE_EVENTS",
         "HIVE_PANE_LABEL",
         "HIVE_PANE_SOCK",
         "HIVE_TRACE",

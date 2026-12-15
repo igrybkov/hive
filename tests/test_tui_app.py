@@ -495,3 +495,118 @@ class TestDetail:
             await pilot.pause(0.2)
 
             assert not isinstance(app.screen, DetailScreen)
+
+
+class TestRunsTable:
+    """Runs in flight: a second table, from `runs_fn` and pushed events."""
+
+    @staticmethod
+    def _watch(events, seen_kwargs, delay=0.05):
+        import asyncio
+
+        async def watch(mux, session, **kw):
+            seen_kwargs.update(kw)
+            for event in events:
+                await asyncio.sleep(delay)
+                yield event
+            while True:
+                await asyncio.sleep(1)
+
+        return watch
+
+    async def test_runs_table_hidden_without_runs(self, servers, app):
+        async with app.run_test(size=(120, 30)) as pilot:
+            await _wait_for(pilot, lambda: len(app.rows) == 2)
+            assert app.query_one("#runs", DataTable).display is False
+
+    async def test_runs_table_painted_from_runs_fn_then_updated_by_events(
+        self, mux, session_fns
+    ):
+        from hive_cli.services.watch import WorkEventSeen
+        from hive_cli.services.work_runs import RunRow
+        from hive_cli.work.events import WorkEvent
+
+        seen: dict = {}
+        events = [
+            WorkEventSeen(WorkEvent("local:2", "step_started", workflow="w", step="b")),
+            WorkEventSeen(WorkEvent("local:1", "run_ended", status="done")),
+        ]
+        app = ControlPlaneApp(
+            mux=mux,
+            session="test",
+            session_fns=session_fns,
+            watch=self._watch(events, seen),
+            runs_fn=lambda: [RunRow(ticket="local:1", workflow="dev", step="a")],
+        )
+        async with app.run_test(size=(120, 30)) as pilot:
+            table = app.query_one("#runs", DataTable)
+            await _wait_for(pilot, lambda: set(app.runs) == {"local:2"})
+            assert table.display is True
+            assert table.row_count == 1
+            assert str(table.get_row_at(0)[0]) == "local:2"
+        assert seen["work_events"] is True
+
+    async def test_a_question_after_the_row_widens_its_column(self, mux, session_fns):
+        from hive_cli.services.watch import WorkEventSeen
+        from hive_cli.services.work_runs import RunRow
+        from hive_cli.work.events import WorkEvent
+
+        asked = "Which database should the cache use, pg or sqlite?"
+        events = [
+            WorkEventSeen(WorkEvent("local:1", "question", step="a", text=asked)),
+        ]
+        app = ControlPlaneApp(
+            mux=mux,
+            session="test",
+            session_fns=session_fns,
+            watch=self._watch(events, {}, delay=0.4),
+            runs_fn=lambda: [RunRow(ticket="local:1", workflow="dev", step="a")],
+        )
+        async with app.run_test(size=(200, 30)) as pilot:
+            table = app.query_one("#runs", DataTable)
+            await _wait_for(pilot, lambda: table.row_count == 1)
+            await pilot.pause()
+            question = table.columns[app._run_keys[-1]]
+            narrow = question.get_render_width(table)
+            await _wait_for(pilot, lambda: app.runs["local:1"].question == asked)
+            await pilot.pause()
+            assert narrow < len(asked)
+            assert question.get_render_width(table) >= len(asked)
+
+    async def test_without_runs_fn_watch_gets_no_work_events_flag(
+        self, mux, session_fns
+    ):
+        seen: dict = {}
+        app = ControlPlaneApp(
+            mux=mux,
+            session="test",
+            session_fns=session_fns,
+            watch=self._watch([], seen),
+        )
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.1)
+        assert "work_events" not in seen
+
+    async def test_jk_and_enter_still_target_the_panes_table(
+        self, servers, mux, session_fns
+    ):
+        from hive_cli.services.work_runs import RunRow
+
+        app = ControlPlaneApp(
+            mux=mux,
+            session="test",
+            session_fns=session_fns,
+            runs_fn=lambda: [RunRow(ticket="local:1"), RunRow(ticket="local:2")],
+        )
+        async with app.run_test(size=(120, 30)) as pilot:
+            panes = app.query_one("#panes", DataTable)
+            runs = app.query_one("#runs", DataTable)
+            await _wait_for(pilot, lambda: panes.row_count == 2 and runs.row_count == 2)
+            assert app.focused is panes
+            await pilot.press("j")
+            await pilot.pause()
+            assert panes.cursor_coordinate.row == 1
+            assert runs.cursor_coordinate.row == 0
+            await pilot.press("enter")
+            await _wait_for(pilot, lambda: bool(mux.named("focus_pane")))
+            assert mux.named("focus_pane")[-1][1][0] == "4"

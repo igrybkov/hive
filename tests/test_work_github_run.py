@@ -490,3 +490,20 @@ def test_status_shows_only_results_that_count(repo, gh, monkeypatch):
     first = posted[0]  # before the restarted steps ran again
     assert "| implement |" in first
     assert "| ready |" not in first and "| check |" not in first
+
+
+def test_watch_polls_a_forge_run_from_a_clone_without_its_worktree(repo, gh):
+    """`hive work watch` on another clone: no worktree, no mirror. The
+    snapshot reads the issue's and the PR's comments, read only."""
+    from hive_cli.services import work_watch
+
+    _backend(repo, "forge")
+    _run(repo, FakeAgent())
+    shutil.rmtree(Path(repo).parent / ".worktrees")
+    subprocess.run(["git", "worktree", "prune"], cwd=repo, check=True)
+    writes = len([m for m, _ in gh.calls if m != "GET"])
+    ref, snap = work_watch.snapshot(REF, repo)
+    assert ref == REF
+    steps = {m.step: m.outcome for m in snap.metas}
+    assert steps["implement"] == "pass" and steps["ready"] == "pass"
+    assert len([m for m, _ in gh.calls if m != "GET"]) == writes

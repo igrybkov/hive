@@ -50,3 +50,15 @@ def past_cap(wait: float, now: float, limit: float | None) -> engine.Next | None
         finished="needs-human",
         reason=f"usage limit resets at {at(now, wait)}, past the wait cap",
     )
+
+
+def wait_for_limit(wait: float, beat, opts, sleep) -> engine.Next | None:
+    """Sleep until a usage limit resets, keeping the claim alive; a reset
+    past the cap stops the run for a human instead. `sleep(opts, seconds)`
+    is the run's own sleep (it wakes on a stop)."""
+    stop = past_cap(wait, opts.clock(), opts.max_limit_wait)
+    if stop is None:
+        opts.progress(f"usage limit: waiting until {at(opts.clock(), wait)}")
+        with beat:
+            sleep(opts, wait)
+    return stop

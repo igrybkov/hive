@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -93,6 +94,7 @@ class ControlServer(JsonLineServer):
 
     `facts` is called on a handler thread on every `{"op":"facts"}`; callers
     keep it cheap (return the latest already-computed dict, never fetch).
+    `{"op":"events"}` streams run events (`work_events.serve`).
     """
 
     _THREAD_NAME = "hive-control-server"
@@ -116,8 +118,13 @@ class ControlServer(JsonLineServer):
             "hive_pid": os.getpid(),
         }
 
-    def handle(self, msg: dict, conn: Connection) -> dict:
+    def handle(self, msg: dict, conn: Connection) -> dict | None:
         op = msg.get("op")
+        if op == "events":  # run events: takes the connection over and streams
+            from . import work_events
+
+            work_events.serve(msg, conn)
+            return None
         if op == "ping":
             return {"type": "pong"}
         if op == "get":
@@ -127,6 +134,12 @@ class ControlServer(JsonLineServer):
         if op == "call":
             return self._call(msg)
         return {"type": "error", "message": f"unknown op: {op}"}
+
+    def _after_close(self) -> None:
+        """End the run-event streams, or their handler threads wait forever."""
+        events = sys.modules.get("hive_cli.services.work_events")
+        if events is not None:
+            events.HUB.wake_all()
 
     def _call(self, msg: dict) -> dict:
         name = msg.get("name")

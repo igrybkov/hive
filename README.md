@@ -320,11 +320,23 @@ hive wt list             # List worktrees (branch:path format)
 hive wt path BRANCH      # Get path for worktree
 hive wt parent           # Get main repository path
 hive wt create BRANCH    # Create worktree
-hive wt delete BRANCH    # Delete worktree
+hive wt delete BRANCH    # Delete worktree (asks first when a hive work run is active in it)
 hive wt exists BRANCH    # Check existence (exit 0/1)
 hive wt base             # Get base directory for worktrees
 hive wt ensure NUM       # Interactive agent workflow
 ```
+
+`hive wt delete` checks for an active `hive work` run in the worktree: a
+live claim on this host (a runner, or a chat's take), or a GitHub ticket's
+runner that answers on its stop socket. It asks before it deletes. Going
+ahead stops the run and waits for it to exit (it releases its claim), or
+gives a chat's take back. Without a TTY it refuses unless you pass
+`--force`, which stops the run without asking. A claim another host holds,
+or a chat's take in another worktree, never blocks the delete. A GitHub
+runner is signalled only when it confirms the ticket on its stop socket;
+otherwise nothing is deleted. When the issue's claim cannot be read, the
+delete is refused unless you pass `--force`. The picker's delete (`^D`)
+asks the same way.
 
 ### `hive wt exec`
 
@@ -447,6 +459,13 @@ hive status -i             # one-shot interactive picker, outputs a path
 | `?`      | Help                                             |
 | `q`      | Quit                                             |
 
+Under the panes, a second table lists the `hive work` runs in flight: one
+row per ticket with its workflow, step (`state/step` for a states
+workflow), round, outcome (`▶` while it runs), cost and the pending
+question. It shows local tickets with an in-flight status or a live claim
+when it opens, then follows the run events below. It is hidden while
+nothing runs.
+
 The control socket speaks the same one-JSON-object-per-line protocol as a
 pane socket (see [Pane state sockets](#pane-state-sockets)); besides
 `ping`/`get`, it answers `facts` (the same git summaries the TUI shows) and
@@ -457,6 +476,25 @@ printf '{"op":"facts"}\n' | nc -U "$XDG_RUNTIME_DIR/hive/<session>/control.sock"
 printf '{"op":"call","name":"session.open_tab","args":{"name":"git"}}\n' \
   | nc -U "$XDG_RUNTIME_DIR/hive/<session>/control.sock"
 ```
+
+It also carries `hive work` run events. A run inside the session
+publishes them with the `work.publish` op: step started, step finished
+with its outcome, question asked, finding needs a decision, PR ready,
+loop exhausted, state changed, and run ended. `work.events` returns the
+recent ones and which tickets a live runner publishes for. The `events`
+op takes the connection over and streams: a `status` line first
+(`publishing`: a runner is live for the ticket), then one `event` line
+each, a `ping` every 15 s, and `status` again when that changes. A null
+ticket streams every ticket.
+
+```bash
+printf '{"op":"events","ticket":"local:1"}\n' \
+  | nc -U "$XDG_RUNTIME_DIR/hive/<session>/control.sock"
+```
+
+Outside a multiplexer, or with no control plane in the session, runs
+publish nothing and behave as before. `hive work watch` then reads the
+ticket every 30 s instead.
 
 The `task` column shows the first of: the agent's own hook-reported summary
 (with `hooks.enabled: true`, Claude's first prompt in the pane — see
@@ -494,6 +532,7 @@ hive work status               # this repo's runs, plus cost and rounds per work
 hive work next                 # claim the next ready ticket and run it
 hive work loop --max 2         # keep two tickets in flight until none is ready
 hive work show local:1         # every step's artifact
+hive work watch local:1        # one line per run event as it happens; --until-stop ends with the run
 hive work findings local:1     # current findings; --none exits 1 if any match
 
 hive work new "Add login"      # make a local ticket (first line = title), start it
@@ -1210,9 +1249,10 @@ runs in the current pane.
   interactive state, hive takes the state (as `hive work take` does) and
   opens a focused pane with Claude on the step's prompt. Work there with
   the agent. A plain `hive work done` in that pane records the result:
-  the pane's environment names the take. Then tell the coordinator, and
-  it runs `hive work <ticket>` again. The pane stays open. Edits you make
-  there after `done` go into the next commit.
+  the pane's environment names the take. The coordinator waits for that
+  with `hive work watch <ticket> --until-stop` and then runs
+  `hive work <ticket>` again by itself. The pane stays open. Edits you
+  make there after `done` go into the next commit.
 
 A workflow without states still pauses at an interactive step. The
 coordinator offers `hive work approve`, `hive work attach` or

@@ -177,8 +177,8 @@ Delete a worktree.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  BRANCH --branch              Branch name to delete worktree for. [required]                   │
-│    FORCE --force -f --no-force  Force deletion even if worktree has uncommitted changes.         │
-│                                 [default: False]                                                 │
+│    FORCE --force -f --no-force  Force deletion even if worktree has uncommitted changes; also    │
+│                                 stops a run in it without asking. [default: False]               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive wt exists --help ===
 Usage: hive wt exists BRANCH
@@ -518,6 +518,7 @@ Drive tickets through agent workflows.
 │ stop         Stop a running ticket's steps. Continue it later, or attach to a step.              │
 │ take         Take a ticket's interactive state into this chat session.                           │
 │ validate     Validate a workflow file or folder; with no path, every visible workflow.           │
+│ watch        Print a ticket's run events, one line each, as they happen.                         │
 │ workflows    List workflow names and the file each resolves to (first match wins).               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
@@ -833,6 +834,15 @@ Run the workflow's fixer on the PR's open review threads, then rerun its checks.
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  TICKET --ticket  Ticket reference: #N, gh:owner/repo#N or gitea:owner/repo#N. [required]      │
 │    --workflow -w    Workflow name.                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work watch --help ===
+Usage: hive work watch [OPTIONS] TICKET
+
+Print a ticket's run events, one line each, as they happen.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
+│    --until-stop     Exit after the run stops (at once if none runs). [default: False]            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

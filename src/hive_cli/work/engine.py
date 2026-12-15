@@ -89,6 +89,7 @@ class Next:
     waiting: tuple[str, ...] = ()  # step paths waiting for an answer
     finished: Finish | None = None
     reason: str = ""
+    exhausted: str = ""  # the path of the loop whose stop ended the run
 
 
 @dataclass
@@ -99,6 +100,7 @@ class _State:
     feedback: list[Feedback] = field(default_factory=list)
     stop: Finish | None = None
     reason: str = ""
+    exhausted: str = ""
 
 
 COMMIT_HELD = (
@@ -400,6 +402,7 @@ def _exhausted(loop: Loop, path: str, state: _State, why: str) -> _State:
         feedback=state.feedback,
         stop="needs-human",
         reason=f"{path or 'workflow'}: {why}",
+        exhausted=path or "workflow",
     )
 
 
@@ -451,7 +454,7 @@ def advance(
         failed = ", ".join(f.step for f in state.feedback)
         return Next(finished="failed", reason=f"failed: {failed}")
     if state.status == "stop":
-        return Next(finished=state.stop, reason=state.reason)
+        return Next(finished=state.stop, reason=state.reason, exhausted=state.exhausted)
     return Next(runs=tuple(state.runs), waiting=tuple(state.waiting))
 
 

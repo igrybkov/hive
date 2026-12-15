@@ -432,6 +432,13 @@ def _history(
     return [a.meta for a in store.all()]
 
 
+def github_history(ticket: Ticket, main_repo: Path) -> list[art.ArtifactMeta]:
+    """A GitHub ticket's artifact metas, read only (`_history`): no worktree
+    needed, so a run on another machine shows from any clone."""
+    repo = canonical(ticket.ref.removeprefix("gh:").partition("#")[0])
+    return _history(work_github.Gh(main_repo), repo, ticket, main_repo)
+
+
 def _scope(ref: str, main_repo: Path) -> str:
     """An issue from a repo other than origin names that repo in its branch."""
     if ref.startswith("gitea:"):

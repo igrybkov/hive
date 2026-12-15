@@ -68,6 +68,7 @@ def run_control_plane(*, compact: bool = False, poll_s: float = 3.0) -> None:
         return
 
     # Local import: keeps textual out of `--plain` and `import hive_cli.app`.
+    from ..services import work_runs
     from ..ui.tui.app import ControlPlaneApp
 
     main_repo = get_main_repo()
@@ -86,6 +87,7 @@ def run_control_plane(*, compact: bool = False, poll_s: float = 3.0) -> None:
             poll_s=poll_s,
             facts_fn=functools.partial(_refresh_facts, main_repo, box),
             tasks_fn=functools.partial(service_status.tasks_for_states, main_repo),
+            runs_fn=functools.partial(work_runs.in_flight, main_repo),
         )
         app.run()
     finally:

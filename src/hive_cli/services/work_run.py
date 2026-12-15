@@ -33,6 +33,7 @@ from ..work.models import Workflow, step_agents, step_models
 from ..work.ports import ArtifactStore, Ticket, TicketStatus
 from . import (
     work_checks,
+    work_events,
     work_limits,
     work_local,
     work_publish,
@@ -135,6 +136,7 @@ class Options:
     chat: Any = None
     # `hive work fix` (work_fix): run the fixer on these review threads first.
     fix: review.FixRequest | None = None
+    events: Any = field(default_factory=lambda: work_events.NO_EVENTS)
 
 
 def branch_for(ticket: Ticket, main_repo: Path, shared: bool = False) -> str:
@@ -213,12 +215,18 @@ def interactive_pending(runs, defaults, headless: bool) -> list:
 
 def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     """Start or continue a ticket's run until it finishes or pauses."""
-    sources = work_sources.open_ticket(ref, main_repo)
+    with work_events.for_run(opts) as opts:  # run events, in a mux session
+        return opts.events.ended(_run(ref, main_repo, opts))
+
+
+def _run(ref: str, main_repo: Path, opts: Options) -> RunReport:
+    sources = opts.events.observe(work_sources.open_ticket(ref, main_repo))
     ticket, tickets = sources.ticket, sources.tickets
     branch = branch_for(ticket, main_repo, sources.shared)
     wt = _worktree(branch, main_repo, opts.progress)
     store, run_dir = sources.store(wt, branch)
     source, model = load_workflow(ticket, main_repo, opts, store.all())
+    opts.events.bind(source.name, model)
     if model.states is None:  # a states run checks each state it runs
         _check_agents(set(step_agents(model).values()), opts)
     run_id = opts.run_id or uuid.uuid4().hex[:8]
@@ -370,7 +378,7 @@ def _fix_first(env, model, store, beat, opts: Options) -> engine.Next | None:
         if runs:
             stop = _batch(env, model, store, beat, runs, found, opts, marks)
         else:
-            stop = _wait_for_limit(wait or 0.0, beat, opts)
+            stop = work_limits.wait_for_limit(wait or 0.0, beat, opts, _sleep)
         if stop or opts.cancel.is_set():
             return stop or engine.Next(reason=STOPPED_REASON)
         if not runs:  # waited for a usage limit: now run it
@@ -443,20 +451,6 @@ def _summaries(found: list[Artifact]) -> dict[tuple[str, int, int], str]:
         text = a.body.split("## Summary", 1)[-1].strip()
         out[a.meta.key] = text[:2000]
     return out
-
-
-def _wait_for_limit(wait: float, beat, opts: Options) -> engine.Next | None:
-    """Sleep until a usage limit resets, keeping the claim alive; a reset
-    past the cap stops the run for a human instead (work_limits)."""
-    limit = opts.max_limit_wait
-    stop = work_limits.past_cap(wait, opts.clock(), limit)
-    if stop is None:
-        opts.progress(
-            f"usage limit: waiting until {work_limits.at(opts.clock(), wait)}"
-        )
-        with beat:
-            _sleep(opts, wait)
-    return stop
 
 
 def _sleep(opts: Options, seconds: float) -> None:
@@ -578,13 +572,14 @@ def _loop(
         if runs:
             stop = _batch(env, model, store, beat, runs, found, opts, marks)
         else:
-            stop = _wait_for_limit(wait or 0.0, beat, opts)
+            stop = work_limits.wait_for_limit(wait or 0.0, beat, opts, _sleep)
         if stop:
             return stop
 
 
 def _halt(env, store, nxt, model, opts: Options, marks, stop) -> engine.Next:
     """The run ends here; a take hands the paused step to its chat."""
+    opts.events.halted(nxt)
     if stop.waiting and opts.chat is not None:
         paused = interactive_pending(nxt.runs, model.defaults, False)
         opts.chat.paused(env, store, paused, marks)

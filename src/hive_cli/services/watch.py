@@ -13,6 +13,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ..core import paths
 from ..git import GitSummary
@@ -51,7 +52,19 @@ class FactsUpdated:
     facts: dict[str, GitSummary]  # key: worktree path as str
 
 
-SessionEvent = PaneAdded | PaneStateChanged | PaneRemoved | TabsChanged | FactsUpdated
+@dataclass(frozen=True)
+class WorkEventSeen:
+    event: Any  # work.events.WorkEvent (imported when the follow starts)
+
+
+SessionEvent = (
+    PaneAdded
+    | PaneStateChanged
+    | PaneRemoved
+    | TabsChanged
+    | FactsUpdated
+    | WorkEventSeen
+)
 
 
 async def _follow(sock: Path, queue: asyncio.Queue[SessionEvent]) -> None:
@@ -252,6 +265,37 @@ async def _facts_loop(
         await asyncio.sleep(facts_s)
 
 
+async def _pump_work_events(sock: Path, queue: asyncio.Queue[SessionEvent]) -> None:
+    """One connection: forward each run event until the stream closes."""
+    from ..work.events import WorkEvent
+
+    reader, writer = await asyncio.open_unix_connection(str(sock))
+    try:
+        writer.write(protocol.encode({"op": "events", "ticket": None}))
+        await writer.drain()
+        while line := await reader.readline():
+            msg = protocol.decode(line)
+            if not msg or msg.get("type") != "event":
+                continue
+            if (event := WorkEvent.from_dict(msg)) is not None:
+                await queue.put(WorkEventSeen(event))
+    finally:
+        writer.close()
+
+
+async def _follow_work(
+    sock: Path, poll_s: float, queue: asyncio.Queue[SessionEvent]
+) -> None:
+    """Run events of every ticket from the control socket's `events`
+    stream; reconnects after a pause when the socket is gone or closes."""
+    while True:
+        try:
+            await _pump_work_events(sock, queue)
+        except OSError:
+            pass
+        await asyncio.sleep(max(poll_s, 2.0))
+
+
 async def watch_session(
     mux: Mux,
     session: str,
@@ -261,6 +305,7 @@ async def watch_session(
     session_dir: Path | None = None,
     facts_fn: Callable[[], dict[str, GitSummary]] | None = None,
     events: AsyncIterator[ControlEvent] | None = None,
+    work_events: bool = False,
 ) -> AsyncIterator[SessionEvent]:
     """Multiplexes discovery and `_facts_loop` through one queue; both run
     immediately, then every poll_s/facts_s. Cancelling the generator
@@ -270,6 +315,7 @@ async def watch_session(
     `_discover_events`) -- `events` defaults to the real
     `tmux_control_events(session)` and is only ever overridden by tests.
     Every other backend keeps the original poll loop (`_discover`).
+    `work_events`: also follow the control socket's run events.
     """
     session_dir = (
         session_dir if session_dir is not None else paths.session_sock_dir(session)
@@ -293,6 +339,13 @@ async def watch_session(
             _facts_loop(facts_fn, facts_s, queue), name="hive-watch-facts"
         ),
     ]
+    if work_events:
+        runner.append(
+            asyncio.create_task(
+                _follow_work(paths.control_sock(session), poll_s, queue),
+                name="hive-watch-work",
+            )
+        )
     try:
         while True:
             yield await queue.get()

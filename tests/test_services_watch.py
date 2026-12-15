@@ -283,3 +283,53 @@ class TestTmuxEventsDriveRefresh:
             if not t.done() and (t.get_name() or "").startswith("hive-watch-")
         ]
         assert leftover == []
+
+
+class TestWorkEvents:
+    """`work_events=True`: run events from the control socket's stream."""
+
+    async def test_work_events_flag_follows_the_control_socket(self, mux, short_tmp):
+        import os
+
+        from hive_cli.core import paths
+        from hive_cli.services.facts import ControlServer
+        from hive_cli.services.watch import WorkEventSeen
+        from hive_cli.services.work_events import HUB
+        from hive_cli.work.events import WorkEvent
+
+        HUB.reset()
+        srv = ControlServer(paths.control_sock("test"), pane_id="1", facts=dict)
+        srv.start()
+        try:
+            gen = watch_session(
+                mux, "test", poll_s=10, session_dir=short_tmp, work_events=True
+            )
+
+            async def publish_when_subscribed():
+                for _ in range(100):
+                    if HUB._subs:
+                        break
+                    await asyncio.sleep(0.02)
+                event = WorkEvent("local:7", "step_started", step="impl")
+                HUB.publish({**event.to_dict(), "pid": os.getpid()})
+
+            pusher = asyncio.create_task(publish_when_subscribed())
+            events = await _collect_until(
+                gen, lambda evs: any(isinstance(e, WorkEventSeen) for e in evs)
+            )
+            await pusher
+            await gen.aclose()
+        finally:
+            srv.close()
+            HUB.reset()
+        [seen] = [e for e in events if isinstance(e, WorkEventSeen)]
+        assert (seen.event.ticket, seen.event.step) == ("local:7", "impl")
+
+    async def test_without_flag_no_control_connection(self, mux, short_tmp):
+        gen = watch_session(mux, "test", poll_s=10, session_dir=short_tmp)
+        await _collect_until(
+            gen, lambda evs: any(isinstance(e, TabsChanged) for e in evs)
+        )
+        names = {t.get_name() for t in asyncio.all_tasks()}
+        await gen.aclose()
+        assert "hive-watch-work" not in names

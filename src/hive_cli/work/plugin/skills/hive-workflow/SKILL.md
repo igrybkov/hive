@@ -60,9 +60,19 @@ Zellij or tmux). Then follow this section instead of section 2:
 - When it ends, read its report:
   - "Opened <step> in a pane": the interactive step waits in the new
     pane, which has focus. Tell the user to work there. The step ends
-    when they finish it there (`hive work done` in that pane). When they
-    say it is done, or `hive work status` shows no chat session on the
-    ticket, run `hive work <ref>` in the background again.
+    when they finish it there (`hive work done` in that pane). Then run
+    `hive work watch <ref> --until-stop` in the background. It ends when
+    the step in the pane ends. Read its last line:
+    - `■ run stopped: ready` with "recorded by the chat": run
+      `hive work <ref>` in the background again at once. Do not wait for
+      the user.
+    - `■ run stopped:` with "stopped by `hive work stop`", or `error`:
+      tell the user and wait.
+    - A `?` line (a question): ask the user, as below.
+    - needs-human, or the name of a human state: as in section 2.
+    - Any other `■` line: run `hive work status <ref>` and act on it.
+    If the watch itself failed, run `hive work status <ref>`: no chat
+    session on the ticket means the step ended.
   - A question: ask the user, then run `hive work answer <ref> "<answer>"`
     in the background. It continues the run here.
   - A human state, done, or "claimed by": as in section 2.
@@ -73,6 +83,8 @@ Zellij or tmux). Then follow this section instead of section 2:
     `hive work <ref> --headless` (run it headless).
 - `hive work stop <ref>` stops the run. Closing this pane loses nothing:
   hive holds every bit of state.
+- Never run `hive work watch` here without `--until-stop`: it never
+  ends on its own.
 
 ## 2. Act on the ticket's state
 
