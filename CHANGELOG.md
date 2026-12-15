@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.25.0 (2026-12-15)
+
+### Features
+
+- **work**: Run badges, local tickets and a Ctrl+R work menu in the worktree picker
+  ([#48](https://github.com/igrybkov/hive/pull/48),
+  [`54e9774`](https://github.com/igrybkov/hive/commit/54e9774c8130d9ff3814ceeb81fb4b73fae10c1a))
+
+
 ## v0.24.2 (2026-12-15)
 
 ### Bug Fixes
