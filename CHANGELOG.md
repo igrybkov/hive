@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.24.2 (2026-12-15)
+
+### Bug Fixes
+
+- **work**: Four small fixes from the Phase 3c and Phase 7 reviews
+  ([#47](https://github.com/igrybkov/hive/pull/47),
+  [`190aa55`](https://github.com/igrybkov/hive/commit/190aa55ccf51e3d237e0ce1d84497736aeba8cfa))
+
+
 ## v0.24.1 (2026-12-15)
 
 ### Bug Fixes
