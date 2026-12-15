@@ -157,6 +157,18 @@ class TmuxMux:
     def session_exists(self, session: str) -> bool:
         return self._tmux("has-session", "-t", f"={session}") is not None
 
+    def session_live(self, session: str) -> bool | None:
+        argv = ["tmux", "-L", self.server]
+        if self.conf is not None:
+            argv += ["-f", str(self.conf)]
+        result = proc.run([*argv, "has-session", "-t", f"={session}"], timeout=2.0)
+        if result.ok:
+            return True
+        gone = ("can't find session", "no server running", "error connecting to")
+        if result.returncode == 1 and any(g in result.stderr for g in gone):
+            return False
+        return None  # a timeout or an error: cannot tell
+
     def attach_argv(self, session: str, layout_path: str | None) -> list[str]:
         argv = ["tmux", "-L", self.server]
         if layout_path:

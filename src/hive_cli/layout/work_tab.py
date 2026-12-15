@@ -28,7 +28,10 @@ def tab_prefix(ticket_id: str) -> str:
     return f"#{ticket_id} "
 
 
-def ticket_tab(name: str, coordinator_argv: Sequence[str], cwd: str) -> TabSpec:
-    """One pane, the coordinator, in the ticket's worktree; focused."""
+def ticket_tab(
+    name: str, coordinator_argv: Sequence[str], cwd: str, focus: bool = True
+) -> TabSpec:
+    """One pane, the coordinator, in the ticket's worktree; focused unless
+    `focus` is False (`hive work resume` opens many)."""
     pane = PaneSpec(name=COORDINATOR, command=tuple(coordinator_argv), cwd=cwd)
-    return TabSpec(name=name, panes=(pane,), focus=True)
+    return TabSpec(name=name, panes=(pane,), focus=focus)

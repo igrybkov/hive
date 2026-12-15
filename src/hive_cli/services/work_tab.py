@@ -20,6 +20,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import shlex
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -62,6 +63,11 @@ def _in_session(mux: Any) -> bool:
     return mux is not None and bool(mux.own_pane_id())
 
 
+def in_session() -> bool:
+    """This process runs in a Zellij or tmux pane."""
+    return _in_session(muxes.get_mux())
+
+
 def blocked(ref: str | None = None) -> str | None:
     """Why the tab is not offered here, in a multiplexer session; None when
     it is. The tab's agents get no AWS keys, and a step pane's `hive work
@@ -102,6 +108,7 @@ class TabOpened:
     worktree: Path
     # coordinator: the coordinator pane opened again in the existing tab
     action: Literal["created", "focused", "coordinator"]
+    tab_id: str | None = None
 
 
 def coordinator_argv(ref: str, main_repo: Path, hive: str = "hive") -> list[str]:
@@ -152,7 +159,7 @@ def _same_dir(a: str, b: Path) -> bool:
         return False
 
 
-def _tokens(command: str) -> list[str]:
+def command_tokens(command: str) -> list[str]:
     try:
         return shlex.split(command)
     except ValueError:  # an unbalanced quote: plain words, quotes stripped
@@ -163,7 +170,7 @@ def _marked(pane: Any, ref: str, main_repo: Path) -> bool:
     """The pane runs this repo's coordinator for `ref`, as whole tokens
     (tmux's start command may quote them)."""
     want = ["coordinator", ref, "--repo", str(main_repo)]
-    tokens = _tokens(pane.command)
+    tokens = command_tokens(pane.command)
     return any(tokens[i : i + len(want)] == want for i in range(len(tokens)))
 
 
@@ -172,7 +179,7 @@ def _ours(mine: list[Any], marked: list[Any], wt: Path) -> bool:
     return bool(marked) or any(_same_dir(p.cwd, wt) for p in mine)
 
 
-def _find_tab(
+def find_tab(
     mux: Any, ref: str, ticket_id: str, main_repo: Path, wt: Path
 ) -> tuple[str, Any] | None:
     """The ticket's tab, and its live coordinator pane (None when it exited
@@ -199,9 +206,11 @@ def open_tab(
     *,
     progress: Callable[[str], None] = lambda line: None,
     hive: str = "hive",
+    focus: bool = True,
 ) -> TabOpened:
     """Open the ticket's tab, focus it, or open its coordinator again.
-    `hive`: the executable the coordinator pane runs (an absolute path)."""
+    `hive`: the executable the coordinator pane runs (an absolute path).
+    `focus=False` (`hive work resume`): open what is missing, focus nothing."""
     mux = muxes.get_mux()
     if not _in_session(mux):
         raise HiveError("the ticket tab needs Zellij or tmux")
@@ -210,23 +219,40 @@ def open_tab(
     wt = _worktree(sources, main_repo, progress)
     name = tab_layout.tab_name(ticket.id, ticket.title)
     argv = coordinator_argv(ticket.ref, main_repo, hive)
-    found = _find_tab(mux, ticket.ref, ticket.id, main_repo, wt)
+    found = find_tab(mux, ticket.ref, ticket.id, main_repo, wt)
     opened = TabOpened(ticket.ref, name, wt, "created")
-    if found is not None and found[1] is not None:
-        mux.focus_pane(found[1].id)
-        return replace(opened, action="focused")
     if found is not None:
-        pane = mux.new_pane(
-            argv, cwd=str(wt), tab_id=found[0], name=tab_layout.COORDINATOR, focus=True
-        )
-        if pane is None:
+        return _reuse(mux, found, opened, argv, focus)
+    spec = tab_layout.ticket_tab(name, argv, str(wt), focus=focus)
+    created = mux.new_tab(spec, focus=focus)
+    if created is None:  # Zellij may open the tab and print no id: look first
+        again = find_tab(mux, ticket.ref, ticket.id, main_repo, wt)
+        if again is None:
             raise HiveError(f"could not open a tab for {ticket.ref}")
-        return replace(opened, action="coordinator")
-    created = mux.new_tab(tab_layout.ticket_tab(name, argv, str(wt)), focus=True)
-    # Zellij may open the tab and print no id: look before calling it a failure.
-    if created is None and _find_tab(mux, ticket.ref, ticket.id, main_repo, wt) is None:
-        raise HiveError(f"could not open a tab for {ticket.ref}")
-    return opened
+        created = again[0]
+    return replace(opened, tab_id=created)
+
+
+def _reuse(
+    mux: Any, found: tuple[str, Any], opened: TabOpened, argv: list[str], focus: bool
+) -> TabOpened:
+    """The ticket's tab is there: focus its live coordinator, or open the
+    coordinator again in it."""
+    tab_id, live = found
+    if live is not None:
+        if focus:
+            mux.focus_pane(live.id)
+        return replace(opened, action="focused", tab_id=tab_id)
+    pane = mux.new_pane(
+        argv,
+        cwd=str(opened.worktree),
+        tab_id=tab_id,
+        name=tab_layout.COORDINATOR,
+        focus=focus,
+    )
+    if pane is None:
+        raise HiveError(f"could not open a tab for {opened.ref}")
+    return replace(opened, action="coordinator", tab_id=tab_id)
 
 
 # ---------------------------------------------------------------------------
@@ -295,9 +321,15 @@ def run_here(
 def _open_interactive(
     ref: str, main_repo: Path, opts: work_run.Options, mux: Any, tab_id: str | None
 ) -> work_chat.Taken:
-    """Take the waiting interactive step and open it in a focused pane."""
-    taken = work_chat.take(ref, main_repo, replace(opts, headless=False))
-    argv = work_tab_panes.step_pane_argv(taken, os.environ)
+    """Take the waiting interactive step and open it in a focused pane. The
+    take's claim records the pane's session (`work_tab_panes.pane_marks`):
+    `hive work resume` reopens the pane on it."""
+    session = str(uuid.uuid4())
+    marks = work_tab_panes.pane_marks(
+        session, mux.own_session() or "", work_tab_panes.boot_mark() or ""
+    )
+    taken = work_chat.take(ref, main_repo, replace(opts, headless=False), extra=marks)
+    argv = work_tab_panes.step_pane_argv(taken, os.environ, session)
     pane = mux.new_pane(
         argv,
         cwd=str(taken.worktree),

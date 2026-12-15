@@ -541,7 +541,7 @@ hive work approve local:1      # skip a paused interactive step
 hive work stop local:1         # stop the runner; continue later with hive work local:1
 hive work stop local:1 --step p/b  # stop one step; the steps beside it finish
 hive work attach local:1       # print the command that reopens a step's session
-hive work resume               # continue runs whose runner died (crash, reboot)
+hive work resume               # in Zellij/tmux: reopen in-flight tickets' tabs and step panes; elsewhere (or --headless): continue them here
 
 hive work comment local:1 "Split it in two"   # feedback for the next agent state
 hive work move local:1 planning               # move a states ticket (--force: any state)
@@ -1257,6 +1257,32 @@ runs in the current pane.
 A workflow without states still pauses at an interactive step. The
 coordinator offers `hive work approve`, `hive work attach` or
 `--headless`.
+
+**After a reboot**, or after the multiplexer session closed, run
+`hive work resume` inside Zellij or tmux. Each ticket that is
+`in-progress` or `needs-input` and has its worktree on this machine gets
+its tab back, without taking focus:
+
+- The coordinator comes back as a new Claude session (it holds no state)
+  and continues the run. The step panes come back on each step's first
+  event.
+- An interactive step pane comes back under the same take, with the same
+  environment and flags, as `claude --resume <its session>`. hive keeps
+  that session id in the take's claim. If Claude never saved the session
+  (no transcript), hive gives the take back, and the step opens afresh
+  when the coordinator continues. Claude's transcripts live under
+  `CLAUDE_CONFIG_DIR`: run `resume` under the same hive profile as the
+  pane.
+- A ticket paused on a question gets its tab. `hive work answer` resumes
+  the asking step's own session.
+- A headless step whose runner died continues the session it had, when
+  the run's claim names that one step.
+
+`resume` skips a ticket whose runner still runs, a take of your own chat
+session, and a step pane that may still be open in another live
+multiplexer session. It reports why. If the coordinator cannot start
+Claude, `hive work resume --headless` continues the runs in the current
+pane. With the s3 store, `resume` warns and runs headless.
 
 #### Templates
 

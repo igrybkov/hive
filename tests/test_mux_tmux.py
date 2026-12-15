@@ -11,6 +11,8 @@ literal spec table.
 
 from __future__ import annotations
 
+import pytest
+
 from hive_cli.layout.model import PaneSpec, SessionSpec, TabSpec
 from hive_cli.layout.tabs import agents_tab
 from hive_cli.mux.tmux.backend import TmuxMux
@@ -473,3 +475,22 @@ def test_conf_bearing_instance_passes_dash_f(fake_proc):
 def test_plain_instance_never_passes_dash_f(fake_proc):
     TmuxMux().session_exists("myrepo")
     assert "-f" not in fake_proc.calls[-1]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr", "live"),
+    [
+        (0, "", True),
+        (1, "can't find session: s", False),
+        (1, "no server running on /tmp/tmux-1/hive", False),
+        (124, "", None),
+        (1, "lost server", None),
+    ],
+)
+def test_session_live_tells_a_failed_lookup_from_absence(
+    fake_proc, returncode, stderr, live
+):
+    fake_proc.script(
+        ("tmux", "-L", "hive", "has-session"), returncode=returncode, stderr=stderr
+    )
+    assert TmuxMux().session_live("s") is live

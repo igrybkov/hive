@@ -39,6 +39,7 @@ from . import (
     work_publish,
     work_reports,
     work_restart,
+    work_sessions,
     work_sources,
     work_states,
     work_steps,
@@ -225,13 +226,15 @@ def _run(ref: str, main_repo: Path, opts: Options) -> RunReport:
     branch = branch_for(ticket, main_repo, sources.shared)
     wt = _worktree(branch, main_repo, opts.progress)
     store, run_dir = sources.store(wt, branch)
-    source, model = load_workflow(ticket, main_repo, opts, store.all())
+    found = store.all()
+    source, model = load_workflow(ticket, main_repo, opts, found)
     opts.events.bind(source.name, model)
     if model.states is None:  # a states run checks each state it runs
         _check_agents(set(step_agents(model).values()), opts)
     run_id = opts.run_id or uuid.uuid4().hex[:8]
     claims = sources.claims
-    beat = work_local.Heartbeat(
+    crashed = work_sessions.crashed_session(work_sessions.last_claim(claims), found)
+    beat = work_sessions.StepBeat(  # its claim names its one step's session
         claims,
         claims.acquire(work_local.owner_id(run_id), "start", CLAIM_TTL),
         progress=opts.progress,
@@ -287,6 +290,8 @@ def _run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             shell_env_deny=work_checks.shell_deny(store),
             shared=sources.shared,
             reports=work_reports.for_run(sources.forge, branch, wt, opts.progress),
+            crashed=crashed,
+            on_session=beat.session,
         )
 
         def set_status(status: TicketStatus, **kw: str) -> None:

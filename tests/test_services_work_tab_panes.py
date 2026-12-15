@@ -257,3 +257,60 @@ def test_follow_service_raises_without_a_socket(tmp_path):
 )
 def test_event_line(msg, line):
     assert work_panes.event_line(msg) == line
+
+
+# ---------------------------------------------------------------------------
+# A step pane on its saved session (`hive work resume`)
+# ---------------------------------------------------------------------------
+
+
+class _Taken:
+    ticket = "local:1"
+    take_id = "t1"
+    worktree = Path("/wt")
+    prompt = "plan it"
+
+
+def _split(argv):
+    """(env K=V pairs, the command after them)."""
+    assert argv[:2] == ["/usr/bin/env", "-i"]
+    pairs = {}
+    for i, item in enumerate(argv[2:], start=2):
+        if "=" not in item or item.startswith("-") or item == "claude":
+            return pairs, argv[i:]
+        key, _, value = item.partition("=")
+        pairs[key] = value
+    raise AssertionError("no command")
+
+
+def test_a_resumed_step_pane_has_the_same_env_and_flags():
+    env = {"PATH": "/bin", "HOME": "/home/u", "GH_TOKEN": "x", "HIVE_WORK_STEP": "s"}
+    sid = "5f0c9a4e-1111-4222-8333-944455556666"
+    first = panes.step_pane_argv(_Taken(), env, sid)
+    again = panes.resume_pane_argv("local:1", "t1", sid, Path("/wt"), env)
+    env1, cmd1 = _split(first)
+    env2, cmd2 = _split(again)
+    assert set(env1) == set(env2)
+    assert "GH_TOKEN" not in env2 and "HIVE_WORK_STEP" not in env2
+    for key in ("HIVE_TAKE_TICKET", "HIVE_TAKE_ID", "HIVE_TAKE_SESSION"):
+        assert env1[key] == env2[key]
+    assert env2["HIVE_TAKE_SESSION"] == sid
+    assert cmd1[:3] == ["claude", "--session-id", sid]
+    assert cmd2[:3] == ["claude", "--resume", sid]
+    assert "--session-id" not in cmd2
+    # The same flags; the first pane ends with `-- <prompt>`, a resume with none.
+    assert cmd1[3:-2] == cmd2[3:]
+    assert cmd1[-2] == "--"
+
+
+def test_pane_marks_name_the_session_the_mux_session_and_the_boot():
+    assert panes.pane_marks("s", "mux", "boot") == {
+        "pane_session": "s",
+        "mux_session": "mux",
+        "boot": "boot",
+    }
+
+
+def test_the_boot_mark_is_when_pid_1_started(monkeypatch):
+    monkeypatch.setattr(panes.work_local, "process_started", lambda pid: f"t{pid}")
+    assert panes.boot_mark() == "t1"

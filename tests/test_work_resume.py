@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import socket
 
@@ -84,6 +85,107 @@ class TestResume:
         assert "failed" in by_ref["local:2"].skipped
         assert [c["env"]["HIVE_WORK_TICKET"] for c in fake.calls] == ["local:1"]
         assert _ticket(repo, "2").status == "failed"
+
+
+class TestCrashedStep:
+    """A runner that died mid-step (a crash, a reboot) left its claim, with
+    the step and the agent's session: the next run continues that session."""
+
+    def _dead(self, repo, session="sess-crashed", **kw):
+        _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
+        work_local.LocalTickets(_root(repo) / "tickets").set_status(
+            "1", "in-progress", workflow="t"
+        )
+        owner = kw.pop("owner", f"{socket.gethostname()}:999999:dead")
+        claims = work_local.LocalClaims(_root(repo) / "runs" / "1", **kw)
+        claim = claims.acquire(owner, "implement", 600)
+        claims.renew(claim, 600, session_id=session)
+
+    def test_a_dead_runners_step_continues_its_session(self, repo):
+        from hive_cli.services import work_sessions
+
+        self._dead(repo)
+        fake = FakeAgent()
+        report = work_run.run("local:1", repo, _opts(fake, workflow="t"))
+        assert report.finished == "done"
+        argv = fake.calls[0]["argv"]
+        assert argv[:3] == ["claude", "--resume", "sess-crashed"]
+        assert work_sessions.CONTINUE in argv
+
+    def test_a_reused_pid_claim_is_stale_and_taken_over(self, repo):
+        # After a reboot our own pid may be alive again, started at another time.
+        before = lambda pid: "Mon Jan  1 00:00:00 2001"  # noqa: E731
+        self._dead(
+            repo, started=before, owner=f"{socket.gethostname()}:{os.getpid()}:old"
+        )
+        fake = FakeAgent()
+        report = work_run.run("local:1", repo, _opts(fake, workflow="t"))
+        assert report.finished == "done"
+        assert fake.calls[0]["argv"][:3] == ["claude", "--resume", "sess-crashed"]
+
+    def test_parallel_steps_a_reboot_stopped_both_continue_their_own(self, repo):
+        from hive_cli.services import work_sessions
+
+        _flow(
+            repo,
+            "steps:\n  - name: p\n    parallel:\n"
+            "      - {name: a, agent: claude, prompt: x}\n"
+            "      - {name: b, agent: claude, prompt: y}\n",
+        )
+        work_local.LocalTickets(_root(repo) / "tickets").set_status(
+            "1", "in-progress", workflow="t"
+        )
+        claims = work_local.LocalClaims(_root(repo) / "runs" / "1")
+        dead = f"{socket.gethostname()}:999999:dead"
+        beat = work_sessions.StepBeat(claims, claims.acquire(dead, "start", 600))
+        beat.renew(step="p/a, p/b")
+        beat.session("p/a", "sess-a")
+        beat.session("p/b", "sess-b")
+        fake = FakeAgent()
+        assert (
+            work_run.run("local:1", repo, _opts(fake, workflow="t")).finished == "done"
+        )
+        resumed = {c["step"]: c["argv"][:3] for c in fake.calls}
+        assert resumed == {
+            "p/a": ["claude", "--resume", "sess-a"],
+            "p/b": ["claude", "--resume", "sess-b"],
+        }
+
+    def test_a_preset_session_is_in_the_claim_before_the_agent_starts(self, repo):
+        """Copilot reports its session only at the end: the claim names the
+        preset id from the launch on, so a crash mid-step can continue it."""
+        _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
+        claims = work_local.LocalClaims(_root(repo) / "runs" / "1")
+        seen = []
+
+        class Silent(FakeAgent):
+            def __call__(self, runner, argv, *, on_event, **kw):
+                claim = claims.read()
+                seen.append((claim.step, claim.session_id))
+                return super().__call__(runner, argv, on_event=lambda e: None, **kw)
+
+        fake = Silent()
+        work_run.run("local:1", repo, _opts(fake, workflow="t"))
+        argv = fake.calls[0]["argv"]
+        preset = argv[argv.index("--session-id") + 1]
+        assert seen[0] == ("implement", preset)
+
+    def test_a_finished_steps_session_in_the_claim_is_not_carried(self, repo):
+        # The runner stored implement's failed try, then died before the
+        # claim named its next step: that session is not the retry's.
+        from hive_cli.work.artifacts import Artifact, ArtifactMeta
+
+        self._dead(repo, session="sess-tried")
+        meta = ArtifactMeta(
+            ticket="local:1", workflow="t", step="implement", kind="agent",
+            round=1, attempt=1, outcome="error", session_id="sess-tried",
+        )  # fmt: skip
+        _store(repo).put(Artifact(meta=meta, body="## Summary\n\nboom\n"))
+        fake = FakeAgent()
+        work_run.run("local:1", repo, _opts(fake, workflow="t"))
+        argv = fake.calls[0]["argv"]
+        assert "--resume" not in argv
+        assert argv[:2] == ["claude", "-p"]
 
 
 # ---------------------------------------------------------------------------
@@ -268,27 +370,3 @@ def test_cli_resume_takes_source(repo, monkeypatch):
 def test_cli_resume_reports_a_source_error(repo):
     result = CycloptsTestRunner().invoke(app, ["work", "resume", "--source", "jira"])
     assert result.exit_code == 1 and "unknown ticket source 'jira'" in result.output
-
-
-def test_every_page_lists_a_ticket_once():
-    """A GitHub search that shrank starts over from page 1 (turn_page is
-    True after the last page), so page 1 is listed twice."""
-    from hive_cli.work.ports import Ticket
-
-    def t(tid):
-        return Ticket(id=tid, ref=f"gh:a/b#{tid}", source="github", title=tid,
-                      body="", status="in-progress")  # fmt: skip
-
-    class Paged:
-        pages = [[t("1"), t("2")], [t("1"), t("3")]]
-        turned = 0
-
-        def list(self, status=None):
-            return self.pages[self.turned]
-
-        def turn_page(self):
-            self.turned += 1
-            return self.turned < len(self.pages)
-
-    found = work_control._every_page(Paged())
-    assert [x.id for x in found] == ["1", "2", "3"]

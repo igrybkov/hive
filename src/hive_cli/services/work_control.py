@@ -47,10 +47,10 @@ from ..work.models import Workflow
 from ..work.ports import ArtifactStore, Claim, Comment, Ticket
 from . import (
     registry,
-    work_backlog,
     work_local,
     work_open,
     work_pick,
+    work_restore,
     work_run,
     work_sources,
     work_states,
@@ -309,16 +309,11 @@ def resume_all(
     needs-human and failed ones: rerunning them is a paid retry. On GitHub
     (`source="github"`) a needs-input ticket whose question has a settled
     reply continues too: the reply is its answer."""
-    if source in (None, "local"):
-        tickets: Any = work_sources.local_sources(main_repo)[1]
-    else:
-        tickets = work_backlog.ticket_source(source, main_repo)
-    if refresh := getattr(tickets, "refresh", None):
-        refresh()
+    tickets, listed = work_restore.listed(main_repo, source)
     pick = work_pick.Picker(main_repo, tickets)
     found = [
         t
-        for t in _every_page(tickets)
+        for t in listed
         if t.status == "in-progress" or (t.status == "needs-input" and pick(t))
     ]
     out = []
@@ -328,16 +323,6 @@ def resume_all(
             break  # stopped: leave the rest for next time
         out.append(_resume_one(tickets, ticket, main_repo, opts))
     return out
-
-
-def _every_page(tickets: Any) -> list[Ticket]:
-    """Every ticket the source lists, all pages of a GitHub search."""
-    found = list(tickets.list(None))
-    turn = getattr(tickets, "turn_page", None)
-    while turn and turn():
-        found += tickets.list(None)
-    # A search that shrank starts over from page 1: list each ticket once.
-    return list({t.id: t for t in found}.values())
 
 
 class _NotInFlight(HiveError):

@@ -75,7 +75,13 @@ Zellij or tmux). Then follow this section instead of section 2:
     session on the ticket means the step ended.
   - A question: ask the user, then run `hive work answer <ref> "<answer>"`
     in the background. It continues the run here.
-  - A human state, done, or "claimed by": as in section 2.
+  - "claimed by `<host>:chat:<id>`" naming a step: that step
+    waits in a pane of this tab (for example after `hive work resume`
+    reopened it).
+    Tell the user to work there, then run
+    `hive work watch <ref> --until-stop` in the background, as after
+    "Opened <step> in a pane".
+  - A human state, done, or "claimed by" a run: as in section 2.
   - "interactive steps ... `hive work approve`" (a workflow without
     states): offer `hive work approve <ref>` (skip the step),
     `hive work attach <ref>` (reopen the step's session as a chat, only

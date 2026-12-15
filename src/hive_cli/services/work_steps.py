@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ from ..work.engine import RunStep
 from ..work.models import Defaults, agent_of, effort_of, model_of
 from ..work.ports import Forge
 from ..work.preamble import DEFAULT_PREAMBLE
-from . import handoffs, work_actions, work_checks
+from . import handoffs, work_actions, work_checks, work_sessions
 
 OUTBOX = ".work/outbox"
 DEFAULT_TIMEOUT = 30 * 60
@@ -80,6 +80,10 @@ class StepEnv:
     shared: bool = False  # the store is shared across hosts: push each commit
     # A state's earlier visit: step path -> its session, for a first try.
     carried: dict[str, str] = field(default_factory=dict)
+    # A dead runner's step -> its session: continued once (work_sessions).
+    crashed: dict[str, str] = field(default_factory=dict)
+    # A step's session before its agent starts (the claim records it).
+    on_session: Callable[[str, str], None] = lambda step, session: None
     reports: Any = None  # work_reports.ForgeReports, one per run
 
 
@@ -148,14 +152,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
     return f"{preamble}\n{prompt}"
 
 
-def resume_id(env: StepEnv, run: RunStep) -> str | None:
-    """The session to continue: `resume: self`'s (engine-picked), fix.resume's,
-    or, in a step's first try, its session from the state's earlier visit."""
-    if run.resume_session:
-        return run.resume_session
-    if run.resume:
-        return env.sessions.get(run.resume)
-    return env.carried.get(run.path) if (run.round, run.attempt) == (1, 1) else None
+resume_id = work_sessions.resume_id
 
 
 def step_vars(env: StepEnv, run: RunStep) -> dict[str, str]:
@@ -272,13 +269,6 @@ def read_outbox(path: Path) -> dict | None:
 
 
 NUDGE = "You stopped without calling `hive work done`. Call it now."
-ANSWER = """\
-The user answered your question:
-
-{answer}
-
-Continue the step. End it with `hive work done` (or `hive work ask` again).
-"""
 
 
 @dataclass(frozen=True)
@@ -458,25 +448,6 @@ def _iso(epoch: float | None, now: float) -> str | None:
     return stamp.isoformat().replace("+00:00", "Z")
 
 
-def _agent_argv(
-    env: StepEnv, run: RunStep, runner: AgentRunner, req: StepRequest
-) -> tuple[list[str], str | None]:
-    """The launch argv, and the session it resumes (None: a new session).
-    An answer resumes the step's own session (no session: start over, answer
-    included); otherwise `resume_id` picks it."""
-    if run.answer is not None:
-        message = ANSWER.format(answer=run.answer)
-        own = env.sessions.get(run.path)
-        if own:
-            return runner.resume_argv(req, own, message, headless=True), own
-        fresh = replace(req, prompt=f"{req.prompt}\n\n{message}")
-        return runner.headless_argv(fresh), None
-    session = resume_id(env, run)
-    if session:
-        return runner.resume_argv(req, session, req.prompt, headless=True), session
-    return runner.headless_argv(req), None
-
-
 def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     """An agent step or a fixer: launch, wait, ingest the outbox. The runner
     commits afterwards (work_run), once per batch of parallel steps."""
@@ -492,7 +463,9 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     req = _request(env, run, runner, prompt, ctx, vars_)
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
-    argv, resumed = _agent_argv(env, run, runner, req)
+    argv, resumed = work_sessions.agent_argv(env, run, runner, req)
+    if known := resumed or req.session_id:
+        env.on_session(run.path, known)
     logs = [stderr_path(env.worktree, run.path, run.round, run.attempt, "run")]
     result = _launch(env, run, runner, req, argv, check, logs[0])
     session_id = result.session_id or resumed or req.session_id
