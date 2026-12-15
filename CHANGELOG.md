@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.26.0 (2026-12-15)
+
+### Features
+
+- **work**: GitHub App identity and check runs ([#49](https://github.com/igrybkov/hive/pull/49),
+  [`fee16c0`](https://github.com/igrybkov/hive/commit/fee16c084404cd90380c29a353fc2ea65e96d4c5))
+
+
 ## v0.25.0 (2026-12-15)
 
 ### Features
