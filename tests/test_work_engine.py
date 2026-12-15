@@ -665,3 +665,52 @@ def test_an_old_commit_error_without_a_kept_outcome_is_retried():
     workflow = wf("steps:\n  - {name: a, prompt: x}\n")
     nxt = advance(workflow, _with([], "a", "error", error_kind="commit"))
     assert nxt.finished is None and [r.attempt for r in nxt.runs] == [2]
+
+
+# -- exhausted: which loop ran out (for the `exhausted` event) ---------------
+
+
+def test_loop_max_sets_exhausted_to_the_loop_path():
+    nxt, _, _ = drive(wf(VERIFY), lambda p, r, a: "fail" if "test" in p else "pass")
+    assert nxt.exhausted == "verify"
+
+
+def test_no_progress_sets_exhausted():
+    text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+    arts = [meta("implement", 1, 1, "pass")]
+    for r in (1, 2):
+        arts += [
+            meta("verify/checks/test", r, 1, "pass", "shell"),
+            meta("verify/checks/review", r, 1, "fail", findings=[_finding()]),
+        ]
+        if r == 1:
+            arts.append(meta("verify/fix", 1, 1, "pass", "fix"))
+    assert advance(wf(text), arts).exhausted == "verify"
+
+
+def test_on_exhausted_fail_does_not_set_it():
+    text = VERIFY.replace("max: 3", "max: 2\n      on_exhausted: fail")
+    nxt, _, _ = drive(wf(text), lambda p, r, a: "fail" if "test" in p else "pass")
+    assert nxt.exhausted == ""
+
+
+def test_exhausted_survives_parallel_merge():
+    text = """
+steps:
+  - name: both
+    parallel:
+      - name: inner
+        loop: {max: 2}
+        steps:
+          - {name: test, shell: make test}
+      - {name: other, shell: "true"}
+"""
+    nxt, _, _ = drive(wf(text), lambda p, r, a: "fail" if "test" in p else "pass")
+    assert nxt.finished == "needs-human"
+    assert nxt.exhausted == "both/inner"
+
+
+def test_other_stops_leave_exhausted_empty():
+    nxt, _, _ = drive(wf(VERIFY), always("error"))
+    assert nxt.finished == "needs-human"
+    assert nxt.exhausted == ""

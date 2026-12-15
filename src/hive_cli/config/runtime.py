@@ -135,6 +135,8 @@ class RuntimeSettings(HiveBaseSettings):
     take_session: Annotated[
         str | None, Field(None, validation_alias="HIVE_TAKE_SESSION")
     ]
+    # The control socket a step pane's `hive work done` publishes to.
+    take_events: Annotated[str | None, Field(None, validation_alias="HIVE_TAKE_EVENTS")]
 
     zellij_session_name: Annotated[
         str, Field("default", validation_alias="ZELLIJ_SESSION_NAME")

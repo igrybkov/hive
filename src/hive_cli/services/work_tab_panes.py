@@ -29,6 +29,7 @@ from ..core import paths
 from ..core.errors import HiveError
 from ..state import client
 from ..state.server import PING_AFTER_S, Connection, JsonLineServer
+from . import work_events
 
 KEEP = 200  # messages kept per step for a viewer that connects late
 PANE_AGENT = "claude"  # `take` renders for Claude; `finish` records claude
@@ -51,6 +52,9 @@ def step_pane_argv(taken: Any, parent_env: Mapping[str, str]) -> list[str]:
         "HIVE_TAKE_ID": taken.take_id,
         "HIVE_TAKE_SESSION": session,
     }
+    # Where the pane's `hive work done` tells the session (run events).
+    if (events := work_events.control_sock(parent_env)) is not None:
+        extra["HIVE_TAKE_EVENTS"] = str(events)
     parent = {k: v for k, v in parent_env.items() if not k.startswith("HIVE_WORK_")}
     env = runner.filter_env(clean_env(parent, runner.env_allow, extra))
     env.setdefault("TERM", "xterm-256color")

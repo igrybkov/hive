@@ -85,6 +85,8 @@ hands off to Claude."""
 work_app.command(
     "hive_cli.commands.work_tab:coordinator", name="coordinator", help=_COORDINATOR
 )
+_WATCH = "Print a ticket's run events, one line each, as they happen."
+work_app.command("hive_cli.commands.work_watch:watch", name="watch", help=_WATCH)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")

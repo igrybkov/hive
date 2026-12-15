@@ -46,6 +46,7 @@ from ..work.models import DONE
 from ..work.ports import Claim, ClaimTaken
 from . import (
     work_commits,
+    work_events,
     work_local,
     work_open,
     work_restart,
@@ -389,6 +390,8 @@ def finish(
         t.claims.hand_over(mine, claim.owner, claim.step, CHAT_TTL, claim.extra)
         raise
     t.claims.release(mine)
+    # After the release: a coordinator that reruns on this finds it free.
+    work_events.after_chat(t.ticket.ref, artifact.meta, state, claim.step)
     return Finished(t.ticket.ref, claim.step, artifact.meta.outcome, state)
 
 

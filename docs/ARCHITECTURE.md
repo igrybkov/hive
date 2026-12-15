@@ -82,7 +82,8 @@ hive_cli/
            skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
            plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex; the coordinator pane of the ticket tab runs it, see its "In the ticket's tab" section)
-           artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
+           artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts; Next.exhausted names the loop that ran out)
+           events.py (pure: run events (WorkEvent: step started/finished, question, decision, PR ready, exhausted, state changed, run ended) from an artifact, a claim's steps, or two snapshots' diff)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
            ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest, ReviewThread; ForgeApiError, the base of GhError and GiteaError)
            review.py (pure: findings placed on a PR diff (line, file, review body), `hive:finding`/`hive:review` markers, agent threads vs people's, which threads a newer result supersedes, which threads `hive work fix` takes, the @fix step, commit status of a result; diff_files (a full PR diff as `place` takes it); the `hive:retired` marker of a won't-fix review)
@@ -98,10 +99,10 @@ hive_cli/
             launch_env.py refresh(): per-launch env from a fresh login shell + direnv/.env (pane.child_env)
             session.py   start(), open_tab(), new_agent_pane(), floating_shell(), toggle_control_plane(), restart_pane(), resolve_here()
             status.py    collect_status() (1 + 2N spawns via git_summary), AgentStatus, shared-notes summary; compute_facts()/tasks_for_states() feed the control plane
-            facts.py     git facts refresher: fetch_if_stale, summaries, issues; ControlServer (control socket) + summaries_via_control()
+            facts.py     git facts refresher: fetch_if_stale, summaries, issues; ControlServer (control socket; op `events` streams run events through work_events.serve) + summaries_via_control()
             merge.py     collect_overlap(), resolve_target(), preview() for merge-preview
             doctor.py    environment() and timings() (phase | ms | spawns) for `hive doctor`
-            watch.py     watch_session() → AsyncIterator[SessionEvent]
+            watch.py     watch_session() → AsyncIterator[SessionEvent] (work_events=True: WorkEventSeen from the control socket's `events` stream)
             tasks.py handoffs.py editors.py
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`;
                          create(): `hive ticket new` (local, or GitHub via `gh issue create`)
@@ -158,10 +159,19 @@ hive_cli/
                          which execs Claude with hive's plugin and coordinator_env() of its own environment,
                          `/hive:hive-workflow continue <ref>`), run_here() (the coordinator's in-place run: viewer panes, then the paused
                          interactive state taken with work_chat.take into a focused pane; the process exits)
-            work_tab_panes.py the tab's other panes: step_pane_argv (`env -i` allowlisted env + HIVE_TAKE_*, Claude on
-                         the step prompt), FollowServer (one in-tab process's agent events, op `follow`; not a
+            work_tab_panes.py the tab's other panes: step_pane_argv (`env -i` allowlisted env + HIVE_TAKE_*, with
+                         HIVE_TAKE_EVENTS naming the control socket, Claude on the step prompt), FollowServer (one in-tab process's agent events, op `follow`; not a
                          control-socket op, so not in registry.OPS), Viewers (one unfocused `hive work follow`
                          pane per agent step), follow()
+            work_events.py run events: Hub (owned by the control plane: recent events per ticket, who publishes,
+                         subscribers), ops `work.publish`/`work.events`, serve() (the `events` stream), Publisher
+                         (a runner's daemon thread, bounded queue, never blocks or raises), RunEvents (observes a
+                         run's store/claims/tickets), for_run(), after_chat(), control_sock()
+            work_watch.py `hive work watch`: live from the control socket while a runner publishes, else a snapshot
+                         diff every 30 s; --until-stop
+            work_runs.py runs in flight for the status board (local tickets, local files; light imports)
+            work_wt.py   a worktree's active run on this host (its claim, or a GitHub runner's stop socket), end_run
+                         (stop and wait, or release a chat's take) for safe delete
             work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
             work_backlog.py `hive work next|loop` (local or `--source github`): claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
@@ -173,8 +183,9 @@ hive_cli/
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
            pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
-           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines)
-           tui/          Textual control plane: app.py (ControlPlaneApp), screens.py, model.py (build_rows), control_plane.tcss
+           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines), work_events.py (`hive work watch` lines)
+           flows/worktrees.py also stop_run_first(): safe delete of a worktree with an active run (both delete paths)
+           tui/          Textual control plane: app.py (ControlPlaneApp; a runs table under the panes), screens.py, model.py (build_rows), work_model.py (pure runs reducer), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
             pane.py tab.py ticket.py work.py work_board.py (work move/comment for local and GitHub tickets, a lazy string target on work_app)
             work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
@@ -182,6 +193,7 @@ hive_cli/
             work_fix.py    work fix (a lazy string target on work_app)
             work_backlog.py work next|loop (lazy string targets on work_app; `help=` carries the full text)
             work_tab.py    work follow: a ticket tab's step pane (lazy string target on work_app)
+            work_watch.py  work watch: one line per run event (lazy string target on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

@@ -23,6 +23,7 @@ from ..git import (
 from ..services import handoffs
 from ..services import worktrees as worktrees_service
 from ..ui.console import error, format_yellow, info, success, warn
+from ..ui.flows.worktrees import stop_run_first
 from ..ui.pickers.worktrees import pick_worktree
 from ..ui.tty import is_interactive
 
@@ -218,7 +219,10 @@ def delete(
         bool,
         Parameter(
             name=["--force", "-f"],
-            help="Force deletion even if worktree has uncommitted changes.",
+            help=(
+                "Force deletion even if worktree has uncommitted changes; "
+                "also stops a run in it without asking."
+            ),
         ),
     ] = False,
 ):
@@ -236,6 +240,10 @@ def delete(
     path = get_worktree_path(branch)
     if not path.exists():
         error(f"Worktree for '{format_yellow(branch)}' does not exist")
+        sys.exit(1)
+
+    # A `hive work` run in it: ask (or --force) before stopping it.
+    if not stop_run_first(branch, get_main_repo(), force=force):
         sys.exit(1)
 
     # Check for uncommitted changes

@@ -10,3 +10,8 @@ Screen {
 DataTable {
     height: 1fr;
 }
+
+#runs {
+    height: auto;
+    max-height: 12;
+}

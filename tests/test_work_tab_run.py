@@ -196,6 +196,8 @@ def test_the_skill_has_an_in_tab_section():
     assert "HIVE_TICKET_TAB" in text
     assert "Never run `hive work take` here" in text
     assert '--session "${CLAUDE_SESSION_ID}"' in text
+    assert "hive work watch <ref> --until-stop" in text
+    assert "without `--until-stop`" in text
 
 
 # ---------------------------------------------------------------------------

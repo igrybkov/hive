@@ -31,6 +31,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ...config import get_runtime_settings
+from ...core.errors import HiveError
 from ...git import (
     fetch_issue_details,
     get_git_root,
@@ -40,7 +41,7 @@ from ...git import (
     worktree_exists,
 )
 from ...mux.zellij.backend import set_pane_branch
-from ...services import pane, tasks
+from ...services import pane, tasks, work_wt
 from ...services import worktrees as worktrees_service
 from ..console import error, format_yellow, info, success, warn
 from ..console import out as console
@@ -241,6 +242,51 @@ def new_branch_flow(main_repo: Path, agent_num: int) -> str | None:
     return create_worktree_flow(new_branch, main_repo, agent_num)
 
 
+def _refuse(
+    desc: str,
+    exc: HiveError | None = None,
+    hint: str = "pass --force to stop it and delete",
+) -> bool:
+    error(str(exc) if exc else desc)
+    error(exc.hint if exc and exc.hint else hint)
+    return False
+
+
+def stop_run_first(branch: str, main_repo: Path, *, force: bool = False) -> bool:
+    """A worktree with an active `hive work` run: ask, then stop the run
+    and release its claim. True when the delete may go on. With no TTY it
+    refuses unless `force`, which stops without asking. A broken work
+    config never blocks a delete; a claim that cannot be read (GitHub
+    down) does, unless `force`."""
+    try:
+        active = work_wt.active_run(branch, main_repo)
+    except work_wt.ClaimCheckError as exc:  # a run may be there
+        if not force:
+            return _refuse(str(exc), None, "pass --force to delete it anyway")
+        warn(f"{exc}: deleting anyway (--force)")
+        return True
+    except HiveError as exc:
+        warn(f"could not check for a hive work run: {exc}")
+        return True
+    if active is None:
+        return True
+    who = f"take {active.take_id}" if active.take_id else f"pid {active.pid}"
+    step = f", step {active.step}" if active.step else ""
+    desc = f"{active.ref} has an active run in this worktree ({who}{step})"
+    if force:
+        info(f"{desc}: stopping it (--force)")
+    elif not is_interactive():
+        return _refuse(desc)
+    elif not confirm(f"{desc}. Stop it and delete the worktree?"):
+        return False
+    try:
+        work_wt.end_run(active, main_repo)
+    except HiveError as exc:
+        return _refuse(desc, exc)
+    success(f"Stopped the run of {active.ref}")
+    return True
+
+
 def delete_worktree_flow(branch: str, main_repo: Path) -> bool:
     """Handle worktree deletion with confirmation.
 
@@ -259,6 +305,9 @@ def delete_worktree_flow(branch: str, main_repo: Path) -> bool:
     path = get_worktree_path(branch, main_repo)
     if not path.exists():
         warn(f"No worktree exists for '{branch}'")
+        return False
+
+    if not stop_run_first(branch, main_repo):
         return False
 
     if is_worktree_dirty(path):

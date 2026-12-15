@@ -11,6 +11,10 @@ against `self._cells` so an unaffected row costs nothing. `PaneRow` does not
 carry the live "now" used for its status age bucket -- `_rebucket` (a 30 s
 timer) just bumps `self._now` and repaints, so idle panes still age visibly
 without a genuine state change.
+
+Runs in flight (`runs`, a second table under the panes, hidden while
+empty) come from `runs_fn` once after the first paint, then from the run
+events `watch_session` pushes (`work_model.apply`).
 """
 
 from __future__ import annotations
@@ -32,8 +36,9 @@ from ...mux.base import Mux, PaneInfo, TabInfo
 from ...services import aio
 from ...services import session as session_service
 from ...services import watch as watch_service
+from ...services.work_runs import RunRow
 from ...state.pane_state import PaneState, compose_tab_name
-from . import model
+from . import model, work_model
 from .screens import ConfirmScreen, DetailScreen, HelpScreen, TabPickerScreen
 
 HELP_TEXT = "\n".join(
@@ -93,6 +98,7 @@ class ControlPlaneApp(App):
         {}, always_update=False, init=False
     )
     query: reactive[str] = reactive("", init=False)
+    runs: reactive[dict[str, RunRow]] = reactive({}, always_update=False, init=False)
 
     def __init__(
         self,
@@ -105,6 +111,7 @@ class ControlPlaneApp(App):
         tasks_fn: Callable[[list[PaneState]], dict[str, str]] | None = None,
         session_dir: Path | None = None,
         poll_s: float = 3.0,
+        runs_fn: Callable[[], list[RunRow]] | None = None,
     ) -> None:
         super().__init__()
         self._mux = mux
@@ -115,6 +122,9 @@ class ControlPlaneApp(App):
         self._tasks_fn = tasks_fn
         self._session_dir = session_dir
         self._poll_s = poll_s
+        self._runs_fn = runs_fn
+        self._run_cells: dict[str, tuple[str, ...]] = {}
+        self._run_keys: tuple = ()
         self._states: dict[str, PaneState] = {}
         self._panes: dict[str, PaneInfo] = {}
         self._tabs: dict[str, TabInfo] = {}
@@ -129,10 +139,11 @@ class ControlPlaneApp(App):
         yield Header(show_clock=False)
         yield Input(placeholder="filter", id="filter")
         yield DataTable(id="panes")
+        yield DataTable(id="runs")
         yield Footer()
 
     async def on_mount(self) -> None:
-        table = self.query_one(DataTable)
+        table = self.query_one("#panes", DataTable)
         self._col_keys = table.add_columns(*_COLUMNS)
         table.cursor_type = "row"
         # The filter Input is display:none until "/" (action_filter) shows
@@ -140,18 +151,33 @@ class ControlPlaneApp(App):
         # focused Input eats every letter key as text, so the table (not
         # the input) must be the default focus.
         table.focus()
+        runs = self.query_one("#runs", DataTable)
+        self._run_keys = runs.add_columns(*work_model.RUN_COLUMNS)
+        runs.cursor_type = "row"
+        runs.can_focus = False  # keys stay on the panes table
+        runs.display = False
         self.run_worker(self._pump(), exclusive=True, name="hive-tui-pump")
+        if self._runs_fn is not None:
+            self.run_worker(self._load_runs(), name="hive-tui-runs")
         self.set_interval(30, self._rebucket)
 
     # -- the pump: the only place that awaits watch_session -----------------
 
+    async def _load_runs(self) -> None:
+        """Runs in flight, read once after the first paint; events then
+        keep them current (`_reduce`)."""
+        found = await aio.call(self._runs_fn)
+        self.runs = {**work_model.from_list(found), **self.runs}
+
     async def _pump(self) -> None:
+        extra = {"work_events": True} if self._runs_fn is not None else {}
         async for event in self._watch(
             self._mux,
             self._session,
             poll_s=self._poll_s,
             session_dir=self._session_dir,
             facts_fn=self._facts_fn,
+            **extra,
         ):
             await self._reduce(event)
             self.rows = model.build_rows(
@@ -172,6 +198,8 @@ class ControlPlaneApp(App):
         elif isinstance(event, watch_service.TabsChanged):
             self._panes = {p.id: p for p in event.panes}
             self._tabs = {t.id: t for t in event.tabs}
+        elif isinstance(event, watch_service.WorkEventSeen):
+            self.runs = work_model.apply(self.runs, event.event)
         elif isinstance(event, watch_service.FactsUpdated):
             self._facts = event.facts
             if self._tasks_fn is not None:
@@ -194,12 +222,34 @@ class ControlPlaneApp(App):
     def watch_query(self, _old: object, _new: object) -> None:
         self._paint()
 
+    def watch_runs(self, _old: object, _new: object) -> None:
+        self._paint_runs()
+
+    def _paint_runs(self) -> None:
+        table = self.query_one("#runs", DataTable)
+        for key, row in self.runs.items():
+            cells = work_model.cells(row)
+            old = self._run_cells.get(key)
+            self._run_cells[key] = cells
+            if old is None:
+                table.add_row(*cells, key=key)
+            elif old != cells:
+                # A few rows that change rarely: let a column grow to fit
+                # (a question arrives after its row was measured).
+                for col, new, was in zip(self._run_keys, cells, old, strict=True):
+                    if new != was:
+                        table.update_cell(key, col, new, update_width=True)
+        for key in [k for k in self._run_cells if k not in self.runs]:
+            table.remove_row(key)
+            del self._run_cells[key]
+        table.display = bool(self.runs)
+
     def _rebucket(self) -> None:
         self._now = time.time()
         self._paint()
 
     def _paint(self) -> None:
-        table = self.query_one(DataTable)
+        table = self.query_one("#panes", DataTable)
         visible = model.filter_rows(self.rows, self.query)
         added = False
         for pane_id, row in visible.items():
@@ -239,7 +289,7 @@ class ControlPlaneApp(App):
     # -- selection ------------------------------------------------------
 
     def _selected_pane_id(self) -> str | None:
-        table = self.query_one(DataTable)
+        table = self.query_one("#panes", DataTable)
         if table.row_count == 0:
             return None
         coordinate = table.cursor_coordinate
@@ -256,13 +306,14 @@ class ControlPlaneApp(App):
         """vim-style row navigation; the DataTable has no bindings of its
         own for j/k so these bubble up from it uncontested, same as every
         other letter-key action here."""
-        self.query_one(DataTable).action_cursor_down()
+        self.query_one("#panes", DataTable).action_cursor_down()
 
     def action_cursor_up(self) -> None:
-        self.query_one(DataTable).action_cursor_up()
+        self.query_one("#panes", DataTable).action_cursor_up()
 
     async def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
-        await self._focus_selected(event.row_key.value)
+        if event.data_table.id == "panes":
+            await self._focus_selected(event.row_key.value)
 
     async def _focus_selected(self, pane_id: str | None) -> None:
         if pane_id is not None:
@@ -374,7 +425,7 @@ class ControlPlaneApp(App):
         field.value = ""
         field.display = False
         self.query = ""
-        self.query_one(DataTable).focus()
+        self.query_one("#panes", DataTable).focus()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Narrows rows live, as each character is typed, rather than
@@ -386,7 +437,7 @@ class ControlPlaneApp(App):
         self.query = event.value
         field = self.query_one("#filter", Input)
         field.display = False
-        self.query_one(DataTable).focus()
+        self.query_one("#panes", DataTable).focus()
 
     async def action_refresh_git(self) -> None:
         if self._facts_fn is None:
