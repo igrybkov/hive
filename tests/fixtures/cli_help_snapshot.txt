@@ -769,7 +769,7 @@ The ticket tab's step panes run this. It ends when the run ends.
 │ *  --step           The step path, as the pane's title shows. [required]                         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work coordinator --help ===
-Usage: hive work coordinator --repo PATH TICKET
+Usage: hive work coordinator --repo PATH [OPTIONS] TICKET
 
 Start the ticket tab's coordinator: Claude with hive's plugin.                                      
 
@@ -779,6 +779,7 @@ environment, sets HIVE_TICKET_TAB and hands off to Claude.
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │ *  --repo           The ticket's main repo (names the tab). [required]                           │
+│    --workflow       Start the run with this workflow (the first hive work only).                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work skill --help ===
 Usage: hive work skill COMMAND

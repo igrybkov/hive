@@ -561,4 +561,7 @@ def attach(
         sys.stdout.write(work_views.attach(plan))
         return
     os.chdir(plan.worktree)
-    os.execvp(plan.argv[0], plan.argv)
+    # The agent's own allowlist: no forge token, cloud key or other agent's
+    # login, whatever this shell (or a pane's multiplexer server) holds.
+    env = work_control.attach_env(plan.agent, os.environ)
+    os.execvpe(plan.argv[0], plan.argv, env)

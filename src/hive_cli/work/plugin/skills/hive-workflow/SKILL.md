@@ -1,7 +1,7 @@
 ---
 name: hive-workflow
 description: Drive a ticket through its hive work workflow from this chat. Use when the user runs /hive-workflow (or /hive:hive-workflow) with a ticket ref (local:12, #10), "continue <ticket>", or a free-text request to turn into a ticket. Runs headless states in the background, runs interactive states here in the chat, and records the user's decisions at human states.
-argument-hint: "<ticket ref> | continue <ticket ref> | <free-text request>"
+argument-hint: "<ticket ref> | continue <ticket ref> [--workflow <name>] | <free-text request>"
 ---
 
 # /hive-workflow
@@ -30,6 +30,13 @@ The argument is one of:
 - A ticket ref (`local:12`, `#10`, `gh:owner/repo#10`), or `continue <ref>`:
   use that ticket. `continue` picks a ticket up at any time, in any
   session.
+- `continue <ref> --workflow <name>`: the run starts with that workflow.
+  Run `hive work show <ref>` first. If it lists no artifacts, the run has
+  not started: add `--workflow <name>` to the first command that starts
+  it (`hive work <ref>`, `hive work <ref> --headless` or `hive work take
+  <ref>`), and to no later command. If it lists artifacts, leave the flag
+  off: on a run that started already it would switch the ticket's
+  workflow. Tell the user which workflow the run uses.
 - Free text: make a ticket from it. Write a short title as the first line
   and the request as the body:
 
@@ -55,6 +62,10 @@ Zellij or tmux). Then follow this section instead of section 2:
 
 - Never run `hive work take` here, and never `--headless`. Run
   `hive work <ref>` in the background (the Bash tool's background mode).
+  When the prompt named `--workflow <name>` and `hive work show <ref>`
+  lists no artifacts yet, the first `hive work <ref>` carries it
+  (`hive work <ref> --workflow <name>`), and no later one does. With
+  artifacts, leave it off (see section 1).
   It runs the headless steps, each agent step in its own pane that shows
   what the agent does, and stops where a person is needed.
 - When it ends, read its report:

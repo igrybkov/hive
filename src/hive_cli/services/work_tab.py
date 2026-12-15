@@ -21,7 +21,7 @@ import fnmatch
 import os
 import shlex
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -111,10 +111,15 @@ class TabOpened:
     tab_id: str | None = None
 
 
-def coordinator_argv(ref: str, main_repo: Path, hive: str = "hive") -> list[str]:
+def coordinator_argv(
+    ref: str, main_repo: Path, hive: str = "hive", workflow: str | None = None
+) -> list[str]:
     """The coordinator pane's command. It names the repo too: every repo
-    has a `local:1`, and some multiplexers report no pane cwd (`_marked`)."""
-    return [hive, "work", "coordinator", ref, "--repo", str(main_repo)]
+    has a `local:1`, and some multiplexers report no pane cwd (`_marked`).
+    `workflow`: the run starts with it (after `--repo`, so `_marked` still
+    matches)."""
+    argv = [hive, "work", "coordinator", ref, "--repo", str(main_repo)]
+    return [*argv, "--workflow", workflow] if workflow else argv
 
 
 def coordinator_env(ref: str, env: Mapping[str, str]) -> dict[str, str]:
@@ -129,8 +134,13 @@ def coordinator_env(ref: str, env: Mapping[str, str]) -> dict[str, str]:
     return kept
 
 
-def claude_argv(ref: str) -> list[str]:
-    """What `hive work coordinator` executes: Claude with hive's plugin."""
+def claude_argv(ref: str, workflow: str | None = None) -> list[str]:
+    """What `hive work coordinator` executes: Claude with hive's plugin.
+    `workflow` goes into the prompt: the skill passes it to the first
+    `hive work <ref>` only."""
+    prompt = f"/hive:hive-workflow continue {ref}"
+    if workflow:
+        prompt += f" --workflow {workflow}"
     return [
         "claude",
         "--plugin-dir",
@@ -138,7 +148,7 @@ def claude_argv(ref: str) -> list[str]:
         "--allowedTools",
         COORDINATOR_TOOLS,
         "--",  # the tool list is variadic: it would take the prompt too
-        f"/hive:hive-workflow continue {ref}",
+        prompt,
     ]
 
 
@@ -174,18 +184,20 @@ def _marked(pane: Any, ref: str, main_repo: Path) -> bool:
     return any(tokens[i : i + len(want)] == want for i in range(len(tokens)))
 
 
-def _ours(mine: list[Any], marked: list[Any], wt: Path) -> bool:
+def _ours(mine: list[Any], marked: list[Any], wt: Path | None) -> bool:
     """A pane carries the marker (ref and repo), or sits in the worktree."""
-    return bool(marked) or any(_same_dir(p.cwd, wt) for p in mine)
+    if marked:
+        return True
+    return wt is not None and any(_same_dir(p.cwd, wt) for p in mine)
 
 
 def find_tab(
-    mux: Any, ref: str, ticket_id: str, main_repo: Path, wt: Path
+    mux: Any, ref: str, ticket_id: str, main_repo: Path, wt: Path | None
 ) -> tuple[str, Any] | None:
     """The ticket's tab, and its live coordinator pane (None when it exited
     or is gone). A tab is the ticket's when its name starts with `#<id> `
     and one of its panes runs this repo's coordinator or sits in the
-    worktree."""
+    worktree (`wt`; None: the coordinator alone says)."""
     prefix = tab_layout.tab_prefix(ticket_id)
     tabs = [t for t in mux.list_tabs() if t.name.startswith(prefix)]
     if not tabs:
@@ -207,10 +219,13 @@ def open_tab(
     progress: Callable[[str], None] = lambda line: None,
     hive: str = "hive",
     focus: bool = True,
+    workflow: str | None = None,
 ) -> TabOpened:
     """Open the ticket's tab, focus it, or open its coordinator again.
     `hive`: the executable the coordinator pane runs (an absolute path).
-    `focus=False` (`hive work resume`): open what is missing, focus nothing."""
+    `focus=False` (`hive work resume`): open what is missing, focus nothing.
+    `workflow`: a new coordinator starts the run with it; a live one is
+    focused, and `progress` gets a warning that it was not passed."""
     mux = muxes.get_mux()
     if not _in_session(mux):
         raise HiveError("the ticket tab needs Zellij or tmux")
@@ -218,10 +233,15 @@ def open_tab(
     ticket = sources.ticket
     wt = _worktree(sources, main_repo, progress)
     name = tab_layout.tab_name(ticket.id, ticket.title)
-    argv = coordinator_argv(ticket.ref, main_repo, hive)
+    argv = coordinator_argv(ticket.ref, main_repo, hive, workflow)
     found = find_tab(mux, ticket.ref, ticket.id, main_repo, wt)
     opened = TabOpened(ticket.ref, name, wt, "created")
     if found is not None:
+        if found[1] is not None and workflow:
+            progress(
+                "warning: the tab's coordinator is running already: "
+                f"workflow {workflow} was not passed to it"
+            )
         return _reuse(mux, found, opened, argv, focus)
     spec = tab_layout.ticket_tab(name, argv, str(wt), focus=focus)
     created = mux.new_tab(spec, focus=focus)
@@ -253,6 +273,52 @@ def _reuse(
     if pane is None:
         raise HiveError(f"could not open a tab for {opened.ref}")
     return replace(opened, action="coordinator", tab_id=tab_id)
+
+
+def ticket_id_of(ref: str) -> str:
+    """`local:7` -> "7"; `gh:o/r#12` and `#12` -> "12"."""
+    if ref.startswith("local:"):
+        return ref.removeprefix("local:")
+    return ref.rpartition("#")[2]
+
+
+def open_pane(
+    ref: str,
+    main_repo: Path,
+    argv: Sequence[str],
+    *,
+    name: str,
+    wt: Path | None = None,
+    marker: bool = False,
+    close_on_exit: bool = False,
+) -> Literal["ticket", "current"]:
+    """Open a focused pane in the ticket's tab when it is open, else in the
+    current tab. It never opens a tab and never provisions a worktree: a
+    new tab starts a coordinator, and an issue read is the network.
+    `marker`: in the ticket's tab the pane runs under `HIVE_TICKET_TAB=<ref>`
+    (tab mode). cwd: `wt` when it is a folder, else the main repo.
+    `close_on_exit`: the pane goes when its command ends (tmux always)."""
+    mux = muxes.get_mux()
+    if not _in_session(mux):
+        raise HiveError("a pane needs Zellij or tmux")
+    found = find_tab(mux, ref, ticket_id_of(ref), main_repo, wt)
+    tab_id = found[0] if found else None
+    command = list(argv)
+    if marker and tab_id is not None:
+        command = ["/usr/bin/env", f"{TAB_ENV}={ref}", *command]
+    cwd = wt if wt is not None and wt.is_dir() else main_repo
+    pane = mux.new_pane(
+        command,
+        cwd=str(cwd),
+        tab_id=tab_id,
+        name=name,
+        focus=True,
+        direction="auto",
+        close_on_exit=close_on_exit,
+    )
+    if pane is None:
+        raise HiveError(f"could not open a pane for {name}")
+    return "ticket" if tab_id is not None else "current"
 
 
 # ---------------------------------------------------------------------------

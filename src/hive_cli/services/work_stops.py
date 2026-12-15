@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -110,3 +111,20 @@ def runner_of(run_id: str) -> tuple[str, int] | None:
     if not reply or reply.get("type") != "ok" or not isinstance(reply.get("pid"), int):
         return None
     return str(reply.get("ticket") or ""), reply["pid"]
+
+
+def local_runners(cancel: threading.Event | None = None) -> dict[str, int]:
+    """ticket.casefold() -> pid of each runner on this host that answers on
+    its stop socket (a ticket tab's `tab-*` sockets are skipped). No
+    network. `cancel` stops the scan between sockets."""
+    folder = paths.hive_runtime_dir() / "work"
+    found: dict[str, int] = {}
+    for sock in sorted(folder.glob("*.sock")) if folder.is_dir() else ():
+        if cancel is not None and cancel.is_set():
+            break
+        if sock.name.startswith("tab-"):
+            continue
+        runner = runner_of(sock.stem)
+        if runner and runner[0]:
+            found.setdefault(runner[0].casefold(), runner[1])
+    return found

@@ -167,6 +167,8 @@ hive_cli/
                          `/hive:hive-workflow continue <ref>`), run_here() (the coordinator's in-place run: viewer panes, then the paused
                          interactive state taken with work_chat.take into a focused pane, its session in the take's
                          claim; the process exits); open_tab(focus=False) focuses nothing; TabOpened.tab_id; in_session(); find_tab()
+                         (wt optional); open_tab(workflow=) passes `--workflow` to a new coordinator; open_pane(): a pane in
+                         the ticket's tab, else the current tab (never a new tab, never a worktree)
             work_restore.py `hive work resume` inside Zellij or tmux: reopens each in-flight ticket's tab (in-progress,
                          needs-input; worktree on this machine) unfocused with its coordinator, and a pane take's step
                          pane on its saved session under the same take (claim settled first: handed over to itself,
@@ -185,10 +187,12 @@ hive_cli/
                          run's store/claims/tickets), for_run(), after_chat(), control_sock()
             work_watch.py `hive work watch`: live from the control socket while a runner publishes, else a snapshot
                          diff every 30 s; --until-stop
-            work_runs.py runs in flight for the status board (local tickets, local files; light imports)
+            work_runs.py runs in flight for the board, picker badges and local tickets, branch→ticket, workflow choice
+                         (local files and runner sockets, never the network; light imports)
             work_wt.py   a worktree's active run on this host (its claim, or a GitHub runner's stop socket), end_run
                          (stop and wait, or release a chat's take) for safe delete
-            work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch
+            work_stops.py   a run's own stop socket: `hive work stop --step` (op `work.stop`) ends one step of a batch;
+                         local_runners(): ticket → pid of each runner on this host that answers
             work_backlog.py `hive work next|loop` (local or `--source github`): claim + read back on the BacklogSource/ClaimStore protocols,
                          keep N runs in flight (counted and claimed under the source's admission lock); each
                          run goes through work_run.run with the claim's run id, its Cancel under the loop's
@@ -197,7 +201,8 @@ hive_cli/
   ui/      console.py    shared Console out/err, info/warn/error/success, format_*
            tty.py        raw key reads, confirm, is_interactive
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
-           pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
+           pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, work_menu.py (the Ctrl+R work menu),
+                         agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
            views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines, `hive work resume`'s restored tabs), work_events.py (`hive work watch` lines)
            flows/worktrees.py also stop_run_first(): safe delete of a worktree with an active run (both delete paths)
@@ -278,10 +283,11 @@ Two worked flows:
 
 - **`hive run` in a pane.** `commands/run.py` parses flags →
   `ui/pickers/worktrees.pick_worktree()` (first paint from
-  `worktree_items.first_paint()`, one `git worktree list`; then two refiners
+  `worktree_items.first_paint()`, one `git worktree list`; then three refiners
   run through `aio.call` off the picker's loop: `refine_git` fills
   dirty/ahead/behind and the branch list after a throttled fetch,
-  `refine_issues` fills GitHub issues) →
+  `refine_issues` fills GitHub issues, `refine_runs` fills `hive work`
+  badges and local tickets from `services.work_runs.picker_view`) →
   `services.pane.run_loop(pick=pick_worktree, launch=agents.launch.build_command,
   restart=…)` starts the `PaneStateServer`, updates `selecting → starting →
   running → exited`, and renames pane/tab via `mux`. The loop receives the

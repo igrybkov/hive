@@ -30,6 +30,7 @@ CTRL_A = "\x01"
 CTRL_S = "\x13"
 CTRL_W = "\x17"
 CTRL_P = "\x10"
+CTRL_R = "\x12"
 DOWN = "\x1b[B"
 UP = "\x1b[A"
 
@@ -268,6 +269,20 @@ class TestCallbackBoundKeys:
         """
         result = run_picker(
             f"\t{ENTER}", items=DEFAULT_ITEMS, on_tab=lambda v: f"x:{v}"
+        )
+        assert result == "a"
+
+    def test_extra_keys_pass_the_selected_value(self) -> None:
+        result = run_picker(
+            f"{DOWN}{CTRL_R}",
+            items=DEFAULT_ITEMS,
+            extra_keys={"c-r": lambda value: f"work:{value}"},
+        )
+        assert result == "work:b"
+
+    def test_extra_key_returning_none_stays_in_the_picker(self) -> None:
+        result = run_picker(
+            f"{CTRL_R}{ENTER}", items=DEFAULT_ITEMS, extra_keys={"c-r": lambda v: None}
         )
         assert result == "a"
 

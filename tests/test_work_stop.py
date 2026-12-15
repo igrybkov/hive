@@ -310,3 +310,15 @@ def test_a_runner_in_a_folder_others_can_write_is_not_trusted():
             assert work_stops.stop_step("r7", "p/a") is None
         finally:
             folder.chmod(0o755)
+
+
+def test_local_runners_maps_ticket_to_pid_and_skips_tab_sockets():
+    from hive_cli.core.cancel import CancelGroup
+    from hive_cli.services import work_stops
+
+    with (
+        work_stops.serving("r6", CancelGroup(Cancel()), "gh:A/B#7"),
+        work_stops.serving("tab-x", CancelGroup(Cancel()), "local:1"),
+    ):
+        found = work_stops.local_runners()
+    assert found == {"gh:a/b#7": os.getpid()}
