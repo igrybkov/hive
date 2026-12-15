@@ -39,6 +39,7 @@ VARIABLES: dict[str, tuple[str, ...] | None] = {
     "artifacts": None,
     "findings": None,
     "feedback": None,
+    "threads": None,  # `hive work fix`: the PR's review threads
     "state": ("name", "visit", "moves", "comments"),
 }
 

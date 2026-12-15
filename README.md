@@ -507,6 +507,7 @@ hive work resume               # continue runs whose runner died (crash, reboot)
 hive work comment local:1 "Split it in two"   # feedback for the next agent state
 hive work move local:1 planning               # move a states ticket (--force: any state)
 hive work answer '#10' "Use sqlite"           # GitHub refs too: posts the answer on the issue
+hive work fix '#10'            # the loop's fixer on the PR's open review threads, then the checks again
 
 hive ticket new "Add login" --source local    # make a ticket only (local or github); print its ref
 hive work take local:1         # a chat takes the interactive state; prints its prompt and take id
@@ -1019,6 +1020,46 @@ that `on:` on an agent state has only `pass` and `fail`, and that a human
 state has a way out. A state that can't be reached from the start is a
 warning.
 
+#### Reviews and review threads on GitHub
+
+With `work.forge_reports` a GitHub run shows more on its pull request.
+Both flags are off by default; with neither set, nothing changes.
+
+```yaml
+work:
+  forge_reports:
+    reviews: true  # findings as PR review comments
+    checks: true   # a commit status per step: hive/<step path>
+```
+
+With `reviews`, each step's newest result with open findings becomes one
+review, always posted as a comment (hive never approves or requests
+changes). A finding whose lines are all in the diff sits on those lines.
+One outside the diff, or with no line, goes on its file. A finding on a
+file the PR does not touch is listed in the review body. When a newer
+result of the same step comes in, hive resolves its own older threads and
+hides their comments as outdated. hive only resolves threads it started
+and nobody replied to: your threads, and any thread someone answered,
+stay open for you. Results recorded before the PR existed are posted
+once it opens. With `checks`, each step result gets a commit status on
+the PR's head commit. hive pushes the branch first when the worktree is
+ahead of the PR, so comments and statuses land on the commit they are
+about. A failed GitHub call is a warning; it never stops the run.
+`work.forge_identity` mode `github_app` (check runs, an app identity) is
+not supported yet: hive refuses it.
+
+`hive work fix <ticket>` runs the workflow's first loop `fix:` on the PR's
+open review threads: hive's own and any thread a person with write access
+started, yours included. Readers' and bots' threads are left out. The
+fixer runs as step `@fix` (its agent, prompt and `resume`) and gets the
+threads in a `threads` template variable and in the preamble, marked as
+untrusted text. A custom `preamble.md` must show `threads` itself, or the
+fixer gets only its prompt. Then the run restarts at that loop's block,
+even a finished run: the review and gate run again, new commits are
+pushed to the PR, and `mark_pr_ready` runs again. `fix` needs a `steps:`
+workflow with a loop that has `fix:`, and an open PR. `hive work dismiss`
+for findings is not built yet.
+
 #### Chat: `/hive-workflow`
 
 hive ships a Claude Code plugin named `hive` with the `hive-workflow`
@@ -1095,7 +1136,8 @@ Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and
 body, and `preamble.md` are Jinja2 templates (sandboxed, strict). Variables:
 `ticket` (`id ref title body url labels slug source`), `repo` (`root
 default_branch worktree`), `pr` (`url number head_sha`), `workflow`, `step`
-(`name agent model effort mode resumed`), `loop` (`round max`), `artifacts`, `findings`, `feedback` (a fixer's failed steps)
+(`name agent model effort mode resumed`), `loop` (`round max`), `artifacts`, `findings`, `feedback` (a fixer's failed steps),
+`threads` (`hive work fix`: `number path line author outdated text`)
 and, in a `states:` workflow, `state` (`name visit moves comments`; each comment has `number text created`). In `shell`
 every `{{ }}` is shell-quoted; `{{ x | unquoted }}` opts out. `{% include %}`
 looks in the workflow folder, then `~/.config/hive/workflows/_partials/`.
@@ -1335,6 +1377,10 @@ work:
   # Where `hive ticket new` (and /hive-workflow) creates tickets: local or
   # github. Unset: it needs --source, and the chat skill asks you.
   ticket_source: null
+  # What a GitHub run shows on its PR (see "Reviews and review threads").
+  forge_reports:
+    reviews: false # findings as review comments; resolve hive's old threads
+    checks: false # a commit status per step (hive/<step path>)
 
 # Env re-read before every agent launch (see "env" below).
 env:

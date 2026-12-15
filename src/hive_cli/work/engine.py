@@ -80,6 +80,7 @@ class RunStep:
     resume: str | None = None  # fixer: path of the agent step to resume
     resume_session: str | None = None  # `resume: self`: own earlier session id
     answer: str | None = None  # the user's answer to this step's question
+    threads: tuple[Any, ...] = ()  # `hive work fix`: review.ThreadVars
 
 
 @dataclass(frozen=True)

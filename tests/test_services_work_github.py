@@ -260,3 +260,33 @@ def test_the_guard_runs_before_every_write_and_can_stop_it(gh):
     with pytest.raises(HiveError, match="lease over"):
         store.put(Artifact(meta=_meta(), body="z" * 140_000))  # 3 parts
     assert len(gh.bodies(7)) == 1  # the second part was never sent
+
+
+def test_a_graphql_query_is_not_guarded_and_a_mutation_is(gh):
+    gh_client = wg.Gh()
+    calls = []
+    gh_client.guard = lambda: calls.append(1)
+    gh.pulls.append({"number": 12, "node_id": "PR_1", "draft": True})
+    gh_client.graphql("\n  query($number: Int!) { reviewThreads }", ints={"number": 12})
+    assert calls == []
+    gh_client.graphql(wg._READY, id="PR_1")
+    assert calls == [1]
+
+
+def test_graphql_sends_ints_with_capital_f(monkeypatch):
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(list(argv))
+        return wg.proc.Result(tuple(argv), 0, "{}", "")
+
+    monkeypatch.setattr(wg.proc, "run", run)
+    wg.Gh().graphql("query { x }", ints={"number": 12}, owner="acme")
+    assert seen[0][3:] == [
+        "-f",
+        "query=query { x }",
+        "-f",
+        "owner=acme",
+        "-F",
+        "number=12",
+    ]

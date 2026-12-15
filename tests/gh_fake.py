@@ -16,6 +16,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from gh_fake_reviews import Http as _Http
+from gh_fake_reviews import ReviewsMixin
+
 from hive_cli.core import proc
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github"
@@ -35,6 +38,7 @@ USERS = {
     "alice": {"login": "alice", "id": 2, "type": "User"},
     "mallory": {"login": "mallory", "id": 3, "type": "User"},
     "ci-bot[bot]": {"login": "ci-bot[bot]", "id": 4, "type": "Bot"},
+    "bob": {"login": "bob", "id": 5, "type": "User"},
 }
 
 
@@ -42,9 +46,10 @@ def _as_is(body: str) -> str:
     return body
 
 
-class FakeGitHub:
+class FakeGitHub(ReviewsMixin):
     def __init__(self, repo: str = "acme/widgets"):
         self.repo = repo
+        self._init_reviews()
         issue = recorded("issue.json")
         self.issues: dict[int, dict] = {issue["number"]: issue}
         self.comments: dict[int, list[dict]] = {}  # issue/PR number -> comments
@@ -64,6 +69,9 @@ class FakeGitHub:
             "alice": "write",
             "mallory": "read",
         }
+        # repo -> {login: permission}: another repo's collaborators (the
+        # default `permissions` stand for every other repo).
+        self.repo_permissions: dict[str, dict[str, str]] = {}
         self.events: dict[int, list[dict]] = {}  # issue number -> events
         self.reviews: dict[int, list[dict]] = {}  # PR number -> reviews
         self._event_id = 9100000000
@@ -210,7 +218,8 @@ class FakeGitHub:
                     raise _Http(404)
                 return copy.deepcopy(self.issues[int(num)])
             case "GET", ["collaborators", login, "permission"]:
-                return self._permission(unquote(login))
+                repo = "/".join(url.path.split("/")[1:3])
+                return self._permission(unquote(login), repo)
             case "GET", ["issues", num, "events"]:
                 return copy.deepcopy(self.events.get(int(num), []))
             case "GET", ["pulls", num, "reviews"]:
@@ -237,6 +246,8 @@ class FakeGitHub:
             case "GET", ["pulls"]:
                 head = query.get("head", [""])[0].partition(":")[2]
                 state = query.get("state", ["open"])[0]
+                for p in self.pulls:
+                    self._head(p)
                 return [
                     p
                     for p in self.pulls
@@ -244,7 +255,7 @@ class FakeGitHub:
                 ]
             case "POST", ["pulls"]:
                 return self._open_pull(body)
-        raise AssertionError(f"FakeGitHub has no route for {method} {path}")
+        return self._route_reviews(method, parts, body, path)
 
     def _search(self, query: dict) -> dict:
         """`search/issues`: `repo:`, `is:issue`, `is:open`, `label:"a","b"`
@@ -297,14 +308,13 @@ class FakeGitHub:
         event["label"] = {"name": name, "color": "5319e7"}
         self.events.setdefault(number, []).append(event)
 
-    def _permission(self, login: str) -> dict:
-        if login not in self.permissions:
+    def _permission(self, login: str, repo: str = "") -> dict:
+        perms = self.repo_permissions.get(repo, self.permissions)
+        if login not in perms:
             raise _Http(404)
-        name = "write" if self.permissions[login] == "write" else "read"
+        name = "write" if perms[login] == "write" else "read"
         out = recorded(f"permission_{name}.json")
-        out.update(
-            permission=self.permissions[login], role_name=self.permissions[login]
-        )
+        out.update(permission=perms[login], role_name=perms[login])
         out["user"] = dict(USERS.get(login, {"login": login, "id": 99}))
         return out
 
@@ -323,20 +333,6 @@ class FakeGitHub:
         pull["base"]["ref"] = body["base"]
         self.pulls.append(pull)
         return pull
-
-    def _graphql(self, argv):
-        fields = dict(a.split("=", 1) for a in argv[argv.index("-f") :][1::2])
-        assert "markPullRequestReadyForReview" in fields["query"]
-        self.calls.append(("GRAPHQL", "markPullRequestReadyForReview"))
-        for pull in self.pulls:
-            if pull["node_id"] == fields["id"]:
-                pull["draft"] = False
-        return proc.Result(tuple(argv), 0, json.dumps(recorded("ready.json")), "")
-
-
-class _Http(Exception):
-    def __init__(self, status: int):
-        self.status = status
 
 
 def install(monkeypatch, repo: str = "acme/widgets") -> FakeGitHub:

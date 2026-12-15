@@ -77,6 +77,7 @@ COMMANDS: dict[str, list[str]] = {
         "skill install",
         "skill remove",
         "skill status",
+        "fix",
     ],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],

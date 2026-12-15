@@ -35,6 +35,7 @@ def test_hive_schema_has_strict_work_section():
         "agent_auth",
         "shell_env_deny",
         "forge_identity",
+        "forge_reports",
         "usage_limit_max_wait",
         "ticket_source",
         "state_labels",

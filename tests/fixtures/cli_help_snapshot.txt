@@ -500,6 +500,7 @@ Drive tickets through agent workflows.
 │ config      Show the workflow a ticket gets and why, and render every template.                  │
 │ done        End the current step (agents call this). Then stop working.                          │
 │ findings    List the run's current findings (each step's latest artifact).                       │
+│ fix         Run the workflow's fixer on the PR's open review threads, then rerun its checks.     │
 │ loop        Keep N tickets in flight; start the next one when one ends.                          │
 │ move        Move a ticket to another state (a person's move); --force for any state.             │
 │ new         Create a ticket from an idea, then start it.                                         │
@@ -796,6 +797,15 @@ Show whether /hive-workflow is installed and current (exit 1 if not).
 │               copilot, codex, all]                                                               │
 │ --profile -p  A hive profile: the agent config dir hive run -p NAME uses (claude and copilot     │
 │               only).                                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work fix --help ===
+Usage: hive work fix [OPTIONS] TICKET
+
+Run the workflow's fixer on the PR's open review threads, then rerun its checks.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket  Ticket reference: #N or gh:owner/repo#N. [required]                          │
+│    --workflow -w    Workflow name.                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

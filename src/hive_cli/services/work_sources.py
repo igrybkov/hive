@@ -48,6 +48,7 @@ from . import (
     work_github,
     work_github_backlog,
     work_github_claims,
+    work_github_reviews,
     work_github_states,
     work_local,
     work_pick,
@@ -301,6 +302,11 @@ def _s3_github(
 
 
 def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
+    if get_settings().work.checked().forge_identity.mode == "github_app":
+        raise HiveError(
+            "work.forge_identity mode github_app is not supported yet",
+            hint="use mode: token (gh's own login) for now",
+        )
     backend, root = _backend(main_repo)
     origin = origin_repo(main_repo)
     repo = canonical(ref.repo) if ref.repo else origin
@@ -313,7 +319,7 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
     gh = work_github.Gh(main_repo)
     labels = {state: s.label for state, s in cfg.state_labels.items()}
     tickets = work_github_states.GitHubStateTickets(gh, repo, labels)
-    forge = work_github.GitHubForge(gh, origin or repo)
+    forge = work_github_reviews.GitHubReviewForge(gh, origin or repo, tickets.access)
     quiet = parse_duration(cfg.answer_quiet_period)
 
     def store(wt: Path, branch: str):

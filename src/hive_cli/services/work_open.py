@@ -32,6 +32,8 @@ class Opened:
     push: Callable[[Path], None] | None = None  # shared store: push a commit
     worktree: Path | None = None  # GitHub: the ticket's worktree
     platform: bool = False  # a GitHub ref
+    forge: Any = None  # GitHub: the ticket's forge (hive work fix)
+    branch: str = ""  # GitHub: the ticket's branch
 
 
 def open_run(
@@ -91,4 +93,5 @@ def _open_github(
     if sources.shared and sources.forge:
         forge = sources.forge
         push = lambda worktree: forge.push(worktree, branch)  # noqa: E731
-    return Opened(t, sources.tickets, runs, sources.claims, push, wt, True)
+    return Opened(t, sources.tickets, runs, sources.claims, push, wt, True,
+                  sources.forge, branch)  # fmt: skip

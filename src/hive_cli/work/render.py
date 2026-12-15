@@ -100,6 +100,7 @@ def base_context(
         "findings": [],
         "feedback": [],
         "state": {"name": "", "visit": "", "moves": [], "comments": []},
+        "threads": [],  # `hive work fix`: the PR's review threads
     }
 
 
