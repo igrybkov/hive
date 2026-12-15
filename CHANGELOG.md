@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.22.0 (2026-12-15)
+
+### Features
+
+- **work**: Gitea and Forgejo issues as a ticket source and forge
+  ([#43](https://github.com/igrybkov/hive/pull/43),
+  [`4d18018`](https://github.com/igrybkov/hive/commit/4d1801856a370b425715751d1d4325ab57d29ca1))
+
+
 ## v0.21.0 (2026-12-15)
 
 ### Features
