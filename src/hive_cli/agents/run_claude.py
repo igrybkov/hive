@@ -67,7 +67,9 @@ class ClaudeRunner:
         argv = ["claude"]
         if req.session_id:
             argv += ["--session-id", req.session_id]
-        return argv + self._common(req) + [req.prompt]
+        # `--allowedTools`/`--disallowedTools` take a variadic list: without
+        # `--`, Claude reads the prompt as one more tool rule.
+        return argv + self._common(req) + ["--", req.prompt]
 
     def resume_argv(
         self, req: StepRequest, session_id: str, message: str | None, *, headless: bool
@@ -77,7 +79,7 @@ class ClaudeRunner:
             argv += ["-p", message or "", "--output-format", "stream-json"]
             argv += ["--verbose"]
             return argv + self._common(req)
-        return argv + self._common(req) + ([message] if message else [])
+        return argv + self._common(req) + (["--", message] if message else [])
 
     def parse_line(self, line: str) -> list[AgentEvent]:
         try:

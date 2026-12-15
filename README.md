@@ -1130,6 +1130,41 @@ their own process, so they work in a new shell or session. `take`
 creates the ticket's worktree when it is missing; `done` and `release`
 need it.
 
+#### The ticket tab
+
+Inside Zellij or tmux, a bare `hive work <ticket>` opens a tab named
+`#<id> <short title>` in the ticket's worktree. If the tab is open
+already, it gets focus. If its first pane has exited, a new one opens in
+the tab. Pass `--here` (or `--headless`, `--workflow`, `--from`) to run in
+the current pane as before. Outside a multiplexer nothing changes. With
+the s3 artifact store there is no tab yet: the tab's agents get no AWS
+keys (nor `GH_TOKEN`/`GITHUB_TOKEN`), so `hive work <ticket>` warns and
+runs in the current pane.
+
+- **Pane 1, the coordinator**: an interactive Claude session with hive's
+  plugin, running `/hive:hive-workflow continue <ticket>`. The pane runs
+  `hive work coordinator <ticket> --repo <repo>`, which removes agent,
+  step and credential names from the pane's own environment (Zellij gives
+  a pane its server's environment) and starts Claude. Claude's environment
+  carries `HIVE_TICKET_TAB=<ticket>`, so the skill knows it is in the tab.
+  It runs `hive work <ticket>` in the background. That run stays in
+  place and uses the tab.
+- **Step panes**: each agent step of that run gets an unfocused pane that
+  runs `hive work follow <ticket> --step <path>`. It prints the agent's
+  messages, tool calls and result as lines, and stays open after the run
+  ends. The next run closes the exited pane of the same step first.
+- **The interactive step's pane**: when a states run stops at an
+  interactive state, hive takes the state (as `hive work take` does) and
+  opens a focused pane with Claude on the step's prompt. Work there with
+  the agent. A plain `hive work done` in that pane records the result:
+  the pane's environment names the take. Then tell the coordinator, and
+  it runs `hive work <ticket>` again. The pane stays open. Edits you make
+  there after `done` go into the next commit.
+
+A workflow without states still pauses at an interactive step. The
+coordinator offers `hive work approve`, `hive work attach` or
+`--headless`.
+
 #### Templates
 
 Prompts, prompt files, `shell`, `env` values, `context` paths, PR title and

@@ -348,6 +348,19 @@ def test_list_panes_parses_format(monkeypatch, fake_proc):
     assert fake_proc.calls[-1][:5] == ["tmux", "-L", "hive", "list-panes", "-a"]
 
 
+def test_list_panes_reports_the_start_command(monkeypatch, fake_proc):
+    """The command a pane started with, env assignments included (a ticket
+    tab's coordinator marker); the running one for a plain shell."""
+    monkeypatch.delenv("TMUX", raising=False)
+    stdout = "%3\t@1\tt\t/usr/bin/env HIVE_TICKET_TAB=local:1 claude\t/wt\t1\t1\t0\n"
+    fake_proc.script(("tmux", "-L", "hive", "list-panes"), stdout=stdout)
+    [pane] = TmuxMux().list_panes()
+    assert "HIVE_TICKET_TAB=local:1" in pane.command.split()
+    fmt = fake_proc.calls[-1][fake_proc.calls[-1].index("-F") + 1]
+    assert "#{pane_start_command}" in fmt
+    assert "#{pane_current_command}" in fmt
+
+
 def test_list_panes_focused_requires_window_active_too(fake_proc):
     # `#{pane_active}` alone is 1 for the active pane of *every* window, not
     # just the one currently in view (verified empirically against a

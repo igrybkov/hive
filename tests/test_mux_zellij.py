@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from hive_cli.layout.model import PaneSpec, TabSpec
 from hive_cli.layout.tabs import tool_tab
 from hive_cli.mux import get_mux
 from hive_cli.mux.base import PaneInfo, TabInfo
@@ -175,6 +176,24 @@ class TestZellijMuxNewTab:
         ZellijMux().new_tab(tab, focus=False)
 
         assert fake_proc.calls[-1][-1] == "--no-focus"
+
+    def test_new_tab_slugs_the_file_name_and_keeps_the_name(
+        self, fake_proc, monkeypatch, tmp_path
+    ):
+        """A ticket tab's name has `#`, spaces and maybe `/`: the layout file
+        name is a slug, `--name` the real name."""
+        monkeypatch.setenv("ZELLIJ_SESSION_NAME", "s")
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+        fake_proc.script(["zellij", "action", "new-tab"], stdout="5\n")
+        tab = TabSpec(name="#3 a/b", panes=(PaneSpec(name="c", command=("x",)),))
+
+        assert ZellijMux().new_tab(tab) == "5"
+
+        expected = tmp_path / "hive" / "layouts" / "s" / "tab-3-a-b.kdl"
+        assert expected.is_file()
+        call = fake_proc.calls[-1]
+        assert call[call.index("--layout") + 1] == str(expected)
+        assert call[call.index("--name") + 1] == "#3 a/b"
 
 
 class TestZellijMuxNewPane:

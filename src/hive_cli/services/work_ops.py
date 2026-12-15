@@ -109,6 +109,11 @@ def done(
 def ask(question: str, options: list[str] | None = None) -> Path:
     """End the step as `needs_input`: the run pauses until
     `hive work answer` resumes this session with the answer."""
+    if runtime.RuntimeSettings().take_id:  # fresh, like _need_step
+        raise HiveError(
+            "this step runs in a pane with the user present: ask them directly "
+            "in this chat, not with `hive work ask`"
+        )
     rt = _need_step()
     if not question.strip():
         raise HiveError("the question is empty")

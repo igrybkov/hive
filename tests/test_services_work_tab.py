@@ -1,0 +1,277 @@
+"""`hive work <ticket>` inside a multiplexer opens the ticket's tab
+(services/work_tab.py). Every mux call goes to tests/fakes.py:FakeMux."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import test_work_chat
+from fakes import FakeMux
+
+from hive_cli.mux.base import PaneInfo, TabInfo
+from hive_cli.services import work_chat, work_tab
+
+repo = test_work_chat.repo  # the fixture: a states repo with ticket local:1
+
+
+def _pane(pid, tab, *, command="", cwd="/elsewhere", title="", exited=False):
+    return PaneInfo(pid, tab, title, command, cwd, False, exited, False)
+
+
+@pytest.fixture
+def mux(monkeypatch):
+    fake = FakeMux(pane_id="1")
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
+    return fake
+
+
+def _coord(repo, ref="local:1", hive="/bin/hive") -> str:
+    """A coordinator pane's command as the multiplexer reports it."""
+    return " ".join(work_tab.coordinator_argv(ref, repo, hive))
+
+
+def _worktree(repo) -> Path:
+    from hive_cli.services import work_run, work_sources
+
+    sources = work_sources.open_ticket("local:1", repo)
+    branch = work_run.branch_for(sources.ticket, repo)
+    from hive_cli.git import worktree_paths
+
+    return worktree_paths.compute_worktree_path(branch, repo)
+
+
+# ---------------------------------------------------------------------------
+# mode
+# ---------------------------------------------------------------------------
+
+
+def test_mode_is_off_without_a_multiplexer(monkeypatch):
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: None)
+    assert work_tab.mode("local:1", {}) == "off"
+
+
+def test_mode_is_off_for_a_forced_backend_outside_its_session(monkeypatch):
+    """`mux.backend: zellij` returns a backend in a plain shell too."""
+    fake = FakeMux(pane_id=None)
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
+    assert work_tab.mode("local:1", {}) == "off"
+    assert work_tab.mode("local:1", {"HIVE_TICKET_TAB": "local:1"}) == "off"
+
+
+def test_open_tab_focuses_a_live_tmux_coordinator(repo, mux):
+    """tmux reports #{pane_start_command}, which may quote the marker."""
+    mux.tabs = [TabInfo("@4", "#1 Add greeting", False)]
+    start = f"/bin/hive work coordinator 'local:1' --repo '{repo}'"
+    mux.panes = [_pane("%9", "@4", command=start, cwd=str(_worktree(repo)))]
+    _worktree(repo).mkdir(parents=True, exist_ok=True)
+    assert work_tab.open_tab("local:1", repo).action == "focused"
+    assert mux.named("focus_pane") == [("focus_pane", ("%9",), {})]
+
+
+def test_mode_opens_a_tab_in_a_multiplexer(mux):
+    assert work_tab.mode("local:1", {}) == "open"
+
+
+def test_mode_runs_here_in_the_tickets_own_tab(mux):
+    assert work_tab.mode("local:1", {"HIVE_TICKET_TAB": "local:1"}) == "here"
+
+
+def test_mode_elsewhere_in_another_tickets_tab(mux):
+    assert work_tab.mode("local:1", {"HIVE_TICKET_TAB": "local:2"}) == "elsewhere"
+
+
+# ---------------------------------------------------------------------------
+# open_tab
+# ---------------------------------------------------------------------------
+
+
+def test_open_tab_creates_the_tab_in_the_provisioned_worktree(repo, mux):
+    opened = work_tab.open_tab("local:1", repo)
+    [call] = mux.named("new_tab")
+    spec = call[1][0]
+    assert spec.name == "#1 Add greeting"
+    assert call[2]["focus"] is True
+    [pane] = spec.panes
+    assert Path(pane.cwd).is_dir()
+    assert Path(pane.cwd) == opened.worktree
+    assert pane.command[1:] == ("work", "coordinator", "local:1", "--repo", str(repo))
+    assert (opened.action, opened.name, opened.ref) == (
+        "created",
+        "#1 Add greeting",
+        "local:1",
+    )
+    assert not mux.named("new_pane")
+
+
+def test_open_tab_focuses_a_live_coordinator(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="")]  # no cwd reported
+    opened = work_tab.open_tab("local:1", repo)
+    assert mux.named("focus_pane") == [("focus_pane", ("8",), {})]
+    assert not mux.named("new_tab") and not mux.named("new_pane")
+    assert opened.action == "focused"
+
+
+def test_open_tab_reopens_an_exited_coordinator_in_its_tab(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="", exited=True)]
+    opened = work_tab.open_tab("local:1", repo, hive="/opt/hive")
+    [call] = mux.named("new_pane")
+    assert call[2]["tab_id"] == "t7"
+    assert call[2]["focus"] is True
+    assert call[2]["name"] == "coordinator"
+    assert list(call[1][0]) == work_tab.coordinator_argv("local:1", repo, "/opt/hive")
+    assert not mux.named("new_tab")
+    assert opened.action == "coordinator"
+
+
+def test_open_tab_matches_a_tab_by_its_worktree(repo, mux):
+    """No marker (list-panes may not show the full command): the cwd says."""
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", cwd=str(_worktree(repo)))]
+    _worktree(repo).mkdir(parents=True, exist_ok=True)
+    assert work_tab.open_tab("local:1", repo).action == "coordinator"
+
+
+def test_open_tab_ignores_another_repos_tab_of_the_same_id(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Other", False)]
+    mux.panes = [
+        _pane("8", "t7", command=_coord(repo, "local:10")),
+        _pane("9", "t7", cwd="/another/repo"),
+    ]
+    assert work_tab.open_tab("local:1", repo).action == "created"
+    assert len(mux.named("new_tab")) == 1
+
+
+def test_open_tab_ignores_another_repos_tab_of_the_same_ref(repo, mux):
+    """Every repo has a local:1: the same marker in another worktree is
+    another ticket."""
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    marker = _coord(Path("/repo-a"))
+    mux.panes = [_pane("8", "t7", command=marker, cwd="/repo-a/wt/local-1")]
+    assert work_tab.open_tab("local:1", repo).action == "created"
+    assert not mux.named("focus_pane")
+
+
+def test_two_repos_local_refs_do_not_collide_without_a_cwd(repo, mux):
+    """Zellij may report no pane cwd: the repo in the command tells two
+    repos' `local:1` coordinators apart."""
+    mux.tabs = [
+        TabInfo("t1", "#1 Add greeting", False),
+        TabInfo("t2", "#1 Add greeting", False),
+    ]
+    mux.panes = [
+        _pane("8", "t1", command=_coord(Path("/other/repo")), cwd=""),
+        _pane("9", "t2", command=_coord(repo), cwd=""),
+    ]
+    assert work_tab.open_tab("local:1", repo).action == "focused"
+    assert mux.named("focus_pane") == [("focus_pane", ("9",), {})]
+
+
+def test_another_repos_coordinator_alone_is_not_this_tab(repo, mux):
+    mux.tabs = [TabInfo("t1", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t1", command=_coord(Path("/other/repo")), cwd="")]
+    assert work_tab.open_tab("local:1", repo).action == "created"
+    assert not mux.named("focus_pane")
+
+
+def test_a_tab_that_opened_without_printing_its_id_is_no_failure(
+    repo, mux, monkeypatch
+):
+    def new_tab(spec, focus=True):
+        mux.tabs = [TabInfo("t3", spec.name, True)]
+        command = " ".join(spec.panes[0].command)
+        mux.panes = [_pane("4", "t3", command=command, cwd=spec.panes[0].cwd)]
+        return None
+
+    monkeypatch.setattr(mux, "new_tab", new_tab)
+    assert work_tab.open_tab("local:1", repo).action == "created"
+
+
+def test_open_tab_fails_when_the_multiplexer_refuses(repo, mux, monkeypatch):
+    monkeypatch.setattr(mux, "new_tab", lambda spec, focus=True: None)
+    with pytest.raises(work_tab.HiveError) as err:
+        work_tab.open_tab("local:1", repo)
+    assert "could not open a tab for local:1" in str(err.value)
+
+
+# ---------------------------------------------------------------------------
+# coordinator_argv, coordinator_env, claude_argv
+# ---------------------------------------------------------------------------
+
+
+def test_coordinator_argv_runs_hive_and_names_ticket_and_repo(tmp_path):
+    """The pane filters its own environment: the argv carries no env."""
+    argv = work_tab.coordinator_argv("local:1", tmp_path, "/opt/hive")
+    assert argv == ["/opt/hive", "work", "coordinator", "local:1"] + [
+        "--repo",
+        str(tmp_path),
+    ]
+
+
+def test_coordinator_env_drops_server_only_names_and_sets_the_marker():
+    """Zellij starts the pane with its server's environment: names the
+    caller never had (AWS keys, a parent Claude's) are dropped here."""
+    env = {
+        "PATH": "/bin",
+        "ZELLIJ": "0",
+        "CLAUDECODE": "1",
+        "CLAUDE_CODE_ENTRYPOINT": "cli",
+        "CLAUDE_CODE_OAUTH_TOKEN": "t",
+        "AWS_BEARER_TOKEN_BEDROCK": "t",
+        "AWS_REGION": "r",
+        "GH_TOKEN": "t",
+        "GITHUB_TOKEN": "t",
+        "HIVE_GITHUB_APP_KEY": "k",
+        "HIVE_WORK_STEP": "s",
+        "HIVE_TAKE_ID": "x",
+        "HIVE_PANE_SOCK": "/s",
+        "HIVE_TICKET_TAB": "local:9",
+    }
+    names = set(work_tab.coordinator_env("local:1", env))
+    assert names == {
+        "PATH",
+        "ZELLIJ",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "HIVE_TICKET_TAB",
+    }
+
+
+def test_coordinator_env_marks_the_ticket_on_an_empty_env():
+    assert set(work_tab.coordinator_env("local:1", {})) == {"HIVE_TICKET_TAB"}
+
+
+def test_claude_argv_runs_the_skill_with_hives_plugin():
+    argv = work_tab.claude_argv("local:1")
+    assert argv[0] == "claude"
+    assert argv[argv.index("--plugin-dir") + 1] == str(work_chat.plugin_dir())
+    assert argv[argv.index("--allowedTools") + 1] == work_tab.COORDINATOR_TOOLS
+    # `--` ends Claude's variadic --allowedTools list before the prompt.
+    assert argv[-2:] == ["--", "/hive:hive-workflow continue local:1"]
+
+
+def test_no_tab_on_the_s3_artifact_store(repo, mux, monkeypatch):
+    """The tab's agents get no AWS keys, and a pane's `done` would need
+    them: fall back to running here before anything is taken."""
+    from fake_s3 import S3_CONFIG
+
+    from hive_cli.config import reset_settings
+
+    (repo / ".hive.yml").write_text(S3_CONFIG)
+    monkeypatch.chdir(repo)
+    reset_settings()
+    assert "s3 artifact store" in (work_tab.blocked() or "")
+    assert work_tab.mode("local:1", {}) == "off"
+    assert work_tab.mode("local:1", {"HIVE_TICKET_TAB": "local:1"}) == "off"
+
+
+def test_the_local_store_is_not_blocked(mux):
+    assert work_tab.blocked() is None
+
+
+def test_the_tab_marker_never_reaches_an_agent_step():
+    from hive_cli.agents.runner import clean_env
+
+    env = {"PATH": "/bin", "HIVE_TICKET_TAB": "local:1", "HIVE_TAKE_ID": "x"}
+    assert set(clean_env(env)) == {"PATH"}

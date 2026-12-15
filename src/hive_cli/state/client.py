@@ -99,6 +99,23 @@ def subscribe(sock_path: Path, *, timeout: float = 2.0) -> Iterator[dict]:
                 yield msg
 
 
+def stream(
+    sock_path: Path, msg: dict, *, connect_timeout: float = 2.0
+) -> Iterator[dict]:
+    """Connect, read the greeting, send `msg`, then yield every message
+    but pings until the server closes. Raises OSError when nobody listens.
+    After the greeting it waits as long as the server stays up."""
+    with _connect(sock_path, connect_timeout) as s, s.makefile("rb") as rf:
+        if protocol.decode(rf.readline()) is None:
+            return
+        s.settimeout(None)
+        s.sendall(protocol.encode(msg))
+        for line in rf:
+            got = protocol.decode(line)
+            if got is not None and got.get("type") != "ping":
+                yield got
+
+
 def _candidates(session_dir: Path) -> list[Path]:
     if not session_dir.is_dir():
         return []

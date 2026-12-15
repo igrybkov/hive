@@ -151,7 +151,11 @@ class TestClaude:
         assert r.resume_argv(req(), "s-9", "yes", headless=False)[:3] == [
             "claude", "--resume", "s-9",
         ]  # fmt: skip
-        assert r.interactive_argv(req())[-1] == "do it"
+        # The variadic tool lists must not swallow the prompt.
+        assert r.interactive_argv(req())[-2:] == ["--", "do it"]
+        assert r.resume_argv(req(), "s-9", "yes", headless=False)[-2:] == [
+            "--", "yes",
+        ]  # fmt: skip
 
     def test_parse_pass(self):
         result = parse("claude", "claude_pass.jsonl")

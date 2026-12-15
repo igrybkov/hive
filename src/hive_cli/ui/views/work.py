@@ -13,9 +13,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from ...services.work_backlog import LoopReport
+    from ...services.work_chat import Taken
     from ...services.work_control import Attach, Resumed, Stopped
     from ...services.work_ops import WorkflowSummary, WorkStatus
     from ...services.work_run import RunReport
+    from ...services.work_tab import TabOpened
     from ...work.artifacts import Artifact, ArtifactMeta, Finding, StateMove
 
 
@@ -286,3 +288,19 @@ def loop_report(report: LoopReport) -> str:
     if report.interrupted:
         lines.append("Stopped: unfinished tickets are back to ready.")
     return "\n".join(lines) + "\n"
+
+
+def tab_opened(opened: TabOpened) -> str:
+    where = f"{opened.name} for {opened.ref} (worktree {opened.worktree})"
+    if opened.action == "focused":
+        return f"Focused tab {where}.\n"
+    if opened.action == "coordinator":
+        return f"Reopened the coordinator in tab {where}.\n"
+    return f"Opened tab {where}.\n"
+
+
+def step_pane(taken: Taken, ref: str) -> str:
+    return (
+        f"Opened {taken.step} in a pane (take {taken.take_id}). Finish it there; "
+        f"then run `hive work {ref}` again.\n"
+    )

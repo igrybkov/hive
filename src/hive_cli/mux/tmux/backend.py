@@ -35,7 +35,10 @@ _PANE_FORMAT = "\t".join(
         "#{pane_id}",
         "#{window_id}",
         "#{pane_title}",
-        "#{pane_current_command}",
+        # The command the pane started with (its env assignments too, so a
+        # ticket tab's coordinator is found by its marker), else the
+        # running one for a plain shell pane.
+        "#{?pane_start_command,#{pane_start_command},#{pane_current_command}}",
         "#{pane_current_path}",
         "#{pane_active}",
         "#{window_active}",
