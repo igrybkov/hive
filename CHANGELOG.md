@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.24.0 (2026-12-15)
+
+### Features
+
+- **work**: Hive work resume reopens ticket tabs and panes after a reboot
+  ([#45](https://github.com/igrybkov/hive/pull/45),
+  [`b04e832`](https://github.com/igrybkov/hive/commit/b04e8320346b5a866017306365d33f4149fcf3df))
+
+
 ## v0.23.0 (2026-12-15)
 
 ### Features
