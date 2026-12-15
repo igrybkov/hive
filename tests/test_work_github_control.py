@@ -392,7 +392,7 @@ def test_safe_delete_never_signals_an_unconfirmed_github_runner(repo, gh):
     from hive_cli.services import work_wt
 
     _live_claim(gh)
-    found = work_wt._github(REF, "gh-7-x", repo)
+    found = work_wt._github(REF, "gh-7-x", repo, repo / "gh-7-x")
     assert found is not None and found.confirmed is False
     sent = []
     with pytest.raises(HiveError, match="no runner of run r1 on this host confirms"):

@@ -243,7 +243,7 @@ def delete(
         sys.exit(1)
 
     # A `hive work` run in it: ask (or --force) before stopping it.
-    if not stop_run_first(branch, get_main_repo(), force=force):
+    if not stop_run_first(branch, get_main_repo(), path, force=force):
         sys.exit(1)
 
     # Check for uncommitted changes

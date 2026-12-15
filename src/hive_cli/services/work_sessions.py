@@ -82,9 +82,11 @@ SESSIONS = "sessions"  # Claim.extra: {running step path: its session}, JSON
 
 
 def _claimed_sessions(claim: Claim) -> dict[str, str]:
-    """The claim's {step: session} for the steps it names. A claim written
-    without the map (one step) gives `session_id` for that step."""
-    steps = [p for p in claim.step.split(", ") if p and p != "start"]
+    """The claim's {step: session} for the steps it names, a step named
+    `start` too. A claim written without the map (one step) gives
+    `session_id` for that step; never for the `start` placeholder a run
+    acquires its claim with."""
+    steps = [p for p in claim.step.split(", ") if p]
     try:
         stored = json.loads(claim.extra.get(SESSIONS) or "{}")
     except ValueError:
@@ -92,7 +94,7 @@ def _claimed_sessions(claim: Claim) -> dict[str, str]:
     if not isinstance(stored, dict):
         stored = {}
     found = {p: str(stored[p]) for p in steps if stored.get(p)}
-    if not found and len(steps) == 1 and claim.session_id:
+    if not found and len(steps) == 1 and steps[0] != "start" and claim.session_id:
         found = {steps[0]: claim.session_id}
     return found
 
@@ -164,3 +166,11 @@ class StepBeat(work_local.Heartbeat):
             # The store writes the extra of the claim it is given.
             self.claim = replace(self.claim, extra=self._extra())
             super().renew(**changes)
+
+    def _retake(self) -> None:
+        """Take the expired claim back, then put this beat's session map on
+        it again: the store returns its stored copy, whose map may miss a
+        session reported meanwhile."""
+        super()._retake()
+        if self.lost is None:
+            self.claim = replace(self.claim, extra=self._extra())

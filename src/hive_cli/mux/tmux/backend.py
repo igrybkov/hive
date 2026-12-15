@@ -120,6 +120,18 @@ def _pane_argv(pane: PaneSpec) -> list[str]:
     return argv
 
 
+_GONE = ("can't find session", "no server running")
+_NO_SOCKET = ("No such file or directory", "Connection refused")
+
+
+def _session_gone(stderr: str) -> bool:
+    """tmux says the session or its server is not there. A socket it could
+    not reach for another reason (a permission) cannot tell."""
+    if any(g in stderr for g in _GONE):
+        return True
+    return "error connecting to" in stderr and any(e in stderr for e in _NO_SOCKET)
+
+
 class TmuxMux:
     """The `Mux` protocol over the `tmux` CLI on a private server (see mux/base.py)."""
 
@@ -164,8 +176,7 @@ class TmuxMux:
         result = proc.run([*argv, "has-session", "-t", f"={session}"], timeout=2.0)
         if result.ok:
             return True
-        gone = ("can't find session", "no server running", "error connecting to")
-        if result.returncode == 1 and any(g in result.stderr for g in gone):
+        if result.returncode == 1 and _session_gone(result.stderr):
             return False
         return None  # a timeout or an error: cannot tell
 
