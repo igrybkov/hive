@@ -252,14 +252,16 @@ def _refuse(
     return False
 
 
-def stop_run_first(branch: str, main_repo: Path, *, force: bool = False) -> bool:
+def stop_run_first(
+    branch: str, main_repo: Path, worktree: Path, *, force: bool = False
+) -> bool:
     """A worktree with an active `hive work` run: ask, then stop the run
     and release its claim. True when the delete may go on. With no TTY it
     refuses unless `force`, which stops without asking. A broken work
     config never blocks a delete; a claim that cannot be read (GitHub
     down) does, unless `force`."""
     try:
-        active = work_wt.active_run(branch, main_repo)
+        active = work_wt.active_run(branch, main_repo, worktree)
     except work_wt.ClaimCheckError as exc:  # a run may be there
         if not force:
             return _refuse(str(exc), None, "pass --force to delete it anyway")
@@ -307,7 +309,7 @@ def delete_worktree_flow(branch: str, main_repo: Path) -> bool:
         warn(f"No worktree exists for '{branch}'")
         return False
 
-    if not stop_run_first(branch, main_repo):
+    if not stop_run_first(branch, main_repo, path):
         return False
 
     if is_worktree_dirty(path):

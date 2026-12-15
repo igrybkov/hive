@@ -206,3 +206,47 @@ def test_the_claims_map_counts_only_the_steps_it_names():
         extra={work_sessions.SESSIONS: "not json"},
     )  # fmt: skip
     assert work_sessions.crashed_session(broken, []) == {"a": "s3"}
+
+
+def test_a_step_named_start_carries_its_session_from_the_map():
+    claim = Claim(
+        owner=f"{HOST}:999999:r", step="start", expires=0, session_id="s1",
+        extra={work_sessions.SESSIONS: '{"start": "s1"}'},
+    )  # fmt: skip
+    assert work_sessions.crashed_session(claim, []) == {"start": "s1"}
+
+
+def test_a_running_start_step_is_carried_through_step_beat(tmp_path):
+    claims, beat = _beat(tmp_path)
+    beat.renew(step="start")
+    _session(beat, "start", "sess-s")
+    dead = replace_owner(claims.read())
+    assert work_sessions.crashed_session(dead, []) == {"start": "sess-s"}
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_a_session_reported_after_the_lease_expired_survives_the_retake(tmp_path):
+    import json
+
+    clock = _Clock()
+    claims = work_local.LocalClaims(
+        tmp_path, clock, host="box", alive=lambda p: True, started=lambda p: "s"
+    )
+    beat = work_sessions.StepBeat(claims, claims.acquire("box:1:r", "start", 60), 60)
+    beat.renew(step="a, b")
+    _session(beat, "a", "sess-a")
+    clock.now += 3600  # the lease ran out (asleep)
+    _session(beat, "b", "sess-b")  # reported just after
+    assert beat.lost is None
+    stored = work_local.LocalClaims(tmp_path, clock, host="box").read()
+    assert json.loads(stored.extra[work_sessions.SESSIONS]) == {
+        "a": "sess-a",
+        "b": "sess-b",
+    }

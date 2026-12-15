@@ -5,14 +5,18 @@ from __future__ import annotations
 import os
 import socket
 import time
+from pathlib import Path
 
 import pytest
 
+from hive_cli.config import reset_settings
 from hive_cli.core.cancel import Cancel, CancelGroup
 from hive_cli.core.errors import HiveError
 from hive_cli.services import work_chat, work_local, work_stops, work_wt
 from hive_cli.services.work_wt import ActiveRun
 from hive_cli.work.ports import Claim
+
+WT = Path("/nowhere/wt")  # the worktree: only a chat take's path compares it
 
 
 @pytest.fixture
@@ -46,7 +50,7 @@ def test_a_live_local_runner_claim_from_this_pid_gives_an_active_run(
     temp_git_repo, root
 ):
     _claims(root).acquire(work_local.owner_id("r1"), "implement", 60)
-    got = work_wt.active_run("local-1-add-greeting", temp_git_repo)
+    got = work_wt.active_run("local-1-add-greeting", temp_git_repo, WT)
     assert got == ActiveRun(
         "local:1", "local-1-add-greeting", "implement", os.getpid(), None
     )
@@ -54,30 +58,30 @@ def test_a_live_local_runner_claim_from_this_pid_gives_an_active_run(
 
 def test_a_chat_claim_gives_the_take_id(temp_git_repo, root):
     _claims(root).acquire(work_chat.chat_owner("tk1"), "planning", 60)
-    got = work_wt.active_run("local-1-add-greeting", temp_git_repo)
+    got = work_wt.active_run("local-1-add-greeting", temp_git_repo, WT)
     assert got is not None
     assert (got.pid, got.take_id) == (None, "tk1")
 
 
 def test_a_claim_of_another_host_gives_none(temp_git_repo, root):
     _claims(root).acquire("elsewhere:4242:r1", "implement", 60)
-    assert work_wt.active_run("local-1-add-greeting", temp_git_repo) is None
+    assert work_wt.active_run("local-1-add-greeting", temp_git_repo, WT) is None
     _claims(root).release(_claims(root).read())
     _claims(root).acquire("elsewhere:chat:tk", "planning", 60)
-    assert work_wt.active_run("local-1-add-greeting", temp_git_repo) is None
+    assert work_wt.active_run("local-1-add-greeting", temp_git_repo, WT) is None
 
 
 def test_a_stale_claim_gives_none(temp_git_repo, root):
     _claims(root).acquire(f"{socket.gethostname()}:9999999:r1", "implement", 60)
-    assert work_wt.active_run("local-1-add-greeting", temp_git_repo) is None
+    assert work_wt.active_run("local-1-add-greeting", temp_git_repo, WT) is None
 
 
 def test_no_ticket_for_the_branch_gives_none(temp_git_repo, root):
-    assert work_wt.active_run("feature-x", temp_git_repo) is None
+    assert work_wt.active_run("feature-x", temp_git_repo, WT) is None
 
 
 def test_no_claim_gives_none(temp_git_repo, root):
-    assert work_wt.active_run("local-1-add-greeting", temp_git_repo) is None
+    assert work_wt.active_run("local-1-add-greeting", temp_git_repo, WT) is None
 
 
 class FakeClaims:
@@ -109,8 +113,8 @@ def test_a_github_runner_is_found_through_its_stop_socket(temp_git_repo, monkeyp
     _gh_claims(monkeypatch)
     with work_stops.serving("run1", CancelGroup(Cancel()), "gh:O/R#10") as warning:
         assert warning is None
-        got = work_wt.active_run("gh-10-fix", temp_git_repo)
-        other = work_wt.active_run("gh-11-fix", temp_git_repo)
+        got = work_wt.active_run("gh-10-fix", temp_git_repo, WT)
+        other = work_wt.active_run("gh-11-fix", temp_git_repo, WT)
     assert got == ActiveRun("gh:o/r#10", "gh-10-fix", "", os.getpid(), None)
     assert other is None
 
@@ -123,7 +127,7 @@ def test_a_github_chat_take_with_no_runner_socket_is_found_on_the_issue(
         monkeypatch,
         Claim(owner, "dev@1/implement", time.time() + 60, extra={"mode": "chat"}),
     )
-    got = work_wt.active_run("gh-10-fix", temp_git_repo)
+    got = work_wt.active_run("gh-10-fix", temp_git_repo, WT)
     assert got == ActiveRun("gh:o/r#10", "gh-10-fix", "dev@1/implement", None, "tk9")
     assert fake.refs == ["gh:o/r#10"]
 
@@ -131,10 +135,10 @@ def test_a_github_chat_take_with_no_runner_socket_is_found_on_the_issue(
 def test_a_github_claim_of_another_host_or_stale_gives_none(temp_git_repo, monkeypatch):
     later = time.time() + 60
     _gh_claims(monkeypatch, Claim("elsewhere:chat:tk", "s", later))
-    assert work_wt.active_run("gh-10-fix", temp_git_repo) is None
+    assert work_wt.active_run("gh-10-fix", temp_git_repo, WT) is None
     mine = work_chat.chat_owner("tk")
     _gh_claims(monkeypatch, Claim(mine, "s", time.time() - 1))
-    assert work_wt.active_run("gh-10-fix", temp_git_repo) is None
+    assert work_wt.active_run("gh-10-fix", temp_git_repo, WT) is None
 
 
 def test_a_github_runner_claim_no_socket_confirms_is_unconfirmed(
@@ -142,7 +146,7 @@ def test_a_github_runner_claim_no_socket_confirms_is_unconfirmed(
 ):
     owner = work_local.owner_id("r1")
     _gh_claims(monkeypatch, Claim(owner, "dev@1/impl", time.time() + 60))
-    got = work_wt.active_run("gh-10-fix", temp_git_repo)
+    got = work_wt.active_run("gh-10-fix", temp_git_repo, WT)
     assert got is not None
     assert (got.pid, got.confirmed) == (os.getpid(), False)
 
@@ -174,7 +178,7 @@ def test_a_github_claim_read_failure_is_a_claim_check_error(temp_git_repo, monke
     monkeypatch.setattr(work_wt.work_sources, "origin_repo", lambda repo: "o/r")
     monkeypatch.setattr(work_wt, "github_claims", lambda ref, repo: Down())
     with pytest.raises(work_wt.ClaimCheckError, match="could not read the claim"):
-        work_wt.active_run("gh-10-fix", temp_git_repo)
+        work_wt.active_run("gh-10-fix", temp_git_repo, WT)
 
 
 def test_a_chat_take_in_another_worktree_on_this_host_gives_none(
@@ -183,11 +187,26 @@ def test_a_chat_take_in_another_worktree_on_this_host_gives_none(
     owner = work_chat.chat_owner("tk9")
     extra = {"mode": "chat", "worktree": str(tmp_path / "other-clone" / "gh-10-fix")}
     _gh_claims(monkeypatch, Claim(owner, "s", time.time() + 60, extra=extra))
-    assert work_wt.active_run("gh-10-fix", temp_git_repo) is None
-    here = work_wt.worktree_paths.compute_worktree_path("gh-10-fix", temp_git_repo)
+    here = tmp_path / "here" / "gh-10-fix"
+    assert work_wt.active_run("gh-10-fix", temp_git_repo, here) is None
     extra = {"mode": "chat", "worktree": str(here)}
     _gh_claims(monkeypatch, Claim(owner, "s", time.time() + 60, extra=extra))
-    got = work_wt.active_run("gh-10-fix", temp_git_repo)
+    got = work_wt.active_run("gh-10-fix", temp_git_repo, here)
+    assert got is not None and got.take_id == "tk9"
+
+
+def test_a_chat_take_in_this_worktree_counts_after_parent_dir_changed(
+    temp_git_repo, monkeypatch, tmp_path
+):
+    """The take's worktree is where git has it, not where a new worktree
+    would go under the current `worktrees.parent_dir`."""
+    real = tmp_path / "old-parent" / "gh-10-fix"
+    extra = {"mode": "chat", "worktree": str(real)}
+    owner = work_chat.chat_owner("tk9")
+    _gh_claims(monkeypatch, Claim(owner, "s", time.time() + 60, extra=extra))
+    monkeypatch.setenv("HIVE_WORKTREES_PARENT_DIR", str(tmp_path / "new" / "{branch}"))
+    reset_settings()
+    got = work_wt.active_run("gh-10-fix", temp_git_repo, real)
     assert got is not None and got.take_id == "tk9"
 
 

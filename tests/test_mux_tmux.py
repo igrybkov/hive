@@ -485,6 +485,13 @@ def test_plain_instance_never_passes_dash_f(fake_proc):
         (1, "no server running on /tmp/tmux-1/hive", False),
         (124, "", None),
         (1, "lost server", None),
+        (1, "error connecting to /tmp/tmux-501/hive (Permission denied)", None),
+        (
+            1,
+            "error connecting to /tmp/tmux-501/hive (No such file or directory)",
+            False,
+        ),
+        (1, "error connecting to /tmp/tmux-501/hive (Connection refused)", False),
     ],
 )
 def test_session_live_tells_a_failed_lookup_from_absence(
