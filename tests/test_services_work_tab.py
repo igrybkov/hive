@@ -196,6 +196,42 @@ def test_open_tab_fails_when_the_multiplexer_refuses(repo, mux, monkeypatch):
     assert "could not open a tab for local:1" in str(err.value)
 
 
+def test_open_tab_unfocused_creates_the_tab_without_focus(repo, mux):
+    opened = work_tab.open_tab("local:1", repo, focus=False)
+    [call] = mux.named("new_tab")
+    assert call[2]["focus"] is False
+    assert call[1][0].focus is False
+    assert opened.tab_id == "tab101"
+
+
+def test_open_tab_unfocused_leaves_a_live_coordinator_alone(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="")]
+    opened = work_tab.open_tab("local:1", repo, focus=False)
+    assert not mux.named("focus_pane")
+    assert (opened.action, opened.tab_id) == ("focused", "t7")
+
+
+def test_open_tab_unfocused_reopens_an_exited_coordinator(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="", exited=True)]
+    opened = work_tab.open_tab("local:1", repo, focus=False)
+    [call] = mux.named("new_pane")
+    assert call[2]["focus"] is False
+    assert (opened.action, opened.tab_id) == ("coordinator", "t7")
+
+
+def test_a_tab_found_after_opening_gives_its_id(repo, mux, monkeypatch):
+    def new_tab(spec, focus=True):
+        mux.tabs = [TabInfo("t3", spec.name, True)]
+        command = " ".join(spec.panes[0].command)
+        mux.panes = [_pane("4", "t3", command=command, cwd=spec.panes[0].cwd)]
+        return None
+
+    monkeypatch.setattr(mux, "new_tab", new_tab)
+    assert work_tab.open_tab("local:1", repo).tab_id == "t3"
+
+
 # ---------------------------------------------------------------------------
 # coordinator_argv, coordinator_env, claude_argv
 # ---------------------------------------------------------------------------

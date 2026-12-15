@@ -768,3 +768,29 @@ class TestSessionFallback:
         fake_proc.script(["zellij", "list-sessions"], returncode=124)
         assert ZellijMux().session_exists("home-network") is False
         assert fake_proc.count("ps") == 0
+
+
+def test_session_live_tells_a_failed_lookup_from_absence(fake_proc):
+    from hive_cli.mux.zellij.backend import ZellijMux
+
+    fake_proc.script(["zellij", "list-sessions"], stdout="alpha\n")
+    assert ZellijMux().session_live("alpha") is True
+    assert ZellijMux().session_live("gone") is False
+
+
+def test_session_live_is_unknown_on_a_timeout(fake_proc):
+    from hive_cli.mux.zellij.backend import ZellijMux
+
+    fake_proc.script(["zellij", "list-sessions"], returncode=124)
+    assert ZellijMux().session_live("alpha") is None
+
+
+def test_session_live_is_false_when_zellij_has_no_sessions(fake_proc):
+    from hive_cli.mux.zellij.backend import ZellijMux
+
+    fake_proc.script(
+        ["zellij", "list-sessions"],
+        returncode=1,
+        stderr="No active zellij sessions found.",
+    )
+    assert ZellijMux().session_live("alpha") is False

@@ -55,6 +55,7 @@ def mux(monkeypatch):
     fake = TabMux()
     monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: fake)
     monkeypatch.setenv("HIVE_TICKET_TAB", "local:1")
+    monkeypatch.setattr(work_tab_panes, "boot_mark", lambda: "boot-1")
     return fake
 
 
@@ -107,6 +108,26 @@ def test_an_interactive_state_opens_in_a_focused_pane(repo, mux, monkeypatch):
     assert argv[-2] == "--"  # the tool lists must not swallow the prompt
     assert argv[-1].endswith(work_tab_panes.PANE_NOTE)
     assert agent.calls == []
+
+
+def test_an_interactive_pane_records_its_session_in_the_take(repo, mux):
+    got = _here(repo, FakeAgent(), "interactive")
+    [call] = [c for c in mux.named("new_pane") if c[2]["focus"]]
+    env = _env_names(call[1][0])
+    extra = _claims(repo).read().extra
+    assert extra["pane_session"] == env["HIVE_TAKE_SESSION"]
+    assert extra["boot"] == "boot-1"
+    assert extra["mux_session"] == "test"
+    assert extra["mode"] == "chat"
+    assert got.pane is not None
+
+
+def test_a_chat_take_records_no_pane_marks(repo):
+    from test_work_chat import _take
+
+    _take(repo, FakeAgent())
+    extra = _claims(repo).read().extra
+    assert not {"pane_session", "boot", "mux_session"} & set(extra)
 
 
 def test_a_pane_that_does_not_open_gives_the_take_back(repo, mux, monkeypatch):
@@ -198,6 +219,7 @@ def test_the_skill_has_an_in_tab_section():
     assert '--session "${CLAUDE_SESSION_ID}"' in text
     assert "hive work watch <ref> --until-stop" in text
     assert "without `--until-stop`" in text
+    assert "waits in a pane of this tab" in text
 
 
 # ---------------------------------------------------------------------------

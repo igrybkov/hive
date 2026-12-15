@@ -231,6 +231,14 @@ class ZellijMux:
         result = _run(["zellij", "list-sessions", "--short"])
         return result is not None and session in result.stdout.splitlines()
 
+    def session_live(self, session: str) -> bool | None:
+        result = proc.run(["zellij", "list-sessions", "--short"], timeout=2)
+        if result.ok:
+            return session in result.stdout.splitlines()
+        if "No active zellij sessions" in result.stdout + result.stderr:
+            return False
+        return None  # a timeout or an error: cannot tell
+
     def attach_argv(self, session: str, layout_path: str | None) -> list[str]:
         argv = ["zellij"]
         if layout_path:

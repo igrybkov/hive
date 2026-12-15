@@ -33,6 +33,7 @@ import re
 import shlex
 import socket
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -51,6 +52,7 @@ from . import (
     work_open,
     work_restart,
     work_run,
+    work_sessions,
     work_states,
     work_states_board,
     work_steps,
@@ -78,7 +80,7 @@ def chat_owner(take_id: str) -> str:
     return f"{socket.gethostname()}:{CHAT}:{take_id}"
 
 
-def _take_id(claim: Claim) -> str:
+def take_id_of(claim: Claim) -> str:
     return claim.owner.rpartition(f":{CHAT}:")[2]
 
 
@@ -119,8 +121,9 @@ class Take:
     """`work_run.Options.chat`: picks the paused interactive step and hands
     the claim over at the end of the run."""
 
-    def __init__(self) -> None:
+    def __init__(self, extra: Mapping[str, str] | None = None) -> None:
         self.taken: Taken | None = None
+        self.extra = dict(extra or {})  # more Claim.extra (a tab pane's marks)
 
     def busy(self, paths: list[str]) -> str:
         return f"{', '.join(paths)} run first: a take runs no step"
@@ -155,7 +158,8 @@ class Take:
         if self.taken is None:
             return False
         t = self.taken = replace(self.taken, take_id=uuid.uuid4().hex[:12])
-        claims.hand_over(claim, chat_owner(t.take_id), t.step, CHAT_TTL, t.extra())
+        extra = {**t.extra(), **self.extra}
+        claims.hand_over(claim, chat_owner(t.take_id), t.step, CHAT_TTL, extra)
         return True
 
 
@@ -278,11 +282,16 @@ def _check_takeable(ref: str, model: Any, view: Any, pipeline: Any) -> None:
 
 
 def take(
-    ref: str, main_repo: Path, opts: work_run.Options, force: bool = False
+    ref: str,
+    main_repo: Path,
+    opts: work_run.Options,
+    force: bool = False,
+    extra: Mapping[str, str] | None = None,
 ) -> Taken:
     """Hand the current state's waiting interactive step to a chat session.
     A live take of another chat is taken over only with `force`; an expired
-    one always."""
+    one always. `extra`: more for the claim's extra (a tab pane's marks,
+    `work_tab_panes.pane_marks`)."""
     t = _open(ref, main_repo, take=True)
     _, model = work_run.load_workflow(t.ticket, main_repo, opts, t.store.all())
     if model.states is None:
@@ -302,7 +311,7 @@ def take(
         t.claims.release(held)
     view, pipeline = work_states.current_view(t.store, model, _bound(t, model))
     _check_takeable(t.ticket.ref, model, view, pipeline)
-    chat = Take()
+    chat = Take(extra)
     # Runners given: no startup checks. The chat runs the step, not its agent.
     runners = opts.runners or agent_runners.RUNNERS
     report = work_run.run(
@@ -323,7 +332,7 @@ class Finished:
 
 
 def _chat_claim(t: work_open.Opened, take_id: str) -> Claim:
-    claim = t.claims.read()
+    claim = work_sessions.last_claim(t.claims)  # an expired take is still ours
     ref = t.ticket.ref
     if claim is None:
         raise HiveError(
@@ -335,7 +344,7 @@ def _chat_claim(t: work_open.Opened, take_id: str) -> Claim:
             f"{ref} is run by {claim.owner}, not by a chat session",
             hint=f"take its interactive state with `hive work take {ref}`",
         )
-    if _take_id(claim) != take_id:
+    if take_id_of(claim) != take_id:
         raise HiveError(
             f"take {take_id} of {ref} has ended: another chat took {claim.step} over",
             hint=f"see who works on it with `hive work status`; take it back "

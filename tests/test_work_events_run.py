@@ -384,10 +384,10 @@ def _names(argv):
 
 def test_step_pane_env_names_HIVE_TAKE_EVENTS(monkeypatch):
     monkeypatch.setattr(work_events.muxes, "get_mux", lambda: FakeMux(session="s"))
-    argv = work_tab_panes.step_pane_argv(Taken(), {"PATH": "/bin"})
+    argv = work_tab_panes.step_pane_argv(Taken(), {"PATH": "/bin"}, "sid")
     assert "HIVE_TAKE_EVENTS" in _names(argv)
 
 
 def test_step_pane_env_has_no_HIVE_TAKE_EVENTS_without_a_session():
-    argv = work_tab_panes.step_pane_argv(Taken(), {"PATH": "/bin"})
+    argv = work_tab_panes.step_pane_argv(Taken(), {"PATH": "/bin"}, "sid")
     assert "HIVE_TAKE_EVENTS" not in _names(argv)

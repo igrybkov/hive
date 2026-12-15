@@ -509,7 +509,7 @@ Drive tickets through agent workflows.
 │ next         Claim the next ticket a worker may take and run it.                                 │
 │ plugin-dir   Print the folder of hive's Claude Code plugin (for --plugin-dir).                   │
 │ release      Give back an interactive state a chat session took.                                 │
-│ resume       Continue every run in flight, one after another.                                    │
+│ resume       Continue every run in flight.                                                       │
 │ schema       Print the workflow JSON Schema.                                                     │
 │ show         Show every artifact of a ticket's run, oldest first.                                │
 │ skill        Install hive's /hive-workflow skill for Claude Code, Copilot CLI or Codex (install, │
@@ -657,14 +657,18 @@ Skip a paused interactive step (recorded as passed), then continue.
 === hive work resume --help ===
 Usage: hive work resume [OPTIONS]
 
-Continue every run in flight, one after another.                                                    
+Continue every run in flight.                                                                       
 
-Picks in-progress tickets whose runner is gone (a crash or a reboot) and runs them headless,        
-interactive steps too. Paused, stopped, failed and needs-human runs wait for you. With --source     
-github: origin's issues, and also needs-input ones whose question has a settled reply.
+Inside Zellij or tmux, reopens each in-flight ticket's tab in its worktree, without taking focus:   
+the coordinator, which continues the run, and a step pane that waited for you, on its own Claude    
+session. Tickets paused on a question get their tab too. Elsewhere, on the s3 store, or with        
+--headless, runs them here one after another, interactive steps too; paused, stopped, failed and    
+needs-human runs wait for you. With --source github: origin's issues, and also needs-input ones     
+whose question has a settled reply.
 
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
-│ --source  Ticket source: local (default) or github (origin's issues).                            │
+│ --source    Ticket source: local (default) or github (origin's issues).                          │
+│ --headless  Run them here, headless, even inside Zellij or tmux. [default: False]                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work attach --help ===
 Usage: hive work attach [OPTIONS] TICKET

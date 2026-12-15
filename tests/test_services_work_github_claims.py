@@ -493,3 +493,31 @@ def test_retake_refuses_when_a_rival_took_and_released_it_during_the_wait(gh):
     claims.sleep = rival_takes_and_releases
     with pytest.raises(ClaimTaken, match="held by nobody"):
         claims.retake(claim, 60)
+
+
+def test_held_shows_a_dead_runners_claim_with_its_session(gh):
+    """`read()` hides it; a resume needs its step and session (and an
+    expired take's marks)."""
+    claims = _claims()
+    claim = claims.acquire("box:42:r1", "implement", 60)
+    claims.renew(claim, 60, session_id="sess-a")
+    dead = _claims(alive=lambda pid: False)
+    assert dead.read() is None
+    held = dead.held()
+    assert (held.owner, held.step, held.session_id) == (
+        "box:42:r1",
+        "implement",
+        "sess-a",
+    )
+    late = _claims(Clock(5000.0))
+    assert late.read() is None and late.held().owner == "box:42:r1"
+
+
+def test_held_is_none_after_a_release_and_the_new_claim_after_a_takeover(gh):
+    claims = _claims()
+    claims.release(claims.acquire("box:42:r1", "start", 60))
+    assert _claims().held() is None
+    _claims().acquire("other:1:r0", "implement", 60)
+    late = _claims(Clock(5000.0))
+    late.acquire("box:43:r2", "start", 60)
+    assert late.held().owner == "box:43:r2"

@@ -109,6 +109,11 @@ hive_cli/
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive; takes back our own claim that expired while the machine slept)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
+            work_sessions.py which session a step launch continues: an answer (the step's own), a dead runner's one step
+                         (crashed_session: from the claim it left, when no artifact has that session; continued once),
+                         resume: self, a fixer's resume, a state's earlier visit; StepBeat (a Heartbeat that keeps
+                         each running step's session in the claim's extra, recorded before launch too); last_claim
+                         (dead claims too: GitHubClaims.held)
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F)
             work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses
             work_gitea_api.py GiteaApi: Gh's shape (api, pages, viewer, guard) over Gitea's REST API through an injectable transport (urllib by default, imported lazily); token from HIVE_GITEA_TOKEN in the Authorization header only; pages() stops on a short page, X-Total-Count, a page with nothing new, or 200 pages; parse_version/can_resolve (Forgejo's `+gitea-` versions never resolve)
@@ -118,7 +123,7 @@ hive_cli/
             work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses; pushes first when the PR's head is behind; failures are warnings
             work_fix.py  `hive work fix`: the PR's open threads that count go to the first loop's fixer (step @fix), then the run restarts at that loop's block
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments; require_writer (hive's own write access), post_answer, add_comment
-            work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place; retake extends our expired claim while nobody replaced it
+            work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place; retake extends our expired claim while nobody replaced it; held(): the claim that holds the ticket, live or not
             work_github_backlog.py GitHubBacklog: origin's issues as a BacklogSource; one `search/issues` per loop pass (snapshot until refresh), claims, settled replies (only a question the ticket waits on: its state's current visit and that visit's open question keys, from its run's records), marker-only undo beside a state label; claims' host injectable (tests: two pods); a search that shrank in a cycle starts over from page 1; lazy admission lock (s3 lease; admitting() renews it before each claim, stops once lost; confirm_admit() writes each claim to it before its run starts, claim_next hands the claim back when that fails) with its admits merged into in-progress counts until seen ended or the issue is gone
             work_pick.py Picker: which tickets a headless worker takes (ready, headless agent states, needs-input with a settled reply); the labels a GitHub backlog searches for
             work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use (s3 for GitHub refs too, under `run_name`; `Sources.shared`: push commits, sync branches; HostSessions hides other hosts' agent sessions); MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers; posts `hive:answer` in a states run); HostSessions.elsewhere (which host holds a step's session)
@@ -142,12 +147,14 @@ hive_cli/
             work_open.py open_run/Opened: a local or GitHub ticket for a command that is not a run (take, done, release,
                          answer, approve, stop, attach, move, comment), with the store its runs use and its worktree
             work_control.py `hive work answer|approve|stop|resume|attach|new|move|comment`: record the decision, then continue via work_run;
+                         resume_all: the headless resume (tickets listed through work_restore.listed);
                          local and GitHub refs (write access checked for answer/move/comment/approve; stop signals a
                          runner on this host and names one elsewhere; attach names the host that holds the sessions)
             work_chat.py `hive work take|release|done --ticket --take`: a chat session takes an interactive state under a
                          chat claim (expiry only, no pid), records its result as the step's artifact, settles the state;
                          local and GitHub tickets (each entry point binds the workflow's states first); records the
-                         chat's Claude session when it lives in the worktree
+                         chat's Claude session when it lives in the worktree; take(extra=) adds to the claim's extra
+                         (a tab pane's marks)
             work_skill.py the /hive-workflow skill as a copy in an agent's personal skills folder: claude
                          (CLAUDE_CONFIG_DIR, ~/.claude, or a hive profile's), copilot and codex (one shared
                          ~/.agents/skills copy; copilot with a profile: its COPILOT_HOME); select() takes the named
@@ -158,9 +165,18 @@ hive_cli/
                          (create, focus, or reopen the coordinator pane: `hive work coordinator <ref> --repo <repo>`,
                          which execs Claude with hive's plugin and coordinator_env() of its own environment,
                          `/hive:hive-workflow continue <ref>`), run_here() (the coordinator's in-place run: viewer panes, then the paused
-                         interactive state taken with work_chat.take into a focused pane; the process exits)
+                         interactive state taken with work_chat.take into a focused pane, its session in the take's
+                         claim; the process exits); open_tab(focus=False) focuses nothing; TabOpened.tab_id; in_session(); find_tab()
+            work_restore.py `hive work resume` inside Zellij or tmux: reopens each in-flight ticket's tab (in-progress,
+                         needs-input; worktree on this machine) unfocused with its coordinator, and a pane take's step
+                         pane on its saved session under the same take (claim settled first: handed over to itself,
+                         or released when no transcript; then the tab, then the pane); skips live
+                         runners, a user's chat take, a pane another live session may hold (boot mark + mux
+                         session; Mux.session_live: None when a lookup fails, so it waits); no state file; listed()/every_page(): a source's tickets, refreshed
             work_tab_panes.py the tab's other panes: step_pane_argv (`env -i` allowlisted env + HIVE_TAKE_*, with
-                         HIVE_TAKE_EVENTS naming the control socket, Claude on the step prompt), FollowServer (one in-tab process's agent events, op `follow`; not a
+                         HIVE_TAKE_EVENTS naming the control socket, Claude on the step prompt in a given session),
+                         resume_pane_argv (the same env and flags, `claude --resume <session>`), pane_marks (the
+                         take claim's pane_session, mux_session, boot), boot_mark() (pid 1's start time), FollowServer (one in-tab process's agent events, op `follow`; not a
                          control-socket op, so not in registry.OPS), Viewers (one unfocused `hive work follow`
                          pane per agent step), follow()
             work_events.py run events: Hub (owned by the control plane: recent events per ticket, who publishes,
@@ -183,7 +199,7 @@ hive_cli/
            board.py      LiveBoard (Rich Live, update on change) + watch() loop behind every --watch
            pickers/      fuzzy.py (engine + refiners), worktrees.py, worktree_items.py, agents.py, profiles.py, editors.py, workdir.py, status.py
            flows/        interactive multi-step flows (create/delete worktree, new branch, issue branch) — call services
-           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines), work_events.py (`hive work watch` lines)
+           views/        Rich renderables: status.py, merge.py, tasks.py (tables, boards, detail panels); plain text: tickets.py, work.py, work_panes.py (`hive work follow` lines, `hive work resume`'s restored tabs), work_events.py (`hive work watch` lines)
            flows/worktrees.py also stop_run_first(): safe delete of a worktree with an active run (both delete paths)
            tui/          Textual control plane: app.py (ControlPlaneApp; a runs table under the panes), screens.py, model.py (build_rows), work_model.py (pure runs reducer), control_plane.tcss
   commands/ run.py zellij.py wt.py status.py task.py handoff.py diff.py rebase.py merge.py config_cmd.py completion.py doctor.py
@@ -194,6 +210,8 @@ hive_cli/
             work_backlog.py work next|loop (lazy string targets on work_app; `help=` carries the full text)
             work_tab.py    work follow: a ticket tab's step pane (lazy string target on work_app)
             work_watch.py  work watch: one line per run event (lazy string target on work_app)
+            work_resume.py work resume: restore tabs in a mux (work_restore), else or --headless run here
+                           (work_control.resume_all) (lazy string target on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

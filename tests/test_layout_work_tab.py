@@ -17,6 +17,10 @@ def test_tab_name_keeps_a_short_title_whole():
     assert work_tab.tab_name("12", "Add greeting") == "#12 Add greeting"
 
 
+def test_ticket_tab_may_open_unfocused():
+    assert work_tab.ticket_tab("#1 A", ["c"], "/wt", focus=False).focus is False
+
+
 def test_ticket_tab_has_one_focused_coordinator_pane():
     spec = work_tab.ticket_tab("#1 Add greeting", ["claude", "x"], "/wt")
     assert spec.name == "#1 Add greeting"

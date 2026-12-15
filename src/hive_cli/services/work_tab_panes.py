@@ -2,7 +2,9 @@
 
 - The interactive step's pane (`step_pane_argv`): Claude on the step's
   prompt, in a clean environment that names the take, so a plain `hive
-  work done` there finishes the take (`work_chat.finish`).
+  work done` there finishes the take (`work_chat.finish`). Its take's
+  claim records the pane's session (`pane_marks`), so `hive work resume`
+  reopens it on that session (`resume_pane_argv`).
 - Viewer panes (`Viewers`): an in-tab run serves its agents' events on a
   small socket (`FollowServer`, op `follow`), and each agent step gets an
   unfocused pane running `hive work follow <ref> --step <path>`, which
@@ -17,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import queue
 import threading
-import uuid
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -29,7 +30,7 @@ from ..core import paths
 from ..core.errors import HiveError
 from ..state import client
 from ..state.server import PING_AFTER_S, Connection, JsonLineServer
-from . import work_events
+from . import work_events, work_local
 
 KEEP = 200  # messages kept per step for a viewer that connects late
 PANE_AGENT = "claude"  # `take` renders for Claude; `finish` records claude
@@ -41,15 +42,32 @@ PANE_NOTE = (
 )
 
 
-def step_pane_argv(taken: Any, parent_env: Mapping[str, str]) -> list[str]:
-    """`/usr/bin/env -i K=V… claude …`: the allowlisted environment (no
-    login grants, no step names) plus the take's names, then Claude on the
-    step's prompt in a new session."""
+# Claim.extra keys of a tab pane's take: what `hive work resume` reopens.
+PANE_SESSION = "pane_session"  # the pane's Claude session
+MUX_SESSION = "mux_session"  # the multiplexer session the pane opened in
+BOOT = "boot"  # `boot_mark()` when it opened
+
+
+def boot_mark() -> str | None:
+    """When this host booted, as `ps` prints a start time: pid 1's (launchd,
+    init). A pane take stamped with another mark is from before a reboot.
+    None when `ps` cannot tell."""
+    return work_local.process_started(1)
+
+
+def pane_marks(session: str, mux_session: str, boot: str) -> dict[str, str]:
+    return {PANE_SESSION: session, MUX_SESSION: mux_session, BOOT: boot}
+
+
+def pane_env(
+    ticket: str, take_id: str, session: str, parent_env: Mapping[str, str]
+) -> dict[str, str]:
+    """The allowlisted environment (no login grants, no step names) plus
+    the take's names."""
     runner = agent_runners.RUNNERS[PANE_AGENT]
-    session = str(uuid.uuid4())
     extra = {
-        "HIVE_TAKE_TICKET": taken.ticket,
-        "HIVE_TAKE_ID": taken.take_id,
+        "HIVE_TAKE_TICKET": ticket,
+        "HIVE_TAKE_ID": take_id,
         "HIVE_TAKE_SESSION": session,
     }
     # Where the pane's `hive work done` tells the session (run events).
@@ -58,9 +76,38 @@ def step_pane_argv(taken: Any, parent_env: Mapping[str, str]) -> list[str]:
     parent = {k: v for k, v in parent_env.items() if not k.startswith("HIVE_WORK_")}
     env = runner.filter_env(clean_env(parent, runner.env_allow, extra))
     env.setdefault("TERM", "xterm-256color")
-    req = StepRequest(taken.worktree, taken.prompt + PANE_NOTE, session_id=session)
+    return env
+
+
+def _env_argv(env: Mapping[str, str], argv: list[str]) -> list[str]:
     pairs = [f"{k}={v}" for k, v in sorted(env.items())]
-    return ["/usr/bin/env", "-i", *pairs, *runner.interactive_argv(req)]
+    return ["/usr/bin/env", "-i", *pairs, *argv]
+
+
+def step_pane_argv(
+    taken: Any, parent_env: Mapping[str, str], session: str
+) -> list[str]:
+    """`/usr/bin/env -i K=V… claude …`: `pane_env`, then Claude on the
+    step's prompt in a new session, `session`."""
+    runner = agent_runners.RUNNERS[PANE_AGENT]
+    env = pane_env(taken.ticket, taken.take_id, session, parent_env)
+    req = StepRequest(taken.worktree, taken.prompt + PANE_NOTE, session_id=session)
+    return _env_argv(env, runner.interactive_argv(req))
+
+
+def resume_pane_argv(
+    ticket: str,
+    take_id: str,
+    session: str,
+    worktree: Path,
+    parent_env: Mapping[str, str],
+) -> list[str]:
+    """The same pane on its saved session: the same env and flags, `claude
+    --resume <session>`, no message (the user drives the chat)."""
+    runner = agent_runners.RUNNERS[PANE_AGENT]
+    env = pane_env(ticket, take_id, session, parent_env)
+    req = StepRequest(worktree, "")
+    return _env_argv(env, runner.resume_argv(req, session, None, headless=False))
 
 
 def follow_sock(main_repo: Path, ref: str) -> Path:

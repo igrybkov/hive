@@ -85,6 +85,17 @@ hands off to Claude."""
 work_app.command(
     "hive_cli.commands.work_tab:coordinator", name="coordinator", help=_COORDINATOR
 )
+_RESUME = """Continue every run in flight.
+
+Inside Zellij or tmux, reopens each in-flight ticket's tab in its
+worktree, without taking focus: the coordinator, which continues the
+run, and a step pane that waited for you, on its own Claude session.
+Tickets paused on a question get their tab too. Elsewhere, on the s3
+store, or with --headless, runs them here one after another,
+interactive steps too; paused, stopped, failed and needs-human runs
+wait for you. With --source github: origin's issues, and also
+needs-input ones whose question has a settled reply."""
+work_app.command("hive_cli.commands.work_resume:resume", name="resume", help=_RESUME)
 _WATCH = "Print a ticket's run events, one line each, as they happen."
 work_app.command("hive_cli.commands.work_watch:watch", name="watch", help=_WATCH)
 
@@ -519,41 +530,6 @@ def approve(ticket: str) -> None:
     done = ", ".join(approved) or "nothing (the run moved on meanwhile)"
     sys.stdout.write(f"Approved: {done}\n")
     _report(report)
-
-
-_Source = Annotated[
-    str | None,
-    Parameter(help="Ticket source: local (default) or github (origin's issues)."),
-]
-
-
-@work_app.command(name="resume")
-def resume(*, source: _Source = None) -> None:
-    """Continue every run in flight, one after another.
-
-    Picks in-progress tickets whose runner is gone (a crash or a reboot) and
-    runs them headless, interactive steps too. Paused, stopped, failed and
-    needs-human runs wait for you. With --source github: origin's issues,
-    and also needs-input ones whose question has a settled reply.
-    """
-    from ..services import work_control
-
-    root = _need_repo("hive work resume")
-    # Headless: reopening tabs after a reboot is Phase 7 (ticket 9). Nobody
-    # watches a recovered run, so an interactive step must not pause it
-    # out of in-progress.
-    shared = _options(headless=True)
-    try:
-        with _stoppable(shared, drain=True):
-            items = work_control.resume_all(root, lambda: shared, source=source)
-    except HiveError as exc:
-        _fail(exc)
-    sys.stdout.write(work_views.resumed(items, cwd=Path.cwd()))
-    if any(
-        i.error or (i.report and i.report.finished in ("failed", "needs-human"))
-        for i in items
-    ):
-        sys.exit(1)
 
 
 @work_app.command(name="attach")

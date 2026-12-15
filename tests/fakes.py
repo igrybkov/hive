@@ -31,6 +31,10 @@ class FakeMux:
         self._rec("session_exists", s)
         return s == self._session
 
+    def session_live(self, s):
+        self._rec("session_live", s)
+        return s == self._session
+
     def attach_argv(self, s, layout):
         return ["fake-attach", s, layout or ""]
 

@@ -153,6 +153,12 @@ class GitHubClaims:
         live = self._live(self._all())
         return live[0][1] if live else None
 
+    def held(self) -> Claim | None:
+        """The claim that holds the ticket, live or not (a crashed runner's,
+        an expired take's): `read()` shows only live ones."""
+        held = self._holder(self._all())
+        return held[1] if held else None
+
     def _find(self, owner: str) -> int | None:
         """The newest claim comment of `owner` that no claim replaced,
         expired ones too: an expired claim of ours is still ours to end."""
