@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.21.0 (2026-12-15)
+
+### Features
+
+- **work**: Per-ticket tab with a coordinator pane, interactive steps and step viewers in panes
+  ([#42](https://github.com/igrybkov/hive/pull/42),
+  [`5cfb03b`](https://github.com/igrybkov/hive/commit/5cfb03bcf77634e3d30acbbe05dd3c2653a0b07a))
+
+
 ## v0.20.0 (2026-12-15)
 
 ### Features
