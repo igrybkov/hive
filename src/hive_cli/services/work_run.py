@@ -488,7 +488,7 @@ def _run_batch(
 ) -> engine.Next | None:
     """Run steps at once, commit their changes once, store one artifact each.
     A Next when the run ends here (work_publish.publish)."""
-    backoff = engine.backoff([(r.path, r.round) for r in runs], [a.meta for a in found])
+    backoff = work_limits.backoff(runs, found, opts)
     if backoff:
         with beat:
             _sleep(opts, backoff)

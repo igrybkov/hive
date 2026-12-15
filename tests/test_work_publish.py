@@ -165,6 +165,26 @@ class _Forge:
             raise outcome
 
 
+def test_commit_retry_progress_shows_gits_error(tmp_path, monkeypatch):
+    real = (
+        "ruff (legacy alias)....Passed\nruff format....Passed\n"
+        "error: 1Password: agent returned an error\n\n"
+        "fatal: failed to write commit object\n"
+    )
+    tries = iter([real, None])
+    monkeypatch.setattr(work_commits, "commit_changes", lambda wt, msg: next(tries))
+    monkeypatch.setattr(work_restart, "tree_stamp", lambda wt: "t")
+    lines: list[str] = []
+    p = _publisher(tmp_path, lines=lines)
+    assert (
+        work_publish.publish(p, [(_art("a"), None)], work_publish.Marks(1, {})) is None
+    )
+    assert (
+        "  commit failed (1Password: agent returned an error / failed to write "
+        "commit object); trying again in 30s"
+    ) in lines
+
+
 def _no_commit(monkeypatch):
     monkeypatch.setattr(work_commits, "commit_changes", lambda wt, msg: None)
     monkeypatch.setattr(work_restart, "tree_stamp", lambda wt: "t")
