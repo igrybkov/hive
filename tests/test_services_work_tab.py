@@ -320,3 +320,115 @@ def test_no_tab_for_a_gitea_ticket(mux):
     assert work_tab.mode("gitea:acme/widgets#7", {}) == "off"
     assert work_tab.blocked("local:1") is None
     assert work_tab.mode("local:1", {}) == "open"
+
+
+# ---------------------------------------------------------------------------
+# --workflow
+# ---------------------------------------------------------------------------
+
+
+def test_coordinator_argv_appends_the_workflow(tmp_path):
+    argv = work_tab.coordinator_argv("local:1", tmp_path, "/opt/hive", "bugfix")
+    assert argv == [
+        *work_tab.coordinator_argv("local:1", tmp_path, "/opt/hive"),
+        "--workflow",
+        "bugfix",
+    ]
+
+
+def test_claude_argv_passes_the_workflow_in_the_prompt():
+    argv = work_tab.claude_argv("local:1", "bugfix")
+    assert argv[-2:] == ["--", "/hive:hive-workflow continue local:1 --workflow bugfix"]
+    assert work_tab.claude_argv("local:1", None) == work_tab.claude_argv("local:1")
+
+
+def test_open_tab_with_a_workflow_creates_the_tab_with_the_flag(repo, mux):
+    work_tab.open_tab("local:1", repo, workflow="bugfix")
+    [call] = mux.named("new_tab")
+    [pane] = call[1][0].panes
+    assert pane.command[-2:] == ("--workflow", "bugfix")
+
+
+def test_open_tab_finds_a_coordinator_started_with_a_workflow(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    command = " ".join(
+        work_tab.coordinator_argv("local:1", repo, "/bin/hive", "bugfix")
+    )
+    mux.panes = [_pane("8", "t7", command=command, cwd="")]
+    assert work_tab.open_tab("local:1", repo).action == "focused"
+
+
+def test_open_tab_with_a_workflow_and_a_live_coordinator_focuses_and_warns(repo, mux):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="")]
+    lines: list[str] = []
+    opened = work_tab.open_tab("local:1", repo, progress=lines.append, workflow="x")
+    assert opened.action == "focused"
+    assert lines[-1] == (
+        "warning: the tab's coordinator is running already: "
+        "workflow x was not passed to it"
+    )
+
+
+# ---------------------------------------------------------------------------
+# open_pane
+# ---------------------------------------------------------------------------
+
+
+def test_open_pane_into_the_ticket_tab_with_the_marker(repo, mux, tmp_path):
+    mux.tabs = [TabInfo("t7", "#1 Add greeting", False)]
+    mux.panes = [_pane("8", "t7", command=_coord(repo), cwd="")]
+    where = work_tab.open_pane(
+        "local:1", repo, ["/opt/hive", "work", "answer", "local:1", "pg"],
+        name="answer local:1", wt=tmp_path, marker=True,
+    )  # fmt: skip
+    assert where == "ticket"
+    [call] = mux.named("new_pane")
+    assert call[1][0] == (
+        "/usr/bin/env", "HIVE_TICKET_TAB=local:1",
+        "/opt/hive", "work", "answer", "local:1", "pg",
+    )  # fmt: skip
+    assert call[2]["tab_id"] == "t7" and call[2]["focus"] is True
+    assert call[2]["cwd"] == str(tmp_path) and call[2]["name"] == "answer local:1"
+    assert not mux.named("new_tab")
+
+
+def test_open_pane_into_the_current_tab_when_no_ticket_tab(repo, mux, tmp_path):
+    where = work_tab.open_pane(
+        "local:1", repo, ["hive", "work", "show", "local:1"], name="show",
+        wt=tmp_path / "gone", marker=True,
+    )  # fmt: skip
+    assert where == "current"
+    [call] = mux.named("new_pane")
+    assert call[1][0] == ("hive", "work", "show", "local:1")
+    assert call[2]["tab_id"] is None and call[2]["cwd"] == str(repo)
+    assert not mux.named("new_tab")
+    assert call[2]["close_on_exit"] is False
+
+
+def test_open_pane_can_close_with_its_command(repo, mux):
+    work_tab.open_pane("local:1", repo, ["hive"], name="x", close_on_exit=True)
+    [call] = mux.named("new_pane")
+    assert call[2]["close_on_exit"] is True
+
+
+def test_open_pane_outside_a_session_raises(repo, monkeypatch):
+    from hive_cli.core.errors import HiveError
+
+    monkeypatch.setattr("hive_cli.mux.get_mux", lambda backend=None: None)
+    with pytest.raises(HiveError):
+        work_tab.open_pane("local:1", repo, ["hive"], name="x")
+
+
+def test_open_pane_raises_when_the_mux_refuses(repo, mux, monkeypatch):
+    from hive_cli.core.errors import HiveError
+
+    monkeypatch.setattr(mux, "new_pane", lambda argv, **kw: None)
+    with pytest.raises(HiveError, match="could not open a pane"):
+        work_tab.open_pane("local:1", repo, ["hive"], name="x")
+
+
+def test_ticket_id_of():
+    assert work_tab.ticket_id_of("local:7") == "7"
+    assert work_tab.ticket_id_of("gh:o/r#12") == "12"
+    assert work_tab.ticket_id_of("#12") == "12"

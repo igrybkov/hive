@@ -338,6 +338,62 @@ otherwise nothing is deleted. When the issue's claim cannot be read, the
 delete is refused unless you pass `--force`. The picker's delete (`^D`)
 asks the same way.
 
+#### Picker keys
+
+The picker (`hive wt`, `hive wt ensure`, `hive run -w=-`) lists the main
+repo, worktrees, plain branches, GitHub issues and local `hive work`
+tickets. It paints at once; git summaries, branches, issues and run badges
+arrive after.
+
+| Key | Action |
+|---|---|
+| `↑` `↓` / `^N` | Move |
+| `Enter` | Open the item. On an issue or a local ticket: create its branch and worktree |
+| `^O` | Open in an editor (branches and worktrees only) |
+| `^D` | Delete the worktree (branches and worktrees only) |
+| `^A` | Pick the agent |
+| `^S` | Toggle skip-permissions |
+| `^W` | Pick the workdir |
+| `^P` | Pick the config profile |
+| `^R` | The `hive work` menu for the selected item |
+| `Esc` | New branch |
+| `^C` | Quit |
+
+`^R` offers what fits the item's ticket. A worktree or branch maps to its
+ticket by its branch prefix (`local-7-…`, `gh-12-…`).
+
+| Action | Offered when |
+|---|---|
+| start work | The ticket has no run yet. Pick a workflow, or `auto` (the label mapping decides) |
+| answer | The run waits on a question (the newest one, answered with its own `--step`; `hive work answer --step` answers the others) |
+| open the ticket tab | In Zellij or tmux, and the ticket tab works there |
+| attach | A step's artifact names an agent session |
+| show artifacts | The ticket has a run |
+| stop | A runner on this host holds the run (asks first) |
+
+Inside Zellij or tmux, start work and open the ticket tab open the tab
+(`hive work coordinator --workflow` carries the picked workflow), and
+show, attach and answer open a pane in the ticket's tab, or in the
+current tab when the ticket has no tab. The show and answer panes wait for
+Enter after their command ends, then close. `hive work attach --exec`
+gives the agent its own environment allowlist, as a step gets: no forge
+tokens, cloud keys or other agents' logins from the pane's environment. Elsewhere, and on the s3 store or
+for Gitea tickets, the menu prints the command to run. Stop always runs
+at once.
+
+**Badges.** An item with a run shows `<workflow>: <state>/<step>` (for a live run, the steps its claim
+names) and a marker: `▶` running, `✎ chat` taken into a chat, `? needs-input`,
+`needs-human`, `✗ failed`, `PR ready`. Badges come from local files only:
+the work folder, claim files, run folders (`runs/gh-<owner>--<repo>-<N>`
+for GitHub tickets), a forge store's mirror in the worktree, and runner
+stop sockets. They never call GitHub, so a GitHub badge knows no labels
+and no issue claims: it shows `▶` only for a runner on this host.
+
+**Local tickets** that are not done and have no branch yet appear after
+the GitHub issues as `🎫 local:7: <title>`. Enter creates the ticket's
+branch (`local-7-<slug>`, the one `hive work` uses) and starts a plain
+agent there. Use `^R` to start a `hive work` run instead.
+
 ### `hive wt exec`
 
 Execute arbitrary commands in worktrees with optional restart loop — also
@@ -1257,6 +1313,12 @@ runs in the current pane.
 A workflow without states still pauses at an interactive step. The
 coordinator offers `hive work approve`, `hive work attach` or
 `--headless`.
+
+`hive work coordinator <ticket> --repo <repo> --workflow <name>` starts
+the coordinator with a workflow: the skill passes `--workflow <name>` to
+the first `hive work <ticket>` only. The picker's `^R` (see `hive wt`)
+opens the tab this way. If the tab's coordinator runs already, it gets
+focus and the workflow is not passed (a warning says so).
 
 **After a reboot**, or after the multiplexer session closed, run
 `hive work resume` inside Zellij or tmux. Each ticket that is

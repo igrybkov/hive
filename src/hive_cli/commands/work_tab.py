@@ -58,6 +58,12 @@ def coordinator(
     ticket: str,
     *,
     repo: Annotated[Path, Parameter(help="The ticket's main repo (names the tab).")],
+    workflow: Annotated[
+        str | None,
+        Parameter(
+            help="Start the run with this workflow (the first `hive work` only)."
+        ),
+    ] = None,
 ) -> None:
     """Start the ticket tab's coordinator: Claude with hive's plugin.
 
@@ -73,7 +79,7 @@ def coordinator(
     from ..services import work_tab
 
     del repo  # it only tells this repo's coordinator pane from another's
-    argv = work_tab.claude_argv(ticket)
+    argv = work_tab.claude_argv(ticket, workflow)
     env = work_tab.coordinator_env(ticket, os.environ)
     try:
         os.execvpe(argv[0], argv, env)

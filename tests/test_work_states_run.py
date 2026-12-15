@@ -265,6 +265,25 @@ def test_a_question_in_a_state_is_answered_and_resumed(repo):
     assert "yes" in _prompt(resumed)
 
 
+def test_the_pickers_question_step_answers_a_states_question(repo):
+    """Ctrl+R's answer passes the badge's `--step`: a states run stores
+    `planning@1/planning`, and the answer takes the pipeline path."""
+    import threading
+
+    from hive_cli.services import work_runs
+
+    agent = FakeAgent(verdicts={"planning": "ask"})
+    _run(repo, agent)
+    badge = work_runs.picker_view(repo, [], threading.Event()).badge("local:1")
+    assert badge.marker == "needs-input"
+    agent.verdicts = {}
+    step = badge.question_step
+    report = work_control.answer(
+        "local:1", "yes", repo, _opts(agent, "review"), step=step
+    )
+    assert report.state == "review"
+
+
 def test_no_question_waits_at_a_human_state(repo):
     _run(repo, FakeAgent())
     with pytest.raises(HiveError, match="no question is waiting"):

@@ -10,7 +10,6 @@ holds never blocks a local delete, and a stale claim does not count.
 from __future__ import annotations
 
 import os
-import re
 import signal
 import socket
 import time
@@ -19,20 +18,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core import paths
 from ..core.errors import HiveError
-from ..work import render
 from . import (
     work_chat,
     work_control,
     work_github,
     work_github_claims,
     work_local,
+    work_runs,
     work_sources,
     work_stops,
 )
 
-_GH_BRANCH = re.compile(r"^gh-(\d+)-")
 WAIT_STEP = 0.2
 
 
@@ -58,14 +55,12 @@ def ticket_of_branch(branch: str, main_repo: Path) -> str | None:
     """The ticket a branch belongs to: `gh-<n>-…` is origin's issue n, a
     local ticket's prefix names it. Scoped `gh-<repo>-<n>-` branches are
     not mapped."""
-    if match := _GH_BRANCH.match(branch):
+    if work_runs.GH_BRANCH.match(branch):
         origin = work_sources.origin_repo(main_repo)
-        return f"gh:{origin}#{match[1]}" if origin else None
+        return work_runs.ref_of_branch(branch, origin, ())
     _, tickets = work_sources.local_sources(main_repo)
-    for ticket in tickets.list():
-        if branch.startswith(render.branch_prefix("local", ticket.id)):
-            return ticket.ref
-    return None
+    prefixes = work_runs.local_prefixes(tickets.list())
+    return work_runs.ref_of_branch(branch, None, prefixes)
 
 
 def _elsewhere(claim: Any, worktree: Path) -> bool:
@@ -113,13 +108,9 @@ def _github(ref: str, branch: str, main_repo: Path, worktree: Path) -> ActiveRun
     """A runner that answers on its stop socket (no network); else the
     issue's claim: a chat's take on this host (a pane's interactive step
     has no stop socket), or a runner no socket confirms."""
-    folder = paths.hive_runtime_dir() / "work"
-    for sock in sorted(folder.glob("*.sock")) if folder.is_dir() else ():
-        if sock.name.startswith("tab-"):
-            continue
-        found = work_stops.runner_of(sock.stem)
-        if found and found[0].casefold() == ref.casefold():
-            return ActiveRun(ref, branch, "", found[1], None)
+    pid = work_stops.local_runners().get(ref.casefold())
+    if pid is not None:
+        return ActiveRun(ref, branch, "", pid, None)
     try:
         claims = github_claims(ref, main_repo)
         return _of_claim(ref, branch, claims, worktree, confirmed=False)

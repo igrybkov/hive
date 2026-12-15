@@ -207,6 +207,33 @@ class TestAttach:
         assert result.output.startswith("cd ")
         assert "claude --resume sess-implement" in result.output
 
+    @pytest.mark.parametrize("agent", ["claude", "codex", "copilot"])
+    def test_exec_hands_the_agent_its_own_allowlist(self, repo, monkeypatch, agent):
+        """A Ctrl+R attach pane has the multiplexer server's environment:
+        the agent gets its own allowlist, as a step does."""
+        _flow(repo, ASK_FLOW.replace("AGENT", agent))
+        work_run.run("local:1", repo, _opts(AskingAgent({"implement"}), workflow="t"))
+        calls = []
+        monkeypatch.setattr("hive_cli.commands.work.os.chdir", lambda path: None)
+        monkeypatch.setattr(
+            "hive_cli.commands.work.os.execvpe",
+            lambda file, argv, env: calls.append((file, argv, env)),
+        )
+        foreign = {
+            "GH_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "HIVE_GITEA_TOKEN",
+            "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY",
+            "OPENAI_API_KEY", "HIVE_WORK_STEP", "CLAUDECODE", "SOME_SECRET",
+        }  # fmt: skip
+        for name in foreign:
+            monkeypatch.setenv(name, "t")
+        args = ["work", "attach", "local:1", "--exec"]
+        result = CycloptsTestRunner().invoke(app, args)
+        assert result.exit_code == 0, result.output
+        [(_file, argv, env)] = calls
+        assert argv[0] == agent
+        assert "PATH" in env and "HOME" in env
+        assert not foreign & set(env)
+
     def test_works_when_the_workflow_is_gone(self, repo):
         _flow(repo, ASK_FLOW.replace("AGENT", "claude"))
         work_run.run("local:1", repo, _opts(FakeAgent(), workflow="t"))

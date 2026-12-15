@@ -1,11 +1,13 @@
 """Interactive worktree/branch picker for agent workflows (`hive wt cd`/`ensure`).
 
 `pick_worktree` paints the picker from `worktree_items.first_paint` (one
-spawn) and hands `fuzzy_select` two refiners that run off the event loop:
+spawn) and hands `fuzzy_select` refiners that run off the event loop:
 `refine_git` (throttled `git fetch`, per-worktree summaries, the branch
-list) and `refine_issues` (cached GitHub issues). Each returns the full item
+list), `refine_issues` (cached GitHub issues) and `refine_runs` (`hive work`
+badges and local tickets, from local files). Each returns the full item
 list for the picker to merge in place, or None for "no change", and stops as
-soon as its `cancel` event is set.
+soon as its `cancel` event is set. Ctrl+R opens the work menu
+(./work_menu.py) on the selected item.
 
 Moved from commands/wt.py (A0 wt.py pass): `pick_worktree` is the old
 `_interactive_ensure`, split by pure extraction into the helpers below.
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +54,10 @@ from .worktree_items import (
     ACTION_ISSUE_PREFIX,
     ACTION_NEW_BRANCH,
     ACTION_OPEN_IN_EDITOR_PREFIX,
+    ACTION_TICKET_PREFIX,
     ACTION_TOGGLE_SKIP_PERMISSIONS,
+    ACTION_WORK_PREFIX,
+    SENTINEL_PREFIXES,
     PickerItems,
     first_paint,
 )
@@ -68,6 +74,7 @@ __all__ = [
     "pick_worktree",
     "refine_git",
     "refine_issues",
+    "refine_runs",
 ]
 
 
@@ -112,6 +119,26 @@ def refine_issues(
         return None
     sections.issues = found
     return sections.compose()[0]
+
+
+def refine_runs(
+    main_repo: Path, sections: PickerItems, cancel: threading.Event
+) -> list[FuzzyItem] | None:
+    """Add `hive work` badges and local tickets (local files only); None
+    keeps the list."""
+    from ...services import work_runs  # not on the first paint's import path
+
+    pairs = [(wt.branch, wt.path) for wt in sections.worktrees if not wt.is_main]
+    found = work_runs.picker_view(main_repo, pairs, cancel)
+    if found is None or cancel.is_set():
+        return None
+    sections.runs = found
+    return sections.compose()[0]
+
+
+def _value_key(prefix: str) -> Callable[[str], str | None]:
+    """^D and ^O: stay in the picker on issue and ticket items (no branch)."""
+    return lambda v: None if v.startswith(SENTINEL_PREFIXES) else f"{prefix}{v}"
 
 
 @dataclass
@@ -177,6 +204,28 @@ def _handle_issue_selection(
     result = flows.issue_branch_flow(issue_number, issue_title, main_repo, agent_num)
     if result:
         return True, (result, Path(result).name)
+    return False, None
+
+
+def _handle_ticket_selection(
+    selected: str, main_repo: Path, agent_num: int, sections: PickerItems | None
+) -> tuple[bool, tuple[str, str] | None]:
+    """A local ticket: create the worktree of the branch `hive work` would
+    use (one that starts with the ticket's prefix, else a new name)."""
+    from ...services import work_sources
+
+    ref = selected.removeprefix(ACTION_TICKET_PREFIX)
+    runs = sections.runs if sections else None
+    entry = next((t for t in runs.tickets if t.ref == ref), None) if runs else None
+    if entry is None:
+        warn(f"{ref} is not in the ticket list any more")
+        return False, None
+    branch = work_sources.ticket_branch(
+        "local", entry.ref, entry.id, entry.title, main_repo
+    )
+    result = flows.create_worktree_flow(branch, main_repo, agent_num)
+    if result:
+        return True, (result, branch)
     return False, None
 
 
@@ -246,6 +295,7 @@ def _handle_picker_selection(
     agent_num: int,
     rt: RuntimeSettings,
     state: _PickerState,
+    sections: PickerItems | None = None,
 ) -> tuple[bool, tuple[str, str] | None]:
     """Handle one fuzzy_select result from the worktree/branch picker.
 
@@ -267,19 +317,36 @@ def _handle_picker_selection(
     if _handle_context_action(selected, rt, state):
         return False, None
 
-    if selected.startswith(ACTION_DELETE_PREFIX):
-        branch_to_delete = selected[len(ACTION_DELETE_PREFIX) :]
-        flows.delete_worktree_flow(branch_to_delete, main_repo)
-        return False, None
+    routed = _route_prefixed(selected, main_repo, agent_num, state, sections)
+    if routed is not None:
+        return routed
+    return _handle_branch_selection(selected, main_repo, agent_num)
 
+
+def _route_prefixed(
+    selected: str,
+    main_repo: Path,
+    agent_num: int,
+    state: _PickerState,
+    sections: PickerItems | None,
+) -> tuple[bool, tuple[str, str] | None] | None:
+    """The result for a prefixed (action) value; None for a plain branch."""
+    if selected.startswith(ACTION_DELETE_PREFIX):
+        flows.delete_worktree_flow(selected[len(ACTION_DELETE_PREFIX) :], main_repo)
+        return False, None
     if selected.startswith(ACTION_OPEN_IN_EDITOR_PREFIX):
         _handle_open_in_editor(selected, main_repo, agent_num, state)
         return False, None
+    if selected.startswith(ACTION_WORK_PREFIX):
+        from . import work_menu  # prompt-heavy, and only on ^R
 
+        work_menu.run(selected.removeprefix(ACTION_WORK_PREFIX), main_repo, sections)
+        return False, None
+    if selected.startswith(ACTION_TICKET_PREFIX):
+        return _handle_ticket_selection(selected, main_repo, agent_num, sections)
     if selected.startswith(ACTION_ISSUE_PREFIX):
         return _handle_issue_selection(selected, main_repo, agent_num)
-
-    return _handle_branch_selection(selected, main_repo, agent_num)
+    return None
 
 
 def _resolve_auto_select(auto_select_branch: str | None, main_repo: Path) -> str | None:
@@ -300,6 +367,21 @@ def _build_header(agent_num: int, state: _PickerState, rt: RuntimeSettings) -> s
         f"Agent {agent_num} [{state.selected_agent}]{skip_perms_tag}"
         f"{workdir_tag}{profile_tag}"
         f" - Select worktree or branch"
+    )
+
+
+def _build_hint(skip_permissions: bool) -> str:
+    skip_perms_indicator = "ON" if skip_permissions else "OFF"
+    return (
+        "</dim><b>↑↓</b><dim> nav  </dim><b>Enter</b><dim> open  "
+        "</dim><b>^O</b><dim> editor  </dim><b>^D</b><dim> del  "
+        "</dim><b>^A</b><dim> agent  "
+        f"</dim><b>^S</b><dim> skip-perms:{skip_perms_indicator}  "
+        "</dim><b>^W</b><dim> workdir  "
+        "</dim><b>^P</b><dim> profile  "
+        "</dim><b>^R</b><dim> work  "
+        "</dim><b>Esc</b><dim> new  "
+        "</dim><b>^C</b><dim> quit"
     )
 
 
@@ -351,27 +433,19 @@ def pick_worktree(
         refiners = (
             functools.partial(refine_git, main_repo, sections),
             functools.partial(refine_issues, main_repo, sections),
+            functools.partial(refine_runs, main_repo, sections),
         )
 
-        skip_perms_indicator = "ON" if state.skip_permissions else "OFF"
         selected = fuzzy_select(
             items=items,
             prompt_text=">",
             header=_build_header(agent_num, state, rt),
-            hint=(
-                "</dim><b>↑↓</b><dim> nav  </dim><b>Enter</b><dim> open  "
-                "</dim><b>^O</b><dim> editor  </dim><b>^D</b><dim> del  "
-                "</dim><b>^A</b><dim> agent  "
-                f"</dim><b>^S</b><dim> skip-perms:{skip_perms_indicator}  "
-                "</dim><b>^W</b><dim> workdir  "
-                "</dim><b>^P</b><dim> profile  "
-                "</dim><b>Esc</b><dim> new  "
-                "</dim><b>^C</b><dim> quit"
-            ),
+            hint=_build_hint(state.skip_permissions),
             initial_selection=initial_selection,
             on_escape=lambda: ACTION_NEW_BRANCH,
-            on_tab=lambda branch: f"{ACTION_DELETE_PREFIX}{branch}",
-            on_shift_enter=lambda branch: f"{ACTION_OPEN_IN_EDITOR_PREFIX}{branch}",
+            on_tab=_value_key(ACTION_DELETE_PREFIX),
+            on_shift_enter=_value_key(ACTION_OPEN_IN_EDITOR_PREFIX),
+            extra_keys={"c-r": lambda value: f"{ACTION_WORK_PREFIX}{value}"},
             on_ctrl_a=lambda: ACTION_CHANGE_AGENT,
             on_ctrl_s=lambda: ACTION_TOGGLE_SKIP_PERMISSIONS,
             on_ctrl_w=lambda: ACTION_CHANGE_WORKDIR,
@@ -387,7 +461,12 @@ def pick_worktree(
             return None
 
         done, result = _handle_picker_selection(
-            selected, main_repo=main_repo, agent_num=agent_num, rt=rt, state=state
+            selected,
+            main_repo=main_repo,
+            agent_num=agent_num,
+            rt=rt,
+            state=state,
+            sections=sections,
         )
         if done:
             return result

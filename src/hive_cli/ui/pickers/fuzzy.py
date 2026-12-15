@@ -14,7 +14,7 @@ import math
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from prompt_toolkit import Application
@@ -394,6 +394,7 @@ def fuzzy_select(
     on_ctrl_s: Callable[[], str | None] | None = None,
     on_ctrl_w: Callable[[], str | None] | None = None,
     on_ctrl_p: Callable[[], str | None] | None = None,
+    extra_keys: Mapping[str, Callable[[str], str | None]] | None = None,
     refiners: Sequence[Refiner] = (),
     input: Input | None = None,
     output: Output | None = None,
@@ -422,6 +423,7 @@ def fuzzy_select(
         on_ctrl_p: Callback when Ctrl+P is pressed (profile selection).
             If returns a string, use as result. If returns None, stay in picker.
             Note: Ctrl+P is no longer bound to up-navigation; use ↑ instead.
+        extra_keys: {key: callback(value)} for more keys (as on_tab).
         refiners: Callables `(cancel) -> list[FuzzyItem] | None`, each run off
             the event loop right after the first paint; a returned list is
             merged in place (positions kept, new items appended), None means
@@ -464,6 +466,8 @@ def fuzzy_select(
     kb.add("c-s")(_make_no_arg_handler(state, on_ctrl_s))
     kb.add("c-w")(_make_no_arg_handler(state, on_ctrl_w))
     kb.add("c-p")(_make_no_arg_handler(state, on_ctrl_p))
+    for key, callback in (extra_keys or {}).items():
+        kb.add(key)(_make_value_handler(state, callback))
     kb.add("up")(_make_move_handler(state, -1))
     move_down = _make_move_handler(state, 1)
     kb.add("c-n")(move_down)

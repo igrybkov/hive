@@ -478,6 +478,24 @@ def attach(
     return Attach(run.ticket.ref, meta.step, meta.agent, meta.session_id, wt, argv)
 
 
+def attach_env(agent: str, parent: Mapping[str, str]) -> dict[str, str]:
+    """The environment `hive work attach --exec` gives `agent`: its own
+    allowlist and filter, as a step gets, plus its configured login names.
+    No forge or cloud key, no other agent's login, no step's names (a
+    Ctrl+R pane has its multiplexer server's environment)."""
+    from ..agents.runner import clean_env
+    from . import work_checks
+
+    runner = agent_runners.RUNNERS[agent]
+    own = {k: v for k, v in parent.items() if not k.startswith("HIVE_WORK_")}
+    allowed = clean_env(
+        own, runner.env_allow, grant=work_checks.auth_grants(runner.name)
+    )
+    env = runner.filter_env(allowed)
+    env.setdefault("TERM", "xterm-256color")
+    return env
+
+
 # ---------------------------------------------------------------------------
 # new
 # ---------------------------------------------------------------------------

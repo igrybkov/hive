@@ -369,6 +369,16 @@ def test_cli_coordinator_execs_claude_with_its_own_filtered_env(tmp_path, monkey
     assert not {"AWS_BEARER_TOKEN_BEDROCK", "CLAUDECODE", "GH_TOKEN"} & set(env)
 
 
+def test_cli_coordinator_passes_workflow_to_claude(tmp_path, monkeypatch):
+    calls = _exec_calls(monkeypatch)
+    args = ("coordinator", "local:1", "--repo", str(tmp_path), "--workflow", "bugfix")
+    result = _invoke(*args)
+    assert result.exit_code == 0, result.output
+    [(_file, argv, _env)] = calls
+    assert argv == work_tab.claude_argv("local:1", "bugfix")
+    assert argv[-1] == "/hive:hive-workflow continue local:1 --workflow bugfix"
+
+
 def test_cli_coordinator_reports_a_missing_claude(tmp_path, monkeypatch):
     def missing(file, argv, env):
         raise FileNotFoundError(2, "No such file or directory", file)

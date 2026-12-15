@@ -23,7 +23,9 @@ from hive_cli.core import paths
 from hive_cli.git import GitSummary
 from hive_cli.git.github import GitHubIssue
 from hive_cli.services.facts import ControlServer
+from hive_cli.services.work_runs import PickerRuns, RunBadge, TicketEntry
 from hive_cli.ui.console import info
+from hive_cli.ui.pickers import worktrees as picker
 from hive_cli.ui.pickers.worktree_items import ACTION_ISSUE_PREFIX, first_paint
 from hive_cli.ui.pickers.worktrees import (
     ACTION_TOGGLE_SKIP_PERMISSIONS,
@@ -294,3 +296,116 @@ class TestRefineIssues:
         items = refine_issues(temp_git_repo, sections, threading.Event())
 
         assert any("11" in i.text for i in items)
+
+
+# ---------------------------------------------------------------------------
+# `hive work` runs: refine_runs, ^R, local tickets
+# ---------------------------------------------------------------------------
+
+
+def _picker_runs(**kw) -> PickerRuns:
+    base = dict(
+        origin=None,
+        prefixes=(("local-7-", "local:7"),),
+        badges={"local:7": RunBadge("local:7", "dev", step="plan")},
+        tickets=(TicketEntry("local:7", "7", "Add greeting", "local-7-", "ready"),),
+    )
+    return PickerRuns(**{**base, **kw})
+
+
+class TestRefineRuns:
+    def test_adds_badges_and_tickets(self, tmp_path, mocker):
+        view = mocker.patch(
+            "hive_cli.services.work_runs.picker_view", return_value=_picker_runs()
+        )
+        sections, _i, _s = first_paint(tmp_path)
+        items = picker.refine_runs(tmp_path, sections, threading.Event())
+        assert items[-1].value == "__ticket__:local:7"
+        assert items[-1].meta == "dev: plan"
+        assert sections.runs is not None
+        assert view.call_args.args[1] == []  # main is not a worktree to badge
+
+    def test_none_when_there_is_nothing(self, tmp_path, mocker):
+        mocker.patch("hive_cli.services.work_runs.picker_view", return_value=None)
+        sections, _i, _s = first_paint(tmp_path)
+        assert picker.refine_runs(tmp_path, sections, threading.Event()) is None
+
+    def test_none_when_cancelled(self, tmp_path, mocker):
+        mocker.patch(
+            "hive_cli.services.work_runs.picker_view", return_value=_picker_runs()
+        )
+        sections, _i, _s = first_paint(tmp_path)
+        cancel = threading.Event()
+        cancel.set()
+        assert picker.refine_runs(tmp_path, sections, cancel) is None
+
+
+def _select(value, tmp_path, sections=None):
+    state = _PickerState(
+        selected_agent="claude", skip_permissions=False, preselect_branch=None
+    )
+    return picker._handle_picker_selection(
+        value,
+        main_repo=tmp_path,
+        agent_num=1,
+        rt=RuntimeSettings(),
+        state=state,
+        sections=sections,
+    )
+
+
+def test_ctrl_r_value_routes_to_the_work_menu(tmp_path, mocker):
+    from hive_cli.ui.pickers import work_menu
+
+    menu = mocker.patch.object(work_menu, "run")
+    sections, _i, _s = first_paint(tmp_path)
+    assert _select("__work__:feat", tmp_path, sections) == (False, None)
+    menu.assert_called_once_with("feat", tmp_path, sections)
+
+
+def test_enter_on_a_local_ticket_creates_its_ticket_branch(tmp_path, mocker):
+    create = mocker.patch.object(
+        picker.flows, "create_worktree_flow", return_value="/wt/x"
+    )
+    sections, _i, _s = first_paint(tmp_path)
+    sections.runs = _picker_runs()
+    assert _select("__ticket__:local:7", tmp_path, sections) == (
+        True,
+        ("/wt/x", "local-7-add-greeting"),
+    )
+    create.assert_called_once_with("local-7-add-greeting", tmp_path, 1)
+
+
+def test_enter_on_a_local_ticket_reuses_its_existing_branch(temp_git_repo, mocker):
+    """The branch list may not be loaded yet: Enter still finds the ticket's
+    branch, as `hive work` would, instead of making a second one."""
+    git("branch", "local-7-old-title", cwd=temp_git_repo)
+    create = mocker.patch.object(
+        picker.flows, "create_worktree_flow", return_value="/wt/x"
+    )
+    sections, _i, _s = first_paint(temp_git_repo)
+    sections.runs = _picker_runs()
+    assert _select("__ticket__:local:7", temp_git_repo, sections) == (
+        True,
+        ("/wt/x", "local-7-old-title"),
+    )
+    create.assert_called_once_with("local-7-old-title", temp_git_repo, 1)
+
+
+def test_enter_on_a_vanished_local_ticket_stays(tmp_path, mocker):
+    create = mocker.patch.object(picker.flows, "create_worktree_flow")
+    assert _select("__ticket__:local:7", tmp_path, None) == (False, None)
+    create.assert_not_called()
+
+
+def test_ctrl_o_and_ctrl_d_ignore_issue_and_ticket_items():
+    key = picker._value_key("__delete__:")
+    assert key("feat") == "__delete__:feat"
+    assert key("__issue__:3:Bug") is None
+    assert key("__ticket__:local:7") is None
+
+
+def test_hint_lists_ctrl_r():
+    hint = picker._build_hint(True)
+    assert "<b>^R</b><dim> work" in hint
+    assert "skip-perms:ON" in hint

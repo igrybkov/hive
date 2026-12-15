@@ -9,9 +9,12 @@ from conftest import git
 from hive_cli.git.github import GitHubIssue
 from hive_cli.git.status import GitSummary
 from hive_cli.git.worktree import WorktreeInfo
+from hive_cli.services.work_runs import PickerRuns, RunBadge, TicketEntry
 from hive_cli.ui.pickers.worktree_items import (
     ACTION_ISSUE_PREFIX,
+    ACTION_TICKET_PREFIX,
     PickerItems,
+    badge_text,
     first_paint,
 )
 
@@ -173,3 +176,87 @@ class TestPickerItemsCompose:
         assert len(issue_items) == 1
         assert "12" in issue_items[0].text and issue_items[0].style == "cyan"
         assert issue_items[0].text.endswith("...")
+
+
+# ---------------------------------------------------------------------------
+# `hive work` runs: badges and local tickets
+# ---------------------------------------------------------------------------
+
+
+def _runs(badges=(), tickets=(), origin="o/r") -> PickerRuns:
+    return PickerRuns(
+        origin=origin,
+        prefixes=(("local-7-", "local:7"),),
+        badges={b.ref.casefold(): b for b in badges},
+        tickets=tuple(tickets),
+    )
+
+
+def _entry(tid="7", title="Add greeting") -> TicketEntry:
+    return TicketEntry(f"local:{tid}", tid, title, f"local-{tid}-", "ready")
+
+
+def _wt_sections(*branches, **kw) -> PickerItems:
+    worktrees = [WorktreeInfo("main", Path("/r"), is_main=True, head="main")]
+    worktrees += [WorktreeInfo(b, Path(f"/r-{b}"), head=b) for b in branches]
+    return PickerItems(worktrees, None, None, **kw)
+
+
+class TestRunBadges:
+    def test_compose_without_runs_is_unchanged(self):
+        sections = _wt_sections("local-7-x", issues=[GitHubIssue(3, "Bug")])
+        before = sections.compose()
+        sections.runs = None
+        assert sections.compose() == before
+        assert [i.meta for i in before[0]] == ["[repo]", "", ""]
+
+    def test_worktree_meta_gets_the_badge(self):
+        badge = RunBadge("local:7", "dev", "", "implement", "running", runner=True)
+        sections = _wt_sections("local-7-x", "feat", runs=_runs([badge]))
+        sections.summaries = {Path("/r-local-7-x"): summary(ahead=1)}
+        items = {i.value: i for i in sections.compose()[0]}
+        assert items["local-7-x"].meta == "+1 dev: implement ▶"
+        assert items["feat"].meta == ""
+
+    def test_issue_item_gets_a_badge_when_its_run_exists(self):
+        badge = RunBadge("gh:o/r#3", "dev", step="review", marker="needs-input")
+        sections = _wt_sections(
+            issues=[GitHubIssue(3, "Bug"), GitHubIssue(4, "Other")], runs=_runs([badge])
+        )
+        issues = [i for i in sections.compose()[0] if i.value.startswith("__issue__")]
+        assert [i.meta for i in issues] == ["dev: review ? needs-input", ""]
+
+    def test_local_ticket_items_follow_the_issues_with_value_and_text(self):
+        sections = _wt_sections(
+            issues=[GitHubIssue(3, "Bug")], runs=_runs(tickets=[_entry()])
+        )
+        items = sections.compose()[0]
+        assert [i.value for i in items][-2:] == [
+            f"{ACTION_ISSUE_PREFIX}3:Bug",
+            f"{ACTION_TICKET_PREFIX}local:7",
+        ]
+        assert items[-1].text == "🎫 local:7: Add greeting"
+        assert items[-1].style == "cyan"
+
+    def test_local_ticket_item_hidden_when_a_prefixed_branch_exists(self):
+        runs = _runs(tickets=[_entry()])
+        as_worktree = _wt_sections("local-7-add-greeting", runs=runs)
+        as_branch = _wt_sections(branches=["local-7-add-greeting"], runs=runs)
+        other = _wt_sections(branches=["local-77-x"], runs=runs)
+        for sections, shown in ((as_worktree, 0), (as_branch, 0), (other, 1)):
+            values = [i.value for i in sections.compose()[0]]
+            assert values.count(f"{ACTION_TICKET_PREFIX}local:7") == shown
+
+    def test_badge_text_formats(self):
+        assert badge_text(None) == ""
+        assert badge_text(RunBadge("r", "dev", "plan", "write", "running")) == (
+            "dev: plan/write ▶"
+        )
+        assert badge_text(RunBadge("r", "dev", marker="in-chat")) == "dev ✎ chat"
+        assert badge_text(RunBadge("r", step="review", marker="pr-ready")) == (
+            "review PR ready"
+        )
+        assert badge_text(RunBadge("r", "dev", step="x", marker="failed")) == (
+            "dev: x ✗ failed"
+        )
+        assert badge_text(RunBadge("r")) == ""
