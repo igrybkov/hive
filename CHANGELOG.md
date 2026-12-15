@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.24.1 (2026-12-15)
+
+### Bug Fixes
+
+- **work**: Wait out a Claude usage limit whose reset is a clock time; show git's real commit error
+  ([#46](https://github.com/igrybkov/hive/pull/46),
+  [`8e6939d`](https://github.com/igrybkov/hive/commit/8e6939df22ddc434188cf8d45587000d3c17e508))
+
+
 ## v0.24.0 (2026-12-15)
 
 ### Features
