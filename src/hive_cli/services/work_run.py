@@ -26,7 +26,7 @@ from ..config import get_settings
 from ..core.cancel import Cancel, CancelGroup
 from ..core.errors import HiveError
 from ..git import worktree_paths
-from ..work import comments, engine, fingerprint, lookup, render
+from ..work import engine, fingerprint, lookup, render, review
 from ..work import validate as wf_validate
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow, step_agents, step_models
@@ -36,6 +36,7 @@ from . import (
     work_limits,
     work_local,
     work_publish,
+    work_reports,
     work_restart,
     work_sources,
     work_states,
@@ -132,6 +133,8 @@ class Options:
     # `hive work take` (work_chat.Take): runs no step; a chat session takes
     # the paused interactive step and the claim with it.
     chat: Any = None
+    # `hive work fix` (work_fix): run the fixer on these review threads first.
+    fix: review.FixRequest | None = None
 
 
 def branch_for(ticket: Ticket, main_repo: Path, shared: bool = False) -> str:
@@ -275,6 +278,7 @@ def run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             branch=branch,
             shell_env_deny=work_checks.shell_deny(store),
             shared=sources.shared,
+            reports=work_reports.for_run(sources.forge, branch, wt, opts.progress),
         )
 
         def set_status(status: TicketStatus, **kw: str) -> None:
@@ -339,6 +343,8 @@ def _pipeline(env, model, store, beat, opts: Options, approved) -> engine.Next:
     from the kept results, as an uninterrupted retry would: restart planning
     would read a kept fail as an interrupted failure and run its step again."""
     publisher = _publisher(env, model, store, beat, opts)
+    if opts.fix and (stop := _fix_first(env, model, store, beat, opts)):
+        return stop
     if opts.restart_from:
         marks = _restart(env, model, store, opts)
         if held := work_publish.recover(publisher):
@@ -350,6 +356,32 @@ def _pipeline(env, model, store, beat, opts: Options, approved) -> engine.Next:
     else:
         marks = _restart(env, model, store, opts)
     return _loop(env, model, store, beat, opts, marks, approved)
+
+
+def _fix_first(env, model, store, beat, opts: Options) -> engine.Next | None:
+    """`hive work fix`: the fixer on the review threads, as step @fix, with
+    a step's retries, backoff and usage-limit waits (review.fix_after)."""
+    run = review.fix_step(model, [a.meta for a in store.all()], opts.fix)
+    marks = _marks(env, model, store)
+    while True:
+        found = store.all()
+        _refresh(env, model, found, store)
+        runs, wait = work_limits.runnable(env, [run], found, opts.clock())
+        if runs:
+            stop = _batch(env, model, store, beat, runs, found, opts, marks)
+        else:
+            stop = _wait_for_limit(wait or 0.0, beat, opts)
+        if stop or opts.cancel.is_set():
+            return stop or engine.Next(reason=STOPPED_REASON)
+        if not runs:  # waited for a usage limit: now run it
+            continue
+        metas = [a.meta for a in store.all()]
+        what, why = review.fix_after(metas, run, opts.error_retries)
+        if what == "done":
+            return None
+        if what == "stop":
+            return engine.Next(finished="needs-human", reason=f"{run.path}: {why}")
+        run = replace(run, attempt=review.next_attempt(metas, run))
 
 
 def _marks(env, model, store) -> Marks:
@@ -526,7 +558,8 @@ def _loop(
         found = store.all()
         _refresh(env, model, found, store)
         current = engine.current(model, [a.meta for a in found])
-        _post_status(env, store, current, opts)
+        reports = env.reports or work_reports.ForgeReports(progress=opts.progress)
+        reports.after_pass(env.run_id, store, found, current)
         nxt = engine.advance(
             model,
             [a.meta for a in found],
@@ -564,15 +597,3 @@ def _batch(env, model, store, beat, runs, found, opts, marks) -> engine.Next | N
     keys = {m.key for m in engine.current(model, [a.meta for a in found])}
     counted = [a for a in found if a.meta.key in keys]
     return _run_batch(env, model, store, beat, runs, counted, opts, marks)
-
-
-def _post_status(env, store, metas: list[ArtifactMeta], opts: Options) -> None:
-    """Stores that can (forge) keep one status comment per run, edited. It
-    shows the results that count now (engine.current), not dropped ones."""
-    if not store.capabilities.status_comment:
-        return
-    text = comments.status_body(env.run_id, metas)
-    try:
-        store.put_status(env.run_id, text)
-    except HiveError as exc:
-        opts.progress(f"warning: could not update the status comment: {exc}")

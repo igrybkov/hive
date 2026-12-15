@@ -48,6 +48,10 @@ _SKILL = (
     "(install, remove, status)."
 )
 work_app.command("hive_cli.commands.work_skill:skill_app", name="skill", help=_SKILL)
+_FIX = (
+    "Run the workflow's fixer on the PR's open review threads, then rerun its checks."
+)
+work_app.command("hive_cli.commands.work_fix:fix", name="fix", help=_FIX)
 
 WorkflowOpt = Annotated[
     str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")

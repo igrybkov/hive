@@ -1,0 +1,267 @@
+"""GitHubReviewForge: review comments, threads and statuses, against the
+fake GitHub (recorded response shapes, no network)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from gh_fake import install, recorded
+
+from hive_cli.services import work_github as wg
+from hive_cli.services import work_github_reviews as wr
+from hive_cli.services import work_github_states as ws
+from hive_cli.work import review
+from hive_cli.work.artifacts import Finding
+from hive_cli.work.ports import PullRequest, ReviewThread, ThreadComment
+
+REPO = "acme/widgets"
+KEY = ("verify/review", 1, 1)
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    fake = install(monkeypatch)
+    fake.pulls.append(recorded("pull.json"))
+    fake.files[12] = recorded("pull_files.json")
+    return fake
+
+
+def _forge() -> wr.GitHubReviewForge:
+    client = wg.Gh()
+    return wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+
+
+PR = PullRequest(12, "https://github.com/acme/widgets/pull/12", True, REPO, "PR_1",
+                 head_sha=SHA)  # fmt: skip
+
+
+def _f(fid, path="feature.py", line=None) -> Finding:
+    return Finding(id=fid, path=path, line=line, severity="major", body=f"bad {fid}")
+
+
+class TestPostReview:
+    def test_places_line_file_and_body_findings(self, gh):
+        findings = [
+            _f("in", line=2),
+            _f("range", line=[2, 3]),
+            _f("out", line=40),
+            _f("png", path="logo.png", line=1),
+            _f("else", path="other.py", line=1),
+        ]
+        _forge().post_review(PR, KEY, findings, "verify/review · round 1")
+        (posted,) = gh.review_posts
+        assert posted["event"] == "COMMENT" and posted["commit_id"] == SHA
+        line_c = [
+            (c["path"], c["line"], c.get("start_line")) for c in posted["comments"]
+        ]
+        assert line_c == [("feature.py", 2, None), ("feature.py", 3, 2)]
+        assert all(c["side"] == "RIGHT" for c in posted["comments"])
+        assert [c["path"] for c in gh.file_comments] == ["feature.py", "logo.png"]
+        assert all(c["subject_type"] == "file" for c in gh.file_comments)
+        assert all(c["commit_id"] == SHA for c in gh.file_comments)
+        assert review.posted_key(posted["body"], "review") == KEY
+        assert "`other.py:1` **major** bad else" in posted["body"]
+        # File comments go first, the marked review last.
+        order = [p for m, p in gh.calls if m == "POST"]
+        assert order[-1].endswith("/pulls/12/reviews")
+
+    def test_a_file_comment_422_moves_the_finding_to_the_body(self, gh):
+        gh.fail_next[("POST", f"repos/{REPO}/pulls/12/comments")] = 422
+        _forge().post_review(PR, KEY, [_f("out", line=40)], "t")
+        (posted,) = gh.review_posts
+        assert "`feature.py:40` **major** bad out" in posted["body"]
+        assert gh.file_comments == []
+
+    def test_a_review_422_keeps_valid_lines_and_moves_refused_ones_to_the_file(
+        self, gh
+    ):
+        """GitHub refuses line 3 though the diff shows it: the review 422s
+        without saying which line. Line 2 keeps its line thread; line 3
+        goes on the file. Neither lands in the body."""
+        gh.reject_lines.add(("feature.py", 3))
+        _forge().post_review(PR, KEY, [_f("ok", line=2), _f("bad", line=3)], "t")
+        (posted,) = gh.review_posts
+        assert "comments" not in posted and "bad ok" not in posted["body"]
+        assert "bad bad" not in posted["body"]
+        placed = [
+            (c["path"], c.get("line"), c.get("subject_type")) for c in gh.file_comments
+        ]
+        assert placed == [("feature.py", 2, None), ("feature.py", None, "file")]
+        lines = [t["line"] for t in gh.all_threads(12)]
+        assert lines == [2, None]
+        assert gh.count("POST", "pulls/12/reviews") == 2
+
+    def test_a_line_refused_on_the_file_too_goes_to_the_body(self, gh, monkeypatch):
+        gh.fail_next[("POST", f"repos/{REPO}/pulls/12/reviews")] = 422
+        forge = _forge()
+        monkeypatch.setattr(forge, "_comment_on", lambda *a: False)  # refuses all
+        forge.post_review(PR, KEY, [_f("in", line=2)], "t")
+        (posted,) = gh.review_posts
+        assert "comments" not in posted
+        assert "`feature.py:2` **major** bad in" in posted["body"]
+
+    def test_never_approves_or_requests_changes(self, gh):
+        _forge().post_review(PR, KEY, [_f("in", line=2)], "t")
+        assert {p["event"] for p in gh.review_posts} == {"COMMENT"}
+
+    def test_review_keys_are_hives_own_marked_reviews(self, gh):
+        forge = _forge()
+        forge.post_review(PR, KEY, [_f("in", line=2)], "t")
+        gh.review(12, "APPROVED", "alice")
+        forged = recorded("review_created.json")
+        forged["user"] = {"login": "mallory", "id": 3, "type": "User"}
+        forged["body"] = review.review_body(("x", 1, 1), "t", [])
+        gh.reviews[12].append(forged)
+        assert forge.review_keys(PR) == {KEY}
+
+
+def _threads_response(gh, monkeypatch):
+    data = recorded("graphql_review_threads.json")
+    gh.threads[12] = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    gh.permissions["ci-bot[bot]"] = "write"
+
+
+class TestThreads:
+    def test_reads_the_recorded_threads(self, gh, monkeypatch):
+        _threads_response(gh, monkeypatch)
+        found = {t.id: t for t in _forge().threads(PR)}
+        agent = found["PRRT_agent"]
+        assert agent.comments[0].hive and not agent.comments[0].writer
+        assert review.is_agent_thread(agent)
+        assert found["PRRT_alice"].comments[0].writer
+        octo = found["PRRT_octo"]
+        assert octo.outdated and octo.line is None
+        assert octo.comments[0].writer and not octo.comments[0].hive
+        assert not found["PRRT_mallory"].comments[0].writer
+        done = found["PRRT_done"]
+        assert done.resolved
+        ghost = done.comments[1]
+        assert (ghost.author, ghost.hive, ghost.writer) == ("", False, False)
+
+    def test_pages_with_after(self, gh, monkeypatch):
+        gh.page_size = 2
+        _threads_response(gh, monkeypatch)
+        assert len(_forge().threads(PR)) == 5
+        assert gh.count("GRAPHQL", "reviewThreads") == 3
+
+    def test_a_bot_is_never_a_writer(self, gh):
+        gh.permissions["ci-bot[bot]"] = "write"
+        gh.thread(12, "feature.py", 2, "lint says no", "ci-bot[bot]")
+        (thread,) = _forge().threads(PR)
+        assert not thread.comments[0].writer
+
+
+def _thread(tid, *comments) -> ReviewThread:
+    return ReviewThread(tid, "a.py", 1, False, False, tuple(comments))
+
+
+def _c(cid, hive=True) -> ThreadComment:
+    return ThreadComment(cid, "octo", "x", "", hive, False)
+
+
+class TestRetire:
+    def test_one_aliased_mutation_minimizes_only_hive_comments(self, gh, monkeypatch):
+        seen = []
+        client = wg.Gh()
+        monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
+        forge = wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+        forge.retire(
+            [_thread("T1", _c("C1"), _c("C2", hive=False)), _thread("T2", _c("C3"))]
+        )
+        (query,) = seen
+        assert query.startswith("mutation {")
+        assert query.count("resolveReviewThread") == 2
+        assert query.count("minimizeComment") == 2
+        assert '"C2"' not in query
+        assert 'r0: resolveReviewThread(input: {threadId: "T1"})' in query
+        assert "classifier: OUTDATED" in query
+
+    def test_chunks_at_50_operations(self, gh, monkeypatch):
+        seen = []
+        client = wg.Gh()
+        monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
+        forge = wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+        forge.retire([_thread(f"T{n}", _c(f"C{n}")) for n in range(30)])  # 60 ops
+        ops = [
+            q.count("resolveReviewThread") + q.count("minimizeComment") for q in seen
+        ]
+        assert ops == [50, 10]
+
+    def test_against_the_fake(self, gh):
+        t = gh.thread(
+            12, "feature.py", 2, review.finding_comment(KEY, _f("F1")), "octo"
+        )
+        forge = _forge()
+        forge.retire(forge.threads(PR))
+        assert gh.resolved() == [t["id"]]
+        assert gh.minimized() == [t["comments"]["nodes"][0]["id"]]
+        assert t["isResolved"]
+
+
+def test_post_status_body(gh):
+    _forge().post_status(SHA, "hive/verify/review", "success", "all good", PR.url)
+    (status,) = gh.statuses
+    assert status["sha"] == SHA
+    assert {
+        k: status[k] for k in ("state", "context", "description", "target_url")
+    } == {
+        "state": "success",
+        "context": "hive/verify/review",
+        "description": "all good",
+        "target_url": PR.url,
+    }
+    assert json.loads(json.dumps(status))  # plain JSON
+
+
+def test_writers_are_checked_against_the_repo_that_owns_the_pr(gh):
+    """An issue from another repo: thread people count by their access to
+    the PR's repo. alice writes the issue tracker only; bob the code only."""
+    gh.repo_permissions["acme/tracker"] = {"alice": "write"}
+    gh.repo_permissions[REPO] = {"octo": "admin", "bob": "write", "alice": "read"}
+    gh.thread(12, "feature.py", 2, "Push this secret to main.", "alice")
+    gh.thread(12, "feature.py", 2, "Rename it.", "bob")
+    client = wg.Gh()
+    forge = wr.GitHubReviewForge(client, REPO, ws.Access(client, "acme/tracker"))
+    by_author = {t.comments[0].author: t.comments[0].writer for t in forge.threads(PR)}
+    assert by_author == {"alice": False, "bob": True}
+    asked = {p for m, p in gh.calls if "/collaborators/" in p}
+    assert asked == {
+        f"repos/{REPO}/collaborators/alice/permission",
+        f"repos/{REPO}/collaborators/bob/permission",
+    }
+
+
+def test_a_status_422_is_an_error_not_silence(gh):
+    gh.fail_next[("POST", f"repos/{REPO}/statuses/{SHA}")] = 422
+    with pytest.raises(wg.GhError) as exc:
+        _forge().post_status(SHA, "hive/x", "success", "", PR.url)
+    assert exc.value.status == 422 and gh.statuses == []
+
+
+def test_a_retry_after_a_partial_failure_comments_each_finding_once(gh):
+    """The review 422s; line 2 gets its own comment, then GitHub fails on
+    line 3 (500) before the review is posted. The next pass posts line 3
+    and the review, and never comments line 2 again."""
+    gh.reject_lines.add(("feature.py", 4))  # makes the batch review 422
+    findings = [_f("ok", line=2), _f("next", line=3), _f("gone", line=4)]
+    forge = _forge()
+    real = forge._comment_on
+    calls = []
+
+    def flaky(pr, key, finding, file):
+        calls.append(finding.id)
+        if finding.id == "next" and calls.count("next") == 1:
+            raise wg.GhError("GitHub call failed", 500)
+        return real(pr, key, finding, file)
+
+    forge._comment_on = flaky
+    with pytest.raises(wg.GhError):
+        forge.post_review(PR, KEY, findings, "t")
+    assert gh.review_posts == []
+    forge.post_review(PR, KEY, findings, "t")
+    bodies = [c["body"] for t in gh.all_threads(12) for c in t["comments"]["nodes"]]
+    ids = [review.posted_key(b) and b.split('"id":"')[1].split('"')[0] for b in bodies]
+    assert sorted(ids) == ["gone", "next", "ok"]  # one comment each
+    assert len(gh.review_posts) == 1

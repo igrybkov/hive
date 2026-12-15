@@ -136,3 +136,39 @@ def test_shell_env_deny_defaults_to_nothing():
     assert WorkConfig().shell_env_deny == []
     cfg = WorkConfig.lenient({"shell_env_deny": ["GH_TOKEN", "GITHUB_*"]})
     assert cfg.checked().shell_env_deny == ["GH_TOKEN", "GITHUB_*"]
+
+
+def test_forge_reports_default_off_and_reject_unknown_keys():
+    cfg = WorkConfig()
+    assert (cfg.forge_reports.reviews, cfg.forge_reports.checks) == (False, False)
+    on = WorkConfig.model_validate({"forge_reports": {"reviews": True}})
+    assert on.forge_reports.reviews and not on.forge_reports.checks
+    with pytest.raises(ValidationError):
+        WorkConfig.model_validate({"forge_reports": {"check_runs": True}})
+
+
+def test_forge_reports_merge_key_by_key():
+    base = {"work": {"forge_reports": {"reviews": True}}}
+    merged = deep_merge(base, {"work": {"forge_reports": {"checks": True}}})
+    assert merged["work"]["forge_reports"] == {"reviews": True, "checks": True}
+
+
+def test_github_app_identity_is_refused_for_a_github_ticket(temp_git_repo, monkeypatch):
+    from gh_fake import install
+
+    from hive_cli.services import work_sources
+
+    gh = install(monkeypatch)
+    tmp_path = temp_git_repo
+    (tmp_path / ".hive.local.yml").write_text(
+        "work:\n  forge_identity:\n    mode: github_app\n    app_id: 1\n"
+        "    private_key_env: HIVE_APP_KEY\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    reset_settings()
+    try:
+        with pytest.raises(HiveError, match="mode github_app is not supported yet"):
+            work_sources.open_ticket("gh:acme/widgets#7", tmp_path)
+        assert gh.calls == []
+    finally:
+        reset_settings()

@@ -1,0 +1,16 @@
+{
+  "id": 8800000100,
+  "node_id": "PRR_kwDOAbCdEf8AAAABAAAA",
+  "user": {"login": "octo", "id": 1, "type": "User"},
+  "body": "",
+  "state": "COMMENTED",
+  "html_url": "https://github.com/acme/widgets/pull/12#pullrequestreview-8800000100",
+  "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/12",
+  "author_association": "OWNER",
+  "_links": {
+    "html": {"href": "https://github.com/acme/widgets/pull/12#pullrequestreview-8800000100"},
+    "pull_request": {"href": "https://api.github.com/repos/acme/widgets/pulls/12"}
+  },
+  "submitted_at": "2026-12-10T11:00:00Z",
+  "commit_id": "0123456789abcdef0123456789abcdef01234567"
+}

@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,6 +80,7 @@ class StepEnv:
     shared: bool = False  # the store is shared across hosts: push each commit
     # A state's earlier visit: step path -> its session, for a first try.
     carried: dict[str, str] = field(default_factory=dict)
+    reports: Any = None  # work_reports.ForgeReports, one per run
 
 
 def outbox_path(worktree: Path, step: str, round_: int, attempt: int) -> Path:
@@ -108,6 +109,8 @@ def step_context(env: StepEnv, run: RunStep, step_vars: dict[str, str]) -> dict:
         for f in run.feedback
     ]
     ctx["findings"] = [x.model_dump() for f in run.feedback for x in f.findings]
+    if run.threads:  # `hive work fix`: review threads (untrusted text)
+        ctx["threads"] = [asdict(t) for t in run.threads]
     pr = work_actions.pr_context(env.forge, env.branch)
     if pr:
         ctx["pr"] = pr

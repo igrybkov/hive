@@ -78,7 +78,8 @@ hive_cli/
            plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts)
            fingerprint.py (hash of what a step's result depends on: settings, defaults, prompt, partials, skill)
-           ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest)
+           ports.py (TicketSource / ArtifactStore / ClaimStore / Forge protocols, capability flags, Ticket, Claim, PullRequest, ReviewThread)
+           review.py (pure: findings placed on a PR diff (line, file, review body), `hive:finding`/`hive:review` markers, agent threads vs people's, which threads a newer result supersedes, which threads `hive work fix` takes, the @fix step, commit status of a result)
            comments.py (forge comment codec: hidden `hive:<kind>` markers, <details> bodies, split over 65,536 chars, status table)
   layout/  model.py tabs.py keybinds.py resolve.py bundled/*.kdl   neutral tab/pane model, bundled tab definitions, keybind spec
   mux/     base.py       Mux protocol + PaneInfo/TabInfo; get_mux()
@@ -100,7 +101,10 @@ hive_cli/
             workflows.py list/validate/preview for `hive work workflows|validate|config`
             work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive; takes back our own claim that expired while the machine slept)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
-            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history)
+            work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F)
+            work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses
+            work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses; pushes first when the PR's head is behind; failures are warnings
+            work_fix.py  `hive work fix`: the PR's open threads that count go to the first loop's fixer (step @fix), then the run restarts at that loop's block
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments; require_writer (hive's own write access), post_answer, add_comment
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place; retake extends our expired claim while nobody replaced it
             work_github_backlog.py GitHubBacklog: origin's issues as a BacklogSource; one `search/issues` per loop pass (snapshot until refresh), claims, settled replies (only a question the ticket waits on: its state's current visit and that visit's open question keys, from its run's records), marker-only undo beside a state label; claims' host injectable (tests: two pods); a search that shrank in a cycle starts over from page 1; lazy admission lock (s3 lease; admitting() renews it before each claim, stops once lost; confirm_admit() writes each claim to it before its run starts, claim_next hands the claim back when that fails) with its admits merged into in-progress counts until seen ended or the issue is gone
@@ -155,6 +159,7 @@ hive_cli/
             pane.py tab.py ticket.py work.py work_board.py (work move/comment for local and GitHub tickets, a lazy string target on work_app)
             work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
             work_skill.py  work skill install|remove|status [--agent] (a lazy sub-app on work_app)
+            work_fix.py    work fix (a lazy string target on work_app)
             session.py     hive session: backend-neutral hive zellij, picks Zellij/tmux the way get_mux() does
   hooks/   entry.py templates.py    hive-hook: entry.main() maps an agent hook payload to a pane status via templates.status_for()
            task.py       task brief from .claude/task.local.md (+ non-empty HANDOFF.md): `hive-hook task` prints it on Claude's

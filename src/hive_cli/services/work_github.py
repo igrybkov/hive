@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, get_args
@@ -60,8 +60,8 @@ class GhError(HiveError):
 
 
 def _writes(argv: list[str]) -> bool:
-    if argv[2] == "graphql":
-        return True  # hive sends GraphQL only for mutations
+    if argv[2] == "graphql":  # argv[4] is query=<text>
+        return argv[4].removeprefix("query=").lstrip().startswith("mutation")
     return argv[2] == "-X" and argv[3] != "GET"
 
 
@@ -146,10 +146,16 @@ class Gh:
             list(data.get("items") or []), int(data.get("total_count") or 0)
         )
 
-    def graphql(self, query: str, **variables: str) -> Any:
+    def graphql(
+        self, query: str, *, ints: Mapping[str, int] | None = None, **strings: str
+    ) -> Any:
+        """A query or a mutation (only a mutation is a guarded write).
+        Strings go with -f, ints with -F (gh sends those as numbers)."""
         argv = ["gh", "api", "graphql", "-f", f"query={query}"]
-        for key, value in variables.items():
+        for key, value in strings.items():
             argv += ["-f", f"{key}={value}"]
+        for key, number in (ints or {}).items():
+            argv += ["-F", f"{key}={int(number)}"]
         return self._run(argv)
 
 
@@ -417,7 +423,7 @@ _READY = """mutation($id: ID!) {
 
 class GitHubForge:
     """Pushes with git and opens pull requests through `gh api`. Review
-    comments, check runs and thread resolve come in phase 4b."""
+    comments, threads and commit statuses: work_github_reviews.py."""
 
     name = "github"
     capabilities = ForgeCapabilities()

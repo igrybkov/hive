@@ -97,6 +97,23 @@ class ForgeIdentityConfig(BaseModel):
         return self
 
 
+class ForgeReportsConfig(BaseModel):
+    """What a run shows on the pull request beyond its status comment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reviews: bool = Field(
+        default=False,
+        description="Post review findings as pull request review comments, "
+        "and resolve hive's own threads once a newer round replaces them",
+    )
+    checks: bool = Field(
+        default=False,
+        description="Set a commit status per step (hive/<step path>) on the "
+        "pull request's head commit",
+    )
+
+
 class IssueLabelSignal(BaseModel):
     """Where a workflow state lives on a GitHub issue: a label."""
 
@@ -147,6 +164,9 @@ class WorkConfig(HiveBaseSettings):
     ]
     forge_identity: Annotated[
         ForgeIdentityConfig, Field(default_factory=ForgeIdentityConfig)
+    ]
+    forge_reports: Annotated[
+        ForgeReportsConfig, Field(default_factory=ForgeReportsConfig)
     ]
     ticket_source: Literal["local", "github"] | None = Field(
         default=None,

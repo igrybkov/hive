@@ -280,3 +280,26 @@ def test_state_on_cap_is_reached_when_its_state_is_on_a_cycle(tmp_path):
         "  stuck: {human: true, moves: [build]}\n",
     )
     assert loaded.ok and loaded.warnings == []
+
+
+def test_threads_is_a_known_template_variable(tmp_path):
+    """`hive work fix` gives the fixer `threads`: a fix prompt and a folder's
+    preamble.md may use it without failing load-time checks."""
+    folder = tmp_path / "wf"
+    folder.mkdir()
+    (folder / "workflow.yml").write_text(
+        "steps:\n"
+        "  - {name: implement, prompt: do it}\n"
+        "  - name: verify\n"
+        "    loop:\n"
+        "      max: 2\n"
+        '      fix: {resume: implement, prompt: "{% for t in threads %}'
+        '{{ t.text }}{% endfor %}"}\n'
+        "    steps:\n"
+        "      - {name: test, shell: 'true'}\n"
+    )
+    (folder / "preamble.md").write_text(
+        "{% for t in threads %}[{{ t.number }}] {{ t.text }}{% endfor %}\n"
+    )
+    loaded = load_workflow(source_from_path(folder), repo_root=None, home=tmp_path)
+    assert loaded.ok, [i.format() for i in loaded.issues]

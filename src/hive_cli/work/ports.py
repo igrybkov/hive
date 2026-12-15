@@ -233,12 +233,40 @@ class ClaimStore(Protocol):
 
 @dataclass(frozen=True)
 class ForgeCapabilities:
-    """What a forge can do beyond pushing and pull requests (phase 4b uses
-    them; the core checks a flag, never the adapter type)."""
+    """What a forge can do beyond pushing and pull requests (the core checks
+    a flag, never the adapter type)."""
 
     line_comments: bool = False  # review comments on diff lines
     check_runs: bool = False  # check runs (else commit statuses)
     thread_resolve: bool = False  # resolve review threads
+    commit_statuses: bool = False  # a status per step on the head commit
+
+
+Key = tuple[str, int, int]  # an artifact's (step, round, attempt)
+
+
+@dataclass(frozen=True)
+class ThreadComment:
+    """One comment of a review thread."""
+
+    id: str  # node id (what resolve and minimize take)
+    author: str  # login; "" for a deleted account
+    body: str
+    created: str
+    hive: bool  # by hive's account AND starts with a hive marker
+    writer: bool  # a person with write access (never a bot), not hive's
+
+
+@dataclass(frozen=True)
+class ReviewThread:
+    """A review thread on a pull request, oldest comment first."""
+
+    id: str  # node id
+    path: str
+    line: int | None  # None: the line is gone (an outdated thread)
+    resolved: bool
+    outdated: bool
+    comments: tuple[ThreadComment, ...]
 
 
 @dataclass(frozen=True)
@@ -253,7 +281,24 @@ class PullRequest:
 
 
 class Forge(Protocol):
-    """Pushes branches and opens and updates pull requests."""
+    """Pushes branches and opens and updates pull requests.
+
+    Optional methods, each behind a capability flag (the core checks the
+    flag, never the type; work_reports and work_fix call them):
+
+        review_keys(pr) -> set[Key]             line_comments: the artifact
+            keys hive posted a review for
+        post_review(pr, key, findings, title)   line_comments: one review
+            (COMMENT) for one result; the adapter places each finding on a
+            diff line, on the file, or in the review body
+        threads(pr) -> list[ReviewThread]       thread_resolve
+        retire(threads)                         thread_resolve: resolve them
+            and minimize hive's comments in them as outdated
+        post_status(sha, context, state, description, url)
+                                                commit_statuses
+        pr_commits(pr) -> set[str]              commit_statuses: the PR's
+            own commits (a status never goes on a shared base commit)
+    """
 
     name: str
     capabilities: ForgeCapabilities

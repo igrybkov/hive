@@ -313,6 +313,26 @@
       "title": "ForgeIdentityConfig",
       "type": "object"
     },
+    "ForgeReportsConfig": {
+      "additionalProperties": false,
+      "description": "What a run shows on the pull request beyond its status comment.",
+      "properties": {
+        "checks": {
+          "default": false,
+          "description": "Set a commit status per step (hive/<step path>) on the pull request's head commit",
+          "title": "Checks",
+          "type": "boolean"
+        },
+        "reviews": {
+          "default": false,
+          "description": "Post review findings as pull request review comments, and resolve hive's own threads once a newer round replaces them",
+          "title": "Reviews",
+          "type": "boolean"
+        }
+      },
+      "title": "ForgeReportsConfig",
+      "type": "object"
+    },
     "GitHubConfig": {
       "description": "Configuration for GitHub integration.\n\nAttributes:\n    fetch_issues: Whether to fetch GitHub issues.\n    issue_limit: Maximum number of issues to fetch.",
       "properties": {
@@ -639,6 +659,9 @@
         },
         "forge_identity": {
           "$ref": "#/$defs/ForgeIdentityConfig"
+        },
+        "forge_reports": {
+          "$ref": "#/$defs/ForgeReportsConfig"
         },
         "shell_env_deny": {
           "description": "Env names (globs allowed) that shell steps never get, for example GH_TOKEN on a background worker. Shell steps run code the agents wrote. The names work.agent_auth lets through for agents and the s3 store's AWS_* keys are always left out.",
