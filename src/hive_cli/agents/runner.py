@@ -8,7 +8,8 @@ Rules for every agent (plan, "Rules for all three"):
 - the environment is built from an allowlist, never by stripping a parent
   session's variables;
 - `hive work done|ask|findings` are always allowed, `git push` is always
-  denied, and agents get no forge or storage credentials (`NEVER`);
+  denied, and agents get no forge or storage credentials (`NEVER`, the
+  Gitea token included);
 - an agent's own login key passes only by exact name, and only when the
   host opts in (`work.agent_auth`, `AUTH_ENV`), for example in a pod.
 """
@@ -42,7 +43,13 @@ BASE_ENV_ALLOW: tuple[str, ...] = (
     "HIVE_WORK_*",
 )
 # Never passed to an agent, whatever an agent's auth grants.
-NEVER: tuple[str, ...] = ("GH_TOKEN", "GITHUB_TOKEN", "AWS_*", "HIVE_GITHUB_APP_KEY")
+NEVER: tuple[str, ...] = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AWS_*",
+    "HIVE_GITHUB_APP_KEY",
+    "HIVE_GITEA_TOKEN",
+)
 # Never passed, even when a pattern above (or an agent's list) matches.
 ENV_DENY: tuple[str, ...] = (
     "CLAUDECODE",

@@ -135,6 +135,16 @@ class TestEnv:
         assert names
         assert not [n for n in names if runner_mod._matches(n, runner_mod.NEVER)]
 
+    def test_the_gitea_token_never_reaches_an_agent(self):
+        assert runner_mod._matches("HIVE_GITEA_TOKEN", runner_mod.NEVER)
+        env = clean_env({"HIVE_GITEA_TOKEN": "x", "PATH": "p"})
+        assert "HIVE_GITEA_TOKEN" not in env
+        assert "PATH" in env
+        env = clean_env({"PATH": "p"}, extra={"HIVE_GITEA_TOKEN": "y"})
+        assert "HIVE_GITEA_TOKEN" not in env
+        granted = clean_env({"HIVE_GITEA_TOKEN": "x"}, grant=("HIVE_GITEA_TOKEN",))
+        assert "HIVE_GITEA_TOKEN" not in granted
+
 
 class TestClaude:
     def test_headless_argv(self):

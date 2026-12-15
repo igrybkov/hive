@@ -52,6 +52,11 @@ SUBPROCESS_OK = {
     "commands/session.py",
     "agents/headless.py",  # hive work step: streamed agent output, read per line
 }
+# Network clients: only the adapters that talk to a remote API themselves
+# (everything else reaches the network through `gh` or git, via core.proc).
+NETWORK_LIBS = {"urllib.request", "http.client", "boto3", "botocore", "requests",
+                "httpx"}  # fmt: skip
+NETWORK_OK = {"services/work_s3.py", "services/work_gitea_api.py"}
 EXIT_PRINT_OK = {"ui", "commands", "app", "hooks"}
 MAX_LINES = 600
 
@@ -180,6 +185,20 @@ def test_subprocess_confined():
         for p in _modules()
         for mod, line in _imports(p)
         if mod.split(".")[0] == "subprocess" and _rel(p) not in SUBPROCESS_OK
+    ]
+    assert not bad, "\n" + "\n".join(bad)
+
+
+def _network(mod: str) -> bool:
+    return any(mod == lib or mod.startswith(lib + ".") for lib in NETWORK_LIBS)
+
+
+def test_network_confined():
+    bad = [
+        f"{_rel(p)}:{line}: {mod}"
+        for p in _modules()
+        for mod, line in _imports(p)
+        if _network(mod) and _rel(p) not in NETWORK_OK
     ]
     assert not bad, "\n" + "\n".join(bad)
 

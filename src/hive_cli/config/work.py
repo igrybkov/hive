@@ -9,6 +9,7 @@ setting should fail at load time, not halfway through a run. `artifacts` and
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -97,6 +98,28 @@ class ForgeIdentityConfig(BaseModel):
         return self
 
 
+class GiteaConfig(BaseModel):
+    """The Gitea or Forgejo server of `gitea:owner/repo#N` tickets. The
+    token comes from HIVE_GITEA_TOKEN only (never from config)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(
+        description="The server's web address: http(s)://host[:port][/subpath], "
+        "without /api"
+    )
+
+    @field_validator("url")
+    @classmethod
+    def _http_url(cls, value: str) -> str:
+        parts = urlsplit(value.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("url must be http(s)://host[:port][/subpath]")
+        if parts.query or parts.fragment:
+            raise ValueError("url must not have a query or a fragment")
+        return value.strip().rstrip("/")
+
+
 class ForgeReportsConfig(BaseModel):
     """What a run shows on the pull request beyond its status comment."""
 
@@ -168,6 +191,10 @@ class WorkConfig(HiveBaseSettings):
     forge_reports: Annotated[
         ForgeReportsConfig, Field(default_factory=ForgeReportsConfig)
     ]
+    gitea: GiteaConfig | None = Field(
+        default=None,
+        description="The Gitea or Forgejo server for gitea:owner/repo#N tickets",
+    )
     ticket_source: Literal["local", "github"] | None = Field(
         default=None,
         description="Where `hive ticket new` creates tickets. Unset: it asks "

@@ -260,7 +260,8 @@ def start(
     ----------
     ticket
         Ticket reference: local:ID (a markdown file in the work tickets
-        folder), or a GitHub issue: gh:owner/repo#N, #N or N.
+        folder), a GitHub issue: gh:owner/repo#N, #N or N, or a Gitea or
+        Forgejo issue: gitea:owner/repo#N.
     """
     from ..services import work_run
 
@@ -273,7 +274,7 @@ def start(
     root = _need_repo("hive work")
     bare = not (headless or here or workflow or from_step)
     try:
-        if bare and (note := work_tab.blocked()):
+        if bare and (note := work_tab.blocked(ticket)):
             _progress(f"warning: {note}")
         if bare and work_tab.mode(ticket) == "open":
             opened = work_tab.open_tab(

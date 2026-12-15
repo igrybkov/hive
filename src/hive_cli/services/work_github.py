@@ -33,6 +33,7 @@ from ..core.errors import HiveError
 from ..work import artifacts as art
 from ..work import comments
 from ..work.ports import (
+    ForgeApiError,
     ForgeCapabilities,
     PullRequest,
     StoreCapabilities,
@@ -51,12 +52,8 @@ REPLY_ON_GITHUB = (
 )
 
 
-class GhError(HiveError):
+class GhError(ForgeApiError):
     """A `gh api` call failed; `status` is the HTTP code when gh printed one."""
-
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
-        self.status = status
 
 
 def _writes(argv: list[str]) -> bool:

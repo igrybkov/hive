@@ -24,20 +24,23 @@ from ..core.errors import HiveError
 from ..work import comments as codec
 from ..work import feedback
 from ..work.feedback import Remark
-from ..work.ports import Comment, PullRequest, Ticket, TicketStatus
+from ..work.ports import Comment, ForgeApiError, PullRequest, Ticket, TicketStatus
 from ..work.signals import Facts, LabelEvent, Review
 from . import work_github
-from .work_github import LABEL_PREFIX, Gh, GhError
+from .work_github import LABEL_PREFIX, Gh
 
 WRITE = frozenset({"admin", "maintain", "write"})
 
 
 class Access:
-    """Who has write access to a repo; one call per login, then cached."""
+    """Who has write access to a repo; one call per login, then cached.
+    `gh`: any client of Gh's shape (Gitea's too); `write`: the permission
+    names that count as write access on that forge."""
 
-    def __init__(self, gh: Gh, repo: str):
+    def __init__(self, gh: Any, repo: str, write: frozenset[str] = WRITE):
         self.gh = gh
         self.repo = repo
+        self.write = write
         self._known: dict[str, bool] = {}
 
     def writer(self, login: str) -> bool:
@@ -45,15 +48,15 @@ class Access:
             path = f"repos/{self.repo}/collaborators/{quote(login, safe='')}/permission"
             try:
                 data = self.gh.api("GET", path) or {}
-            except GhError as exc:
+            except ForgeApiError as exc:
                 if exc.status != 404:  # 403: hive's token may not ask; say so
                     raise HiveError(
                         f"cannot check whether @{login} has write access to "
                         f"{self.repo}: {exc}",
-                        hint="hive's GitHub identity needs push access to the repo",
+                        hint="hive's forge identity needs push access to the repo",
                     ) from exc
                 data = {}  # not a collaborator
-            self._known[login] = data.get("permission") in WRITE
+            self._known[login] = data.get("permission") in self.write
         return self._known[login]
 
 

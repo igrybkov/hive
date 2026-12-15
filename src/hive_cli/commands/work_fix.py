@@ -46,7 +46,7 @@ def fix(
     Parameters
     ----------
     ticket
-        Ticket reference: #N or gh:owner/repo#N.
+        Ticket reference: #N, gh:owner/repo#N or gitea:owner/repo#N.
     """
     from ..core import sigint
     from ..core.cancel import Cancel
