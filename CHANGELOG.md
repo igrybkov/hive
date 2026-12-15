@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.23.0 (2026-12-15)
+
+### Features
+
+- **work**: Run events, hive work watch, runs on the status board, safe worktree delete
+  ([#44](https://github.com/igrybkov/hive/pull/44),
+  [`cd87e35`](https://github.com/igrybkov/hive/commit/cd87e3588b3eaa32ce6c575073215df072c5032f))
+
+
 ## v0.22.0 (2026-12-15)
 
 ### Features
