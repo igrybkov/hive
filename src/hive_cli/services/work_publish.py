@@ -125,6 +125,9 @@ def publish(p: Publisher, results, marks: Marks) -> engine.Next | None:
         auth = artifact.meta.auth
         if auth and auth != "subscription":
             p.progress(f"  warning: {artifact.meta.step} was billed to an {auth}")
+    reports = getattr(p.env, "reports", None)
+    if reports is not None:  # in_progress check runs end with their results
+        reports.settle(p.store)
     nxt = _retry(p, error) if held and error else None
     if nxt is None and stopped:
         return engine.Next(reason=STOPPED_REASON)

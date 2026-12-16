@@ -1,10 +1,11 @@
-"""The small `hive work` commands: done, ask, findings, show, status.
+"""The small `hive work` commands: done, ask, findings, show, status, dismiss.
 
 `done` and `ask` run inside an agent step. It never touches the store: it checks its
 input and leaves a note in the worktree outbox (`HIVE_WORK_OUTBOX`). The
 runner reads the note after the agent exits and builds the artifact. So the
 call works the same inside Codex's sandbox, and agents never write
-frontmatter.
+frontmatter. `dismiss` is a person's: it sets one current finding aside
+with a record beside its artifact (work_dismiss).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -23,7 +25,7 @@ from ..core.errors import HiveError
 from ..work import issues, states, yamlpos
 from ..work.artifacts import RECORD_KINDS, Artifact, Finding, FindingInput
 from ..work.ports import Ticket
-from . import work_local
+from . import work_dismiss, work_local
 
 _FINDINGS = TypeAdapter(list[FindingInput])
 
@@ -360,3 +362,112 @@ def status(main_repo: Path) -> WorkStatus:
             )
         )
     return WorkStatus(rows, workflow_summaries(runs))
+
+
+# ---------------------------------------------------------------------------
+# Dismiss
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Dismissed:
+    ref: str  # the ticket, always with its prefix (local:N, #N, gh:..., gitea:...)
+    step: str
+    round: int
+    attempt: int
+    finding: Finding
+
+
+def dismiss(
+    ref: str,
+    finding_id: str,
+    main_repo: Path,
+    *,
+    step: str | None = None,
+    reason: str = "",
+) -> Dismissed:
+    """Set one open current finding aside: a write-once record beside its
+    artifact. Only each step's latest artifact counts (current_findings),
+    so a re-review that reports the problem again makes a new finding. The
+    run does not continue here; its next `advance` reads the record."""
+    rt = runtime.RuntimeSettings()
+    if rt.work_outbox or rt.work_step or rt.take_id:  # agent, shell or pane step
+        raise HiveError(
+            "hive work dismiss is a person's call, not a step's",
+            hint="ask the user with `hive work ask` instead",
+        )
+    ref = _dismiss_ref(ref)
+    store = _dismiss_store(ref, main_repo)
+    found = store.all()
+    where, finding = _pick_finding(current_findings(found), finding_id, step)
+    if finding.status != "open":
+        raise HiveError(f"{finding_id} of {where} is {finding.status} already")
+    key = latest_per_step(found)[where].meta.key
+    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    text = work_dismiss.record(finding.id, reason, now)
+    try:
+        if isinstance(store, work_local.LocalStore):
+            work_dismiss.put_local(store.run_dir, key, finding.id, text)
+        else:
+            store.dismiss(key, finding.id, text)
+    except FileExistsError:
+        raise HiveError(f"{finding_id} of {where} is dismissed already") from None
+    return Dismissed(ref, *key, finding)
+
+
+def _dismiss_ref(ref: str) -> str:
+    """The ticket, named without doubt. A bare number is refused: `hive
+    work findings N` reads local:N while `hive work N` runs GitHub's #N,
+    so a dismissal must never guess which one the finding came from."""
+    ref = ref.strip()
+    if ref.isdigit():
+        raise HiveError(
+            f"which ticket is {ref}? name it local:{ref} or '#{ref}'",
+            hint=f"`hive work findings {ref}` reads local:{ref}, "
+            f"`hive work {ref}` runs GitHub issue #{ref}",
+        )
+    if not ref.startswith(("local:", "gh:", "#", "gitea:")):
+        raise HiveError(
+            f"not a ticket reference: {ref!r}",
+            hint="use local:<id>, #N, N, gh:owner/repo#N or gitea:owner/repo#N",
+        )
+    return ref
+
+
+def _dismiss_store(ref: str, main_repo: Path):
+    """The ticket's store: local, or s3 (probed, with this shell's keys)."""
+    from ..config import get_settings
+
+    cfg = get_settings().work.checked().artifacts
+    if cfg.backend == "forge":
+        raise HiveError(
+            "hive work dismiss needs the local or s3 artifact store",
+            hint="the forge store keeps findings on the pull request; "
+            "it has no dismissals yet",
+        )
+    run_dir = run_dir_for(ref, main_repo)
+    if cfg.backend == "s3" and cfg.s3 is not None:
+        from . import work_s3  # s3 users only
+
+        return work_s3.open_store(cfg.s3, run_dir.name, run_dir, os.environ)
+    return work_local.LocalStore(run_dir)
+
+
+def _pick_finding(
+    items: list[tuple[str, Finding]], finding_id: str, step: str | None
+) -> tuple[str, Finding]:
+    match = [(s, f) for s, f in items if f.id == finding_id and step in (None, s)]
+    if not match:
+        ids = ", ".join(f"{f.id} [{s}]" for s, f in items) or "none"
+        where = f" in {step}" if step else ""
+        raise HiveError(
+            f"no current finding {finding_id}{where} (current: {ids})",
+            hint="`hive work findings <ticket>` lists them",
+        )
+    if len(match) > 1:
+        steps = ", ".join(s for s, _ in match)
+        raise HiveError(
+            f"{len(match)} steps have a finding {finding_id} ({steps})",
+            hint="pick one with --step",
+        )
+    return match[0]

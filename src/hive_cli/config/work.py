@@ -142,6 +142,16 @@ class ForgeReportsConfig(BaseModel):
         "pull request's head commit, or in github_app mode a check run with "
         "the findings as annotations",
     )
+    thread_replies: bool = Field(
+        default=False,
+        description="With reviews: before hive resolves its own thread, reply "
+        "with the commit a newer round reviewed",
+    )
+    in_progress: bool = Field(
+        default=False,
+        description="With checks in github_app mode: a step's check run starts "
+        "as in_progress when the step starts and completes with its result",
+    )
 
 
 class IssueLabelSignal(BaseModel):

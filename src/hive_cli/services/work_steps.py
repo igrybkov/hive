@@ -108,11 +108,11 @@ def step_context(env: StepEnv, run: RunStep, step_vars: dict[str, str]) -> dict:
             "kind": f.kind,
             "summary": f.summary,
             "log_path": "",
-            "findings": [x.model_dump() for x in f.findings],
+            "findings": [x.model_dump() for x in f.shown],
         }
         for f in run.feedback
     ]
-    ctx["findings"] = [x.model_dump() for f in run.feedback for x in f.findings]
+    ctx["findings"] = [x.model_dump() for f in run.feedback for x in f.shown]
     if run.threads:  # `hive work fix`: review threads (untrusted text)
         ctx["threads"] = [asdict(t) for t in run.threads]
     pr = work_actions.pr_context(env.forge, env.branch)

@@ -52,6 +52,10 @@ _FIX = (
     "Run the workflow's fixer on the PR's open review threads, then rerun its checks."
 )
 work_app.command("hive_cli.commands.work_fix:fix", name="fix", help=_FIX)
+_DISMISS = "Dismiss an open finding: it no longer blocks a loop or a gate."
+work_app.command(
+    "hive_cli.commands.work_dismiss:dismiss", name="dismiss", help=_DISMISS
+)
 # Backlog mode and the tab's step panes: lazy too.
 _BACKLOG = "hive_cli.commands.work_backlog"
 _NEXT = """Claim the next ticket a worker may take and run it.

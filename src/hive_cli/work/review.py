@@ -50,6 +50,17 @@ def finding_comment(key: Key, finding: Finding) -> str:
     return f"{finding_marker(key, finding)}\n{head}\n\n{finding.body}"
 
 
+def reply_body(key: Key, sha: str) -> str:
+    """hive's reply on a thread it retires: which commit the newer result
+    `key` reviewed. Its `hive:reply` marker keeps the thread hive's own."""
+    head = comments.marker("reply", {"key": list(key)})
+    return (
+        f"{head}\nReviewed again at `{sha[:12]}` ({key[0]}, round {key[1]}), so "
+        "hive resolved this thread. A problem that is still there has a new "
+        "comment.\n"
+    )
+
+
 def _where(finding: Finding) -> str:
     line = finding.line
     if isinstance(line, list):

@@ -7,6 +7,7 @@ runs readable when the format grows.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -171,3 +172,35 @@ def parse(text: str) -> Artifact:
         raise ValueError("artifact frontmatter is not closed")
     meta = ArtifactMeta.model_validate(yaml.safe_load(head) or {})
     return Artifact(meta=meta, body=body)
+
+
+# A person set one finding aside: (step, round, attempt, finding id).
+Dismissal = tuple[str, int, int, str]
+
+
+def with_dismissed(
+    found: list[Artifact], marks: Collection[Dismissal]
+) -> list[Artifact]:
+    """Copies of the artifacts whose open findings a person dismissed, those
+    findings reading status "dismissed". Artifacts stay immutable in their
+    store; a dismissal is a record beside them (services/work_dismiss.py).
+    No marks: `found` itself."""
+    if not marks:
+        return found
+    by_key: dict[tuple[str, int, int], set[str]] = {}
+    for step, round_, attempt, fid in marks:
+        by_key.setdefault((step, round_, attempt), set()).add(fid)
+    return [_dismissed(a, by_key.get(a.meta.key, set())) for a in found]
+
+
+def _dismissed(a: Artifact, ids: set[str]) -> Artifact:
+    if not any(f.id in ids and f.status == "open" for f in a.meta.findings):
+        return a
+    findings = [
+        f.model_copy(update={"status": "dismissed"})
+        if f.id in ids and f.status == "open"
+        else f
+        for f in a.meta.findings
+    ]
+    meta = a.meta.model_copy(update={"findings": findings})
+    return a.model_copy(update={"meta": meta})

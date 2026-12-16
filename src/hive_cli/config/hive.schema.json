@@ -325,10 +325,22 @@
           "title": "Checks",
           "type": "boolean"
         },
+        "in_progress": {
+          "default": false,
+          "description": "With checks in github_app mode: a step's check run starts as in_progress when the step starts and completes with its result",
+          "title": "In Progress",
+          "type": "boolean"
+        },
         "reviews": {
           "default": false,
           "description": "Post review findings as pull request review comments, and resolve hive's own threads once a newer round replaces them",
           "title": "Reviews",
+          "type": "boolean"
+        },
+        "thread_replies": {
+          "default": false,
+          "description": "With reviews: before hive resolves its own thread, reply with the commit a newer round reviewed",
+          "title": "Thread Replies",
           "type": "boolean"
         }
       },

@@ -87,6 +87,40 @@ def shell_env(parent: Mapping[str, str], deny: tuple[str, ...]) -> dict[str, str
     }
 
 
+def git_env(
+    repo: Path | None = None, *, parent: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The env of hive's own git calls in a worktree (worktree add, add,
+    commit, push, fetch, reset, status...). Git hooks run there, and agents
+    may have edited them, so they get what a shell step gets: no forge
+    tokens, no AWS_* keys, no app key, no agent login, nothing
+    work.shell_env_deny names. `repo` (a checkout, main or linked): the app
+    key name its main checkout's config sets is denied too, though this
+    process may run in a linked worktree that never reads that config.
+    SSH_AUTH_SOCK, GPG and git's own settings stay (signing, ssh)."""
+    keys = secret_env_of(main_checkout(repo)) if repo is not None else ()
+    deny = (*runner.NEVER, *shell_deny(None), *keys)
+    return shell_env(os.environ if parent is None else parent, deny)
+
+
+def main_checkout(path: Path) -> Path:
+    """The main checkout of `path`: a linked worktree's `.git` file names
+    `<main>/.git/worktrees/<name>`. No spawn; `path` itself otherwise."""
+    dot = path / ".git"
+    try:
+        text = dot.read_text(encoding="utf-8") if dot.is_file() else ""
+    except OSError:
+        return path
+    if not text.startswith("gitdir:"):
+        return path
+    gitdir = Path(text.removeprefix("gitdir:").strip())
+    if not gitdir.is_absolute():
+        gitdir = (path / gitdir).resolve()
+    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return gitdir.parent.parent.parent
+    return path
+
+
 def _auth_problems(agents: set[str], parent_env: Mapping[str, str]) -> list[str]:
     """Each granted login name must be set. Returns warnings; raises HiveError."""
     for agent in sorted(agents):

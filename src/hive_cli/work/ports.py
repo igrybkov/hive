@@ -303,16 +303,20 @@ class Forge(Protocol):
             (COMMENT) for one result; the adapter places each finding on a
             diff line, on the file, or in the review body
         threads(pr) -> list[ReviewThread]       thread_resolve
-        retire(threads)                         thread_resolve: retire them
+        retire(threads, replies=None)           thread_resolve: retire them
             (GitHub resolves them and minimizes hive's comments in them;
             Gitea resolves them, or posts a won't-fix review it reads back
-            as resolved where the server cannot resolve)
+            as resolved where the server cannot resolve). `replies` maps a
+            thread id to hive's reply, posted first where the forge can
+            (GitHub; Gitea ignores it)
         post_status(sha, context, state, description, url)
                                                 commit_statuses
-        post_check(sha, name, state, title, url, findings)
+        post_check(sha, name, state, title, url, findings, run_id=None)
                                                 check_runs: one check run
             per result, with the open findings as annotations; replaces
-            post_status
+            post_status. `run_id`: complete that started run instead
+        start_check(sha, name, url) -> int      check_runs: an in_progress
+            run for a step that starts now (its id)
         pr_commits(pr) -> set[str]              commit_statuses or
             check_runs: the PR's own commits (a status or a check run
             never goes on a shared base commit)

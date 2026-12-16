@@ -254,3 +254,32 @@ def test_a_step_that_changed_nothing_puts_no_status_on_the_shared_base(repo, gh)
     assert not any(s["sha"] == base for s in gh.statuses)
     assert "hive/plan" not in {s["context"] for s in gh.statuses}
     assert "hive/verify/gate" in {s["context"] for s in gh.statuses}
+
+
+def test_thread_replies_name_the_commit_before_resolving(repo, gh):
+    setup(repo, "test -f fixed.txt")
+    with (repo / ".hive.local.yml").open("a") as fh:
+        fh.write("    thread_replies: true\n")
+    reset_settings()
+    agent = ReviewingAgent(
+        findings={"verify/review": lambda n: ROUND_1 if n == 1 else []},
+        on_call={
+            ("verify/review", 2): lambda: gh.thread(12, "feature.py", 1, "Hm.", "alice")
+        },
+    )
+    report = run(repo, agent)
+    assert report.finished == "done"
+    sha = head(report.worktree)[:12]
+    ours = [thread_of(gh, "F1"), thread_of(gh, "F2")]
+    for t in ours:
+        root, reply = t["comments"]["nodes"]
+        assert t["isResolved"]
+        assert reply["author"]["login"] == "octo"
+        assert reply["body"].startswith("<!-- hive:reply ")
+        assert f"Reviewed again at `{sha}` (verify/review, round 2)" in reply["body"]
+        assert not reply["isMinimized"] and root["isMinimized"]
+        replied = gh.calls.index(("GRAPHQL", f"reply {t['id']}"))
+        assert replied < gh.calls.index(("GRAPHQL", f"resolve {t['id']}"))
+    (alice,) = [t for t in gh.all_threads(12) if t not in ours]
+    assert len(alice["comments"]["nodes"]) == 1 and not alice["isResolved"]
+    assert sorted(gh.replied()) == sorted(t["id"] for t in ours)

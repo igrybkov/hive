@@ -20,7 +20,7 @@ from ..config import get_settings
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work.ports import Ticket
-from . import work_sources, worktrees
+from . import work_checks, work_sources, worktrees
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,8 @@ def _open_github(
     forge_store = get_settings().work.checked().artifacts.backend == "forge"
     if not wt.is_dir():
         if forge_store and provision:
-            wt = worktrees.provision(branch, main_repo)
+            env = work_checks.git_env(main_repo)  # hooks get no secrets
+            wt = worktrees.provision(branch, main_repo, git_env=env)
         elif missing or forge_store:
             raise HiveError(
                 f"no worktree for {t.ref} on this machine",

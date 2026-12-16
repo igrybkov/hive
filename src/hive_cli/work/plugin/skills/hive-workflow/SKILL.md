@@ -98,6 +98,10 @@ Zellij or tmux). Then follow this section instead of section 2:
     `hive work attach <ref>` (reopen the step's session as a chat, only
     when the step ran before), or
     `hive work <ref> --headless` (run it headless).
+- When the user says a finding does not matter, run
+  `hive work dismiss <ref> <id> --step <step>` (`hive work findings <ref>`
+  lists the ids, with each step in brackets). Then continue the run with
+  `hive work <ref>` in the background.
 - `hive work stop <ref>` stops the run. Closing this pane loses nothing:
   hive holds every bit of state.
 - Never run `hive work watch` here without `--until-stop`: it never
