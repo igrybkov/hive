@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.27.0 (2026-12-16)
+
+### Features
+
+- **work**: Dismiss findings, thread replies, in_progress check runs, clean git env
+  ([#51](https://github.com/igrybkov/hive/pull/51),
+  [`093f328`](https://github.com/igrybkov/hive/commit/093f328b64a18896b162cca06c54bdcce102f8fe))
+
+
 ## v0.26.1 (2026-12-16)
 
 ### Bug Fixes
