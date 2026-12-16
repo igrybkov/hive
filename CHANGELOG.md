@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.26.1 (2026-12-16)
+
+### Bug Fixes
+
+- **work**: One stable host identity for claims and artifacts
+  ([#50](https://github.com/igrybkov/hive/pull/50),
+  [`67d9c94`](https://github.com/igrybkov/hive/commit/67d9c94908988880b218a936844277f1106d269e))
+
+
 ## v0.26.0 (2026-12-15)
 
 ### Features
