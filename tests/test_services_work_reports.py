@@ -23,6 +23,9 @@ class FakeForge:
     calls: list = field(default_factory=list)
     fail: bool = False
     foreign: set = field(default_factory=set)  # commits not in the PR
+    open_threads: list = field(default_factory=list)  # what threads() returns
+    fail_patch: int = 0  # the next completing post_checks raise
+    _rid: int = 0
 
     def find_pr(self, branch):
         self.calls.append(("find_pr", branch))
@@ -44,10 +47,15 @@ class FakeForge:
 
     def threads(self, pr):
         self.calls.append(("threads",))
-        return []
+        return list(self.open_threads)
 
-    def retire(self, threads):
-        self.calls.append(("retire", threads))
+    def retire(self, threads, replies=None):
+        self.calls.append(("retire", threads, replies))
+
+    def start_check(self, sha, name, url):
+        self._rid += 1
+        self.calls.append(("start", sha, name, self._rid))
+        return self._rid
 
     def pr_commits(self, pr):
         self.calls.append(("pr_commits",))
@@ -56,8 +64,12 @@ class FakeForge:
     def post_status(self, sha, context, state, description, url):
         self.calls.append(("status", sha, context, state))
 
-    def post_check(self, sha, name, state, title, url, findings):
-        self.calls.append(("check", sha, name, state, [f.id for f in findings]))
+    def post_check(self, sha, name, state, title, url, findings, run_id=None):
+        if run_id is not None and self.fail_patch:
+            self.fail_patch -= 1
+            raise HiveError("GitHub is down")
+        call = ("check", sha, name, state, [f.id for f in findings])
+        self.calls.append(call if run_id is None else (*call, run_id, title))
 
     def named(self, name):
         return [c for c in self.calls if c[0] == name]
@@ -65,6 +77,16 @@ class FakeForge:
 
 class Store:
     capabilities = StoreCapabilities()
+    found: list = []
+
+    def all(self):
+        return list(self.found)
+
+    @classmethod
+    def with_found(cls, found):
+        store = cls()
+        store.found = list(found)
+        return store
 
 
 PR = PullRequest(12, "https://x/pull/12", True, "acme/widgets", head_sha="old")
@@ -356,3 +378,181 @@ def test_after_stop_never_raises_on_a_store_error(monkeypatch, error):
     r.after_stop("run", Broken(), model=None)  # the run's own result stands
     assert forge.calls == []
     assert progress and "GitHub is down" in progress[0]
+
+
+# -- thread replies ---------------------------------------------------------
+
+
+def _hive_thread(tid, key):
+    from hive_cli.work import review
+    from hive_cli.work.ports import ReviewThread, ThreadComment
+
+    f = Finding(id="F1", path="a.py", line=1, severity="major", body="x")
+    root = ThreadComment(
+        f"C{tid}", "octo", review.finding_comment(key, f), "", True, False
+    )
+    return ReviewThread(tid, "a.py", 1, False, False, (root,))
+
+
+SHA2 = "2222222222222222222222222222222222222222"
+
+
+def _round_two(monkeypatch, replies, tree=SHA2):
+    forge = FakeForge(PR)
+    forge.open_threads = [_hive_thread("T1", ("review", 1, 1))]
+    r, _ = _reports(forge, monkeypatch)
+    r.replies = replies
+    found = [
+        _a("review", findings=["F1"]),
+        _a("review", round_=2, findings=["F9"], tree=tree),
+    ]
+    _pass(r, Store(), found)
+    (call,) = forge.named("retire")
+    return call
+
+
+def test_replies_off_send_none(monkeypatch):
+    _, threads, replies = _round_two(monkeypatch, replies=False)
+    assert [t.id for t in threads] == ["T1"] and replies == {}
+
+
+def test_replies_name_the_commit_the_newer_result_reviewed(monkeypatch):
+    from hive_cli.work import review
+
+    _, threads, replies = _round_two(monkeypatch, replies=True)
+    assert replies == {"T1": review.reply_body(("review", 2, 1), SHA2)}
+
+
+def test_uncommitted_work_gets_no_reply_but_is_still_retired(monkeypatch):
+    _, threads, replies = _round_two(monkeypatch, replies=True, tree=f"{SHA2}+abc")
+    assert [t.id for t in threads] == ["T1"] and replies == {}
+
+
+def test_for_run_reads_both_flags(temp_git_repo):
+    from hive_cli.config import reset_settings
+
+    (temp_git_repo / ".hive.yml").write_text(
+        "work:\n  forge_reports: {reviews: true, checks: true, "
+        "thread_replies: true, in_progress: true}\n"
+    )
+    reset_settings()
+    r = work_reports.for_run(None, "b", temp_git_repo, lambda line: None)
+    assert (r.replies, r.in_progress) == (True, True)
+
+
+# -- in_progress check runs -------------------------------------------------
+
+
+def _run(path, round_=1, attempt=1):
+    from hive_cli.work.engine import RunStep
+
+    return RunStep(path=path, kind="agent", step=None, round=round_, attempt=attempt)
+
+
+def _starting(monkeypatch, head="old", caps=CHECKS, **flags):
+    forge = FakeForge(PR, caps)
+    r, progress = _reports(forge, monkeypatch, reviews=False, checks=True)
+    r.in_progress = True
+    for name, value in flags.items():
+        setattr(r, name, value)
+    monkeypatch.setattr(r, "_head", lambda: head)
+    return forge, r, progress
+
+
+@pytest.mark.parametrize(
+    "flags", [{"in_progress": False}, {"checks": False}, {"caps": CAPS}]
+)
+def test_started_needs_the_flag_checks_and_check_runs(monkeypatch, flags):
+    forge, r, _ = _starting(monkeypatch, **flags)
+    r.started(Store(), [_run("verify/review")])
+    assert forge.named("start") == []
+
+
+def test_nothing_starts_on_a_head_github_does_not_have(monkeypatch):
+    forge, r, _ = _starting(monkeypatch, head="local-only")
+    r.started(Store(), [_run("verify/review")])
+    assert forge.named("start") == []
+    r._pushed = "local-only"  # this run pushed it
+    r.started(Store(), [_run("verify/review")])
+    assert forge.named("start") == [("start", "local-only", "hive/verify/review", 1)]
+
+
+def test_a_states_run_starts_full_paths(monkeypatch):
+    forge, r, _ = _starting(monkeypatch)
+
+    class Inner:
+        capabilities = StoreCapabilities()
+
+    r.started(work_states.StateView(Inner(), "dev", 2), [_run("verify/review")])
+    assert forge.named("start") == [("start", "old", "hive/dev@2/verify/review", 1)]
+
+
+def test_a_forge_error_at_start_is_a_warning(monkeypatch):
+    forge, r, progress = _starting(monkeypatch)
+    forge.fail = True
+    r.started(Store(), [_run("verify/review")])
+    assert progress == ["warning: could not report on the pull request: GitHub is down"]
+
+
+def test_same_commit_completes_the_started_run_in_place(monkeypatch):
+    forge, r, _ = _starting(monkeypatch)
+    r.started(Store(), [_run("verify/review")])
+    _pass(r, Store(), [_a("verify/review", findings=["F1"])])
+    assert forge.named("check") == [
+        ("check", "old", "hive/verify/review", "failure", ["F1"], 1, "Did it.")
+    ]
+
+
+def test_another_commit_moves_the_started_run(monkeypatch):
+    forge, r, _ = _starting(monkeypatch)
+    r.started(Store(), [_run("verify/fix")])
+    _pass(r, Store(), [_a("verify/fix", "agent", "pass", tree="new")])
+    moved, own = forge.named("check")
+    assert moved == (
+        "check", "old", "hive/verify/fix", "moved", [], 1,
+        "Finished: the result is on new",
+    )  # fmt: skip
+    assert own == ("check", "new", "hive/verify/fix", "success", [])
+
+
+def test_uncommitted_work_moves_the_started_run(monkeypatch):
+    forge, r, _ = _starting(monkeypatch)
+    r.started(Store(), [_run("verify/fix")])
+    _pass(r, Store(), [_a("verify/fix", "agent", "pass", tree="old+abc")])
+    (moved,) = forge.named("check")
+    assert moved[3] == "moved"
+    assert moved[-1] == "Finished: the step left uncommitted work"
+
+
+def test_a_failed_completion_is_tried_again(monkeypatch):
+    forge, r, progress = _starting(monkeypatch)
+    r.started(Store(), [_run("verify/review")])
+    forge.fail_patch = 1
+    found = [_a("verify/review", outcome="pass")]
+    _pass(r, Store(), found)
+    assert progress and "GitHub is down" in progress[-1]
+    assert forge.named("check") == []  # no second run while the first waits
+    r.settle(Store.with_found(found))
+    assert forge.named("check") == [
+        ("check", "old", "hive/verify/review", "success", [], 1, "Did it.")
+    ]
+    assert r._running == {}
+    _pass(r, Store(), [*found, _a("x", "shell")])
+    assert [c[2] for c in forge.named("check")] == ["hive/verify/review", "hive/x"]
+
+
+def test_settle_completes_started_runs_without_a_pass(monkeypatch):
+    forge, r, _ = _starting(monkeypatch)
+    r.started(Store(), [_run("@fix")])
+    r.settle(Store.with_found([_a("@fix", outcome="error", tree="old")]))
+    (done,) = forge.named("check")
+    assert done[:4] == ("check", "old", "hive/@fix", "error") and done[5] == 1
+    calls = len(forge.calls)
+    r.settle(Store.with_found([]))  # nothing started: nothing asked
+    assert len(forge.calls) == calls
+
+
+def test_starting_prints_the_same_lines():
+    lines = []
+    work_reports.starting(None, Store(), [_run("a"), _run("b/fix", 2, 3)], lines.append)
+    assert lines == ["→ a (round 1, attempt 1)", "→ b/fix (round 2, attempt 3)"]

@@ -7,6 +7,7 @@ One machine only. Layout under `<data>/hive/work/<repo>/`:
     runs/<id>/<step path>/<round>-<attempt>.md   artifact (written once)
     runs/<id>/<step path>/<round>-<attempt>.log  full step log
     runs/<id>/<step path>/<round>-<attempt>.answer.txt  the user's answer
+    runs/<id>/<step path>/<round>-<attempt>.<hash>.dismissed.json  work_dismiss
     runs/<id>/claim.json                    who runs this ticket now
     runs/<id>/claim.lock                    flock: one claim change at a time
     tickets/.admission.lock                 flock: backlog admission
@@ -43,6 +44,7 @@ from ..work.ports import (
     Ticket,
     TicketStatus,
 )
+from . import work_dismiss
 
 
 def work_root(main_repo: Path, override: str | None = None) -> Path:
@@ -282,7 +284,7 @@ class LocalStore:
                 found.append(art.parse(path.read_text(encoding="utf-8")))
             except ValueError:
                 continue  # not an artifact (or a damaged one): skip, never crash
-        return found
+        return art.with_dismissed(found, work_dismiss.marks(self.run_dir))
 
     def _answer_path(self, step: str, round_: int, attempt: int) -> Path:
         base = self._base(step, round_, attempt)

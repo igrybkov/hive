@@ -103,6 +103,8 @@ def test_a_full_run_as_a_github_app(repo, gh, app):  # noqa: F811
     ]  # fmt: skip
     gate = runs(gh, "hive/verify/gate")
     assert [r["conclusion"] for r in gate] == ["failure", "success"]
+    # in_progress is off: every run is created completed, as before.
+    assert {r["created_status"] for r in gh.check_runs} == {"completed"}
 
     # Ready only after the passing gate's check run.
     ready = gh.calls.index(("GRAPHQL", "markPullRequestReadyForReview"))
@@ -154,3 +156,72 @@ def test_a_run_stop_still_reports_the_steps_that_finished(repo, gh):  # noqa: F8
     agent = ReviewingAgent(on_call={("verify/review", 1): cancel.set})
     run(repo, agent, cancel=cancel)
     assert [r["conclusion"] for r in runs(gh, "hive/verify/review")] == ["success"]
+
+
+def test_in_progress_runs_start_with_the_step_and_complete_with_it(
+    repo,  # noqa: F811
+    gh,
+):
+    app_setup(repo, GATE)
+    cfg = repo / ".hive.local.yml"
+    text = cfg.read_text().replace(
+        "    checks: true\n", "    checks: true\n    in_progress: true\n"
+    )
+    cfg.write_text(text)
+    reset_settings()
+    agent = ReviewingAgent(
+        findings={"verify/review": lambda n: ROUND_1 if n == 1 else []}
+    )
+    report = run(repo, agent)
+    assert report.finished == "done"
+    assert any(r["created_status"] == "in_progress" for r in gh.check_runs)
+    assert {r["status"] for r in gh.check_runs} == {"completed"}  # none spins
+    gate = runs(gh, "hive/verify/gate")
+    assert [r["created_status"] for r in gate] == ["in_progress", "in_progress"]
+    assert [r["conclusion"] for r in gate] == ["failure", "success"]
+    # the fixer committed: its started run moved, its result has its own run
+    fix = runs(gh, "hive/verify/fix")
+    assert [r["conclusion"] for r in fix] == ["neutral", "success"]
+    assert fix[0]["output"]["title"].startswith("Finished: the result is on ")
+    assert fix[0]["head_sha"] != fix[1]["head_sha"]
+    ready = gh.calls.index(("GRAPHQL", "markPullRequestReadyForReview"))
+    assert ready > gate[-1]["done_at"]
+
+
+def test_a_stopped_fixer_leaves_no_check_run_in_progress(repo, gh):  # noqa: F811
+    """`hive work fix` returns right after a stopped @fix, before any loop
+    pass: its started run is still completed with its result."""
+    from test_work_github_reviews_run import REF
+
+    from hive_cli.agents.runner import StepResult
+    from hive_cli.agents.runners import RUNNERS
+    from hive_cli.services import work_fix, work_run
+
+    app_setup(repo, GATE)
+    cfg = repo / ".hive.local.yml"
+    cfg.write_text(
+        cfg.read_text().replace(
+            "    checks: true\n", "    checks: true\n    in_progress: true\n"
+        )
+    )
+    reset_settings()
+    first = ReviewingAgent(
+        findings={"verify/review": lambda n: ROUND_1 if n == 1 else []}
+    )
+    assert run(repo, first).finished == "done"
+    gh.thread(12, "feature.py", 1, "Please rename this.", "alice")
+    stopped = StepResult(exit_code=124, failed=True, error_kind="stopped")
+    opts = work_run.Options(
+        workflow="t",
+        runners=RUNNERS,
+        launch=ReviewingAgent(results={"@fix": stopped}),
+        sleep=lambda s: None,
+    )
+    result = work_fix.fix(REF, repo, opts)
+    assert result.report is not None and result.report.finished != "done"
+    (fixer,) = runs(gh, "hive/@fix")
+    assert fixer["created_status"] == "in_progress"
+    assert fixer["status"] == "completed"
+    # stopped mid-work: no commit, so the run says where the result is
+    assert fixer["output"]["title"] == "Finished: the step left uncommitted work"
+    assert {r["status"] for r in gh.check_runs} == {"completed"}

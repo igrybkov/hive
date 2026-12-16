@@ -6,7 +6,9 @@ the run stands if:
 
 - the run had stopped (needs-human or failed), or was interrupted after a
   step in that block failed: starting it again is the request to retry it,
-  on fresh rounds, rather than to hand the failure to a fixer;
+  on fresh rounds, rather than to hand the failure to a fixer. A run that
+  stopped, and goes on only because a person dismissed findings since, is
+  continued instead;
 - a step in that block, or after it, changed in the workflow (its command,
   prompt, partials, model ...): its old results describe another step;
 - the repo state (HEAD plus uncommitted changes) differs from the state
@@ -31,25 +33,30 @@ from pathlib import Path
 from ..core import proc
 from ..core.errors import HiveError
 from ..work import engine
-from ..work.artifacts import STOPPED, Artifact, ArtifactMeta
+from ..work.artifacts import RECORD_KINDS, STOPPED, Artifact, ArtifactMeta
 from ..work.models import Workflow
+from . import work_checks
 
 GIT_TIMEOUT = 30.0
 
 
 def tree_stamp(worktree: Path) -> str:
     """HEAD, plus a hash of uncommitted changes when there are any."""
-    head = proc.run(["git", "rev-parse", "HEAD"], cwd=worktree, timeout=GIT_TIMEOUT)
+    env = work_checks.git_env(worktree)
+    head = proc.run(
+        ["git", "rev-parse", "HEAD"], cwd=worktree, timeout=GIT_TIMEOUT, env=env
+    )
     status = proc.run(
         ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
         cwd=worktree,
         timeout=GIT_TIMEOUT,
+        env=env,
     )
     sha = head.stdout.strip()
     if not status.stdout:
         return sha
     diff = proc.run(
-        ["git", "diff", "HEAD", "--binary"], cwd=worktree, timeout=GIT_TIMEOUT
+        ["git", "diff", "HEAD", "--binary"], cwd=worktree, timeout=GIT_TIMEOUT, env=env
     )
     digest = hashlib.sha256((status.stdout + diff.stdout).encode()).hexdigest()
     return f"{sha}+{digest[:12]}"
@@ -90,6 +97,55 @@ def _failed_in(counted: Sequence[ArtifactMeta], block: str, workflow: Workflow) 
         m.outcome in ("fail", "error") and m.error_kind != STOPPED
         for m in latest.values()
     )
+
+
+def _retry(
+    workflow: Workflow,
+    artifacts: Sequence[ArtifactMeta],
+    counted: Sequence[ArtifactMeta],
+    now: engine.Next,
+    stands: str,
+    error_retries: int,
+    answers: Mapping[tuple[str, int, int], str] | None,
+) -> str | None:
+    """Why the block where the run stands is retried, if it is."""
+    if now.finished in ("needs-human", "failed"):
+        return f"retrying, it stopped ({now.reason})"
+    if _unblocked(workflow, artifacts, error_retries, answers):
+        return None  # a person dismissed what stopped it: go on, do not retry
+    if _failed_in(counted, stands, workflow):
+        return "retrying, it was interrupted after a failure"
+    return None
+
+
+def _unblocked(
+    workflow: Workflow,
+    artifacts: Sequence[ArtifactMeta],
+    error_retries: int,
+    answers: Mapping[tuple[str, int, int], str] | None,
+) -> bool:
+    """The run stopped, and only findings a person dismissed since (`hive
+    work dismiss`) let it go on: continuing is the request to go past them,
+    so the block keeps its rounds rather than starting over. Only
+    dismissals on each step's latest result count: once the run went on,
+    older ones change nothing here."""
+    latest: dict[str, ArtifactMeta] = {}
+    for m in sorted(artifacts, key=lambda m: (m.epoch, m.round, m.attempt)):
+        if m.kind not in RECORD_KINDS:
+            latest[m.step] = m
+    if not any(f.status == "dismissed" for m in latest.values() for f in m.findings):
+        return False
+    before = [_undismissed(m) for m in artifacts]
+    was = engine.advance(workflow, before, error_retries=error_retries, answers=answers)
+    return was.finished in ("needs-human", "failed")
+
+
+def _undismissed(m: ArtifactMeta) -> ArtifactMeta:
+    findings = [
+        f.model_copy(update={"status": "open"}) if f.status == "dismissed" else f
+        for f in m.findings
+    ]
+    return m.model_copy(update={"findings": findings})
 
 
 def _held_by_a_question(now: engine.Next) -> Plan | None:
@@ -149,10 +205,9 @@ def plan(
     held = _held_by_a_question(now)
     if held:
         return held
-    if now.finished in ("needs-human", "failed"):
-        reasons.append(f"retrying, it stopped ({now.reason})")
-    elif _failed_in(counted, stands, workflow):
-        reasons.append("retrying, it was interrupted after a failure")
+    retry = _retry(workflow, artifacts, counted, now, stands, error_retries, answers)
+    if retry:
+        reasons.append(retry)
     for path in _changed(counted, prints):
         top = _top(path)
         if top in names and names.index(top) < start:

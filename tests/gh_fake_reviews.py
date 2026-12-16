@@ -8,8 +8,10 @@ file not in the PR, gets HTTP 422 as on GitHub.
 
 GraphQL: `reviewThreads` serves the threads built from posted review
 comments plus the ones tests add (`thread()`); an aliased mutation applies
-each `resolveReviewThread` and `minimizeComment` and records
-("GRAPHQL", "resolve <id>") and ("GRAPHQL", "minimize <id>").
+each `addPullRequestReviewThreadReply` (first, as hive's account),
+`resolveReviewThread` and `minimizeComment`, and records
+("GRAPHQL", "reply <id>"), ("GRAPHQL", "resolve <id>") and
+("GRAPHQL", "minimize <id>").
 """
 
 from __future__ import annotations
@@ -26,6 +28,10 @@ FIXTURES = Path(__file__).parent / "fixtures" / "github"
 _RESOLVE = re.compile(r'resolveReviewThread\(input: \{threadId: ("[^"]+")\}\)')
 _MINIMIZE = re.compile(
     r'minimizeComment\(input: \{subjectId: ("[^"]+"), classifier: OUTDATED\}\)'
+)
+_REPLY = re.compile(
+    r"addPullRequestReviewThreadReply\(input: \{pullRequestReviewThreadId: "
+    r'("[^"]+"), body: ("(?:[^"\\]|\\.)*")\}\)'
 )
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
@@ -95,6 +101,9 @@ class ReviewsMixin:
 
     def resolved(self) -> list[str]:
         return [p.split(" ", 1)[1] for m, p in self.calls if p.startswith("resolve ")]
+
+    def replied(self) -> list[str]:
+        return [p.split(" ", 1)[1] for m, p in self.calls if p.startswith("reply ")]
 
     def minimized(self) -> list[str]:
         return [p.split(" ", 1)[1] for m, p in self.calls if p.startswith("minimize ")]
@@ -298,6 +307,9 @@ class ReviewsMixin:
         notes = self._annotations(body.get("output") or {})
         run = {**copy.deepcopy(body), "id": 4400000001 + len(self.check_runs)}
         run.update(annotations=notes, at=len(self.calls) - 1, requests=1)
+        # How it was created, and the call index when it was completed.
+        run["created_status"] = body["status"]
+        run["done_at"] = run["at"] if body["status"] == "completed" else None
         self.check_runs.append(run)
         out = _recorded("check_run_created.json")
         out.update(id=run["id"], name=body["name"], head_sha=body["head_sha"])
@@ -305,8 +317,17 @@ class ReviewsMixin:
 
     def _patch_check_run(self, rid: int, body: dict) -> dict:
         (run,) = [r for r in self.check_runs if r["id"] == rid]
+        assert "head_sha" not in body, body  # a run's commit never changes
         run["annotations"] += self._annotations(body.get("output") or {})
         run["requests"] += 1
+        for name in ("status", "conclusion", "details_url"):
+            if name in body:
+                run[name] = body[name]
+        for name in ("title", "summary"):
+            if name in (body.get("output") or {}):
+                run["output"][name] = body["output"][name]
+        if body.get("status") == "completed" and run["done_at"] is None:
+            run["done_at"] = len(self.calls) - 1
         out = _recorded("check_run_created.json")
         out.update(id=rid, name=run["name"], head_sha=run["head_sha"])
         return out
@@ -353,6 +374,13 @@ class ReviewsMixin:
         data = {}
         by_id = {t["id"]: t for ts in self.threads.values() for t in ts}
         comments = {c["id"]: c for t in by_id.values() for c in t["comments"]["nodes"]}
+        for n, (raw, body) in enumerate(_REPLY.findall(query)):
+            tid = json.loads(raw)
+            self.calls.append(("GRAPHQL", f"reply {tid}"))
+            made = self.reply(by_id[tid], json.loads(body), self.me)
+            out = _recorded("graphql_thread_reply.json")["data"]["a0"]
+            out["comment"]["id"] = made["id"]
+            data[f"a{n}"] = out
         for n, raw in enumerate(_RESOLVE.findall(query)):
             tid = json.loads(raw)
             self.calls.append(("GRAPHQL", f"resolve {tid}"))

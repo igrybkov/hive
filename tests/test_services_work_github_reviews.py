@@ -189,6 +189,58 @@ class TestRetire:
         ]
         assert ops == [50, 10]
 
+    def _seen(self, monkeypatch):
+        seen = []
+        client = wg.Gh()
+        monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
+        return seen, wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+
+    def test_a_reply_goes_first_in_the_same_mutation(self, gh, monkeypatch):
+        seen, forge = self._seen(monkeypatch)
+        body = 'He said "fixed"\nat `abc`'
+        forge.retire([_thread("T1", _c("C1")), _thread("T2")], replies={"T1": body})
+        (query,) = seen
+        reply = (
+            "a0: addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "
+            f'"T1", body: {json.dumps(body)}}}) {{ comment {{ id }} }}'
+        )
+        assert reply in query
+        assert query.index("a0:") < query.index("r1: resolveReviewThread")
+        assert query.count("addPullRequestReviewThreadReply") == 1
+
+    def test_no_replies_build_the_same_document(self, gh, monkeypatch):
+        seen, forge = self._seen(monkeypatch)
+        threads = [_thread("T1", _c("C1")), _thread("T2", _c("C3"))]
+        forge.retire(threads)
+        forge.retire(threads, replies={})
+        assert seen[0] == seen[1]
+        assert seen[0] == (
+            "mutation {\n"
+            '  r0: resolveReviewThread(input: {threadId: "T1"}) { thread { id } }\n'
+            '  m1: minimizeComment(input: {subjectId: "C1", classifier: OUTDATED}) '
+            "{ minimizedComment { isMinimized } }\n"
+            '  r2: resolveReviewThread(input: {threadId: "T2"}) { thread { id } }\n'
+            '  m3: minimizeComment(input: {subjectId: "C3", classifier: OUTDATED}) '
+            "{ minimizedComment { isMinimized } }\n"
+            "}"
+        )
+
+    def test_a_reply_against_the_fake(self, gh):
+        t = gh.thread(
+            12, "feature.py", 2, review.finding_comment(KEY, _f("F1")), "octo"
+        )
+        forge = _forge()
+        body = review.reply_body(("verify/review", 2, 1), SHA)
+        forge.retire(forge.threads(PR), replies={t["id"]: body})
+        root, reply = t["comments"]["nodes"]
+        assert reply["body"] == body and reply["author"]["login"] == "octo"
+        assert gh.minimized() == [root["id"]]  # the reply stays visible
+        assert gh.calls.index(("GRAPHQL", f"reply {t['id']}")) < gh.calls.index(
+            ("GRAPHQL", f"resolve {t['id']}")
+        )
+        (thread,) = forge.threads(PR)
+        assert review.is_agent_thread(thread)  # the marked reply is hive's
+
     def test_against_the_fake(self, gh):
         t = gh.thread(
             12, "feature.py", 2, review.finding_comment(KEY, _f("F1")), "octo"
@@ -391,3 +443,42 @@ class TestCheckRuns:
         ]
         _app_forge(gh).post_check(SHA, "hive/r", "failure", "t", PR.url, findings)
         assert len(gh.check_runs[0]["output"]["summary"]) <= 65535
+
+
+class TestStartedCheckRuns:
+    def test_start_check_posts_in_progress(self, gh):
+        rid = _app_forge(gh).start_check(SHA, "hive/verify/review", PR.url)
+        (run,) = gh.check_runs
+        assert rid == run["id"]
+        assert (run["status"], run["created_status"]) == ("in_progress", "in_progress")
+        assert "conclusion" not in run and run["details_url"] == PR.url
+
+    def test_post_check_with_run_id_completes_it_in_place(self, gh):
+        forge = _app_forge(gh)
+        rid = forge.start_check(SHA, "hive/r", PR.url)
+        findings = [_sev(f"F{n}", "minor", n) for n in range(1, 61)]
+        forge.post_check(SHA, "hive/r", "failure", "t", PR.url, findings, run_id=rid)
+        (run,) = gh.check_runs
+        assert (run["status"], run["conclusion"]) == ("completed", "failure")
+        assert run["output"]["title"] == "t"
+        assert len(run["annotations"]) == 60
+        assert gh.count("POST", "check-runs$") == 1
+        assert gh.count("PATCH", r"check-runs/\d+$") == 2  # completion + batch
+
+    def test_a_refused_completion_retries_without_annotations(self, gh):
+        gh.reject_annotations.add("bad.py")
+        forge = _app_forge(gh)
+        rid = forge.start_check(SHA, "hive/r", PR.url)
+        findings = [_sev("F1", "major", 1, path="bad.py")]
+        forge.post_check(SHA, "hive/r", "failure", "t", PR.url, findings, run_id=rid)
+        (run,) = gh.check_runs
+        assert run["status"] == "completed" and run["annotations"] == []
+        assert gh.count("PATCH", r"check-runs/\d+$") == 2
+
+    def test_moved_is_neutral_with_no_annotations(self, gh):
+        forge = _app_forge(gh)
+        rid = forge.start_check(SHA, "hive/r", PR.url)
+        findings = [_sev("F1", "major", 1)]
+        forge.post_check(SHA, "hive/r", "moved", "Finished", PR.url, findings, rid)
+        (run,) = gh.check_runs
+        assert (run["conclusion"], run["annotations"]) == ("neutral", [])

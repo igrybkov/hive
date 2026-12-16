@@ -499,6 +499,7 @@ Drive tickets through agent workflows.
 │ comment      Leave feedback on a ticket. The next agent state gets it as input.                  │
 │ config       Show the workflow a ticket gets and why, and render every template.                 │
 │ coordinator  Start the ticket tab's coordinator: Claude with hive's plugin.                      │
+│ dismiss      Dismiss an open finding: it no longer blocks a loop or a gate.                      │
 │ done         End the current step (agents call this). Then stop working.                         │
 │ findings     List the run's current findings (each step's latest artifact).                      │
 │ fix          Run the workflow's fixer on the PR's open review threads, then rerun its checks.    │
@@ -848,6 +849,18 @@ Print a ticket's run events, one line each, as they happen.
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  TICKET --ticket  Ticket reference: local:ID, #N or gh:owner/repo#N. [required]                │
 │    --until-stop     Exit after the run stops (at once if none runs). [default: False]            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work dismiss --help ===
+Usage: hive work dismiss [OPTIONS] TICKET FINDING
+
+Dismiss an open finding: it no longer blocks a loop or a gate.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket    Ticket reference: local:ID, #N or gh:owner/repo#N. [required]              │
+│ *  FINDING --finding  The finding's id, as hive work findings lists it (F1). [required]          │
+│    --step             The finding's step, as hive work findings shows it in brackets (needed     │
+│                       when several steps have the id).                                           │
+│    --reason           Why; kept with the dismissal. [default: ""]                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND

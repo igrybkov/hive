@@ -191,7 +191,8 @@ def _worktree(sources: Any, main_repo: Path, progress: Callable[[str], None]) ->
     path = worktree_paths.compute_worktree_path(branch, main_repo)
     if path.is_dir():
         return path
-    return worktrees.provision(branch, main_repo, progress=progress)
+    env = work_checks.git_env(main_repo)  # post-checkout hooks get no secrets
+    return worktrees.provision(branch, main_repo, progress=progress, git_env=env)
 
 
 def _same_dir(a: str, b: Path) -> bool:

@@ -74,6 +74,15 @@ def test_place_three_tiers():
 # -- markers ----------------------------------------------------------------
 
 
+def test_reply_body_is_marked_and_names_the_commit():
+    from hive_cli.work import comments
+
+    body = review.reply_body(("verify/review", 2, 1), "0123456789abcdef0123")
+    assert comments.read_marker(body) == ("reply", {"key": ["verify/review", 2, 1]})
+    assert "Reviewed again at `0123456789ab` (verify/review, round 2)" in body
+    assert "0123456789abc" not in body
+
+
 def test_markers_round_trip():
     body = review.finding_comment(KEY, _finding(category="security"))
     assert review.posted_key(body) == KEY

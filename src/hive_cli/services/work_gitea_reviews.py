@@ -298,10 +298,15 @@ class GiteaReviewForge(work_gitea.GiteaForge):
             writer=person and self._writers(repo).writer(login),
         )
 
-    def retire(self, threads: Sequence[ReviewThread]) -> None:
+    def retire(
+        self,
+        threads: Sequence[ReviewThread],
+        replies: Mapping[str, str] | None = None,
+    ) -> None:
         """Retire them: one won't-fix review per PR names the threads that
         are marked, and on Gitea 1.26+ a conversation's root is resolved
-        (one call each) when nothing in that conversation stays open."""
+        (one call each) when nothing in that conversation stays open.
+        `replies` is ignored: the won't-fix review already says why."""
         if not threads:
             return
         native = work_gitea_api.can_resolve(self.api.version())

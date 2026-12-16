@@ -150,7 +150,8 @@ def _worktree(branch: str, main_repo: Path, progress: Callable[[str], None]) -> 
     path = worktree_paths.compute_worktree_path(branch, main_repo)
     if path.is_dir():
         return path
-    return worktrees.provision(branch, main_repo, progress=progress)
+    env = work_checks.git_env(main_repo)  # post-checkout hooks get no secrets
+    return worktrees.provision(branch, main_repo, progress=progress, git_env=env)
 
 
 def run_workflow(found: list[Artifact]) -> str | None:
@@ -497,8 +498,7 @@ def _run_batch(
     stops = env.stops or CancelGroup(opts.cancel)
     # Every running step, so `hive work stop --step S` can check S.
     beat.renew(step=", ".join(r.path for r in runs))
-    for run in runs:
-        opts.progress(f"→ {run.path} (round {run.round}, attempt {run.attempt})")
+    work_reports.starting(env.reports, store, runs, opts.progress)
 
     def one(run):
         # Each step has its own stop, set by the run's stop too.

@@ -590,6 +590,7 @@ hive work loop --max 2         # keep two tickets in flight until none is ready
 hive work show local:1         # every step's artifact
 hive work watch local:1        # one line per run event as it happens; --until-stop ends with the run
 hive work findings local:1     # current findings; --none exits 1 if any match
+hive work dismiss local:1 F1 --step verify/review  # set a finding aside; continue with hive work local:1
 
 hive work new "Add login"      # make a local ticket (first line = title), start it
 hive work answer local:1 "yes" # answer a step's question; it resumes that session
@@ -1125,6 +1126,8 @@ work:
   forge_reports:
     reviews: true  # findings as PR review comments
     checks: true   # a commit status per step: hive/<step path>
+    thread_replies: false  # with reviews: reply before resolving hive's thread
+    in_progress: false     # with checks as a GitHub App: runs start in_progress
 ```
 
 With `reviews`, each step's newest result with open findings becomes one
@@ -1142,6 +1145,12 @@ ahead of the PR, so comments and statuses land on the commit they are
 about. A failed GitHub call is a warning; it never stops the run. As a
 GitHub App (below), `checks` posts a check run per step instead of a
 commit status.
+
+With `thread_replies`, hive replies on each of its own threads before it
+resolves it. The reply names the commit the newer round reviewed, and a
+problem that is still there gets a new comment. With no commit (the step
+left uncommitted work) there is no reply; the thread is still resolved.
+Gitea ignores this flag: its won't-fix review already says why.
 
 #### GitHub App identity
 
@@ -1178,7 +1187,18 @@ What changes in app mode:
   commit status. Open findings with lines show as annotations.
 - `hive work comment` posts as the app, and those comments count as
   feedback.
+- With `forge_reports.in_progress`, a step's check run starts as
+  `in_progress` when the step starts, on the PR's head (only when that is
+  the worktree's HEAD). It is completed with the step's result. When the
+  step committed, the started run is completed as neutral ("Finished: the
+  result is on <sha>") and the result gets its own run on its commit.
 - Pushes still use your own git credentials.
+- hive's own git calls for a run (creating its worktree, commit, push,
+  fetch, status) never get `GH_TOKEN`, `GITHUB_TOKEN`, `AWS_*` keys, the
+  app's key (also the name the main checkout's config sets) or an agent
+  login, since git hooks run code agents can edit. If your git credential
+  helper needs `GH_TOKEN`, use ssh or `gh auth setup-git` with a stored
+  login instead.
 - The ticket's repo and origin must have the same owner: one app
   installation covers one owner.
 
@@ -1191,8 +1211,20 @@ untrusted text. A custom `preamble.md` must show `threads` itself, or the
 fixer gets only its prompt. Then the run restarts at that loop's block,
 even a finished run: the review and gate run again, new commits are
 pushed to the PR, and `mark_pr_ready` runs again. `fix` needs a `steps:`
-workflow with a loop that has `fix:`, and an open PR. `hive work dismiss`
-for findings is not built yet.
+workflow with a loop that has `fix:`, and an open PR.
+
+`hive work dismiss <ticket> <id> [--step S] [--reason TEXT]` sets one
+current finding aside (local and s3 artifact stores). It then reads
+`dismissed` in `hive work findings` and `show`, gates that ask for open
+findings skip it, a loop's progress check stops counting it, and a fixer no
+longer gets it. The step's own outcome stays. The dismissal is about that
+one result: a newer round that reports the problem again makes a new, open
+finding. `--step` picks the step when several have that id (as `findings`
+shows it in brackets). Continue the run with `hive work <ticket>`: a run
+that stopped only because of the dismissed findings goes on where it
+stopped instead of starting the block over. Name the ticket with its
+prefix (`local:7`, `'#7'`): a bare number is refused. Steps (agent, shell or pane) can't dismiss
+findings.
 
 #### Gitea and Forgejo
 
@@ -1642,6 +1674,8 @@ work:
   forge_reports:
     reviews: false # findings as review comments; resolve hive's old threads
     checks: false # a commit status per step (hive/<step path>); app: a check run
+    thread_replies: false # with reviews: reply with the reviewed commit first
+    in_progress: false # with checks in app mode: a run per step from its start
 
 # Env re-read before every agent launch (see "env" below).
 env:

@@ -14,7 +14,7 @@ in app mode.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -70,11 +70,20 @@ def _line_comment(key: Key, finding: Finding) -> dict[str, Any]:
     return out
 
 
-def _mutation(threads: Sequence[ReviewThread]) -> list[str]:
-    """The resolve and minimize operations, one aliased field each."""
+def _mutation(threads: Sequence[ReviewThread], replies: Mapping[str, str]) -> list[str]:
+    """The reply, resolve and minimize operations, one aliased field each.
+    Fields run in order, so a thread's reply lands before it is resolved;
+    the reply is not minimized (it is not in the thread as read)."""
     ops = []
     for thread in threads:
         tid = json.dumps(thread.id)
+        if thread.id in replies:
+            body = json.dumps(replies[thread.id])
+            ops.append(
+                "addPullRequestReviewThreadReply(input: "
+                f"{{pullRequestReviewThreadId: {tid}, body: {body}}}) "
+                "{ comment { id } }"
+            )
         ops.append(
             f"resolveReviewThread(input: {{threadId: {tid}}}) {{ thread {{ id }} }}"
         )
@@ -91,7 +100,7 @@ def _mutation(threads: Sequence[ReviewThread]) -> list[str]:
 def _aliased(ops: Sequence[str]) -> str:
     fields = []
     for n, op in enumerate(ops):
-        alias = "r" if op.startswith("resolve") else "m"
+        alias = "a" if op.startswith("add") else "r" if op[0] == "r" else "m"
         fields.append(f"  {alias}{n}: {op}")
     return "mutation {\n" + "\n".join(fields) + "\n}"
 
@@ -286,10 +295,15 @@ class GitHubReviewForge(work_github.GitHubForge):
             writer=person and self._writers(repo).writer(login),
         )
 
-    def retire(self, threads: Sequence[ReviewThread]) -> None:
+    def retire(
+        self,
+        threads: Sequence[ReviewThread],
+        replies: Mapping[str, str] | None = None,
+    ) -> None:
         """Resolve these threads and minimize hive's comments in them as
-        outdated: one mutation per 50 operations."""
-        ops = _mutation(threads)
+        outdated: one mutation per 50 operations. `replies` (thread id ->
+        body) are posted first, in the same mutation."""
+        ops = _mutation(threads, replies or {})
         for start in range(0, len(ops), MUTATIONS_PER_CALL):
             self.gh.graphql(_aliased(ops[start : start + MUTATIONS_PER_CALL]))
 
@@ -308,10 +322,13 @@ class GitHubReviewForge(work_github.GitHubForge):
 
     # -- check runs (app mode) ----------------------------------------------
 
+    def start_check(self, sha: str, name: str, url: str) -> int:
+        return work_github_checks.start_check(self.gh, self.repo, sha, name, url)
+
     def post_check(
         self, sha: str, name: str, state: str, title: str, url: str,
-        findings: Sequence[Finding],
+        findings: Sequence[Finding], run_id: int | None = None,
     ) -> None:  # fmt: skip
         work_github_checks.post_check(
-            self.gh, self.repo, sha, name, state, title, url, findings
+            self.gh, self.repo, sha, name, state, title, url, findings, run_id
         )

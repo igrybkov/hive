@@ -267,6 +267,7 @@ def provision(
     *,
     agent_num: int = 0,
     progress: Callable[[str], None] = _noop,
+    git_env: dict[str, str] | None = None,
 ) -> Path:
     """Create a worktree, set up its files, symlink the handoff, install deps.
 
@@ -279,12 +280,14 @@ def provision(
         main_repo: Path to main repository.
         agent_num: Agent number; > 0 also writes a worktree-context.md.
         progress: Called with human-readable progress lines.
+        git_env: The env of the git calls that create it (hive work passes
+            one without secrets: hooks run); None: this process's own.
 
     Returns:
         Path to the created worktree.
     """
     progress(f"Creating worktree for: {branch}")
-    path = create_worktree(branch, main_repo)
+    path = create_worktree(branch, main_repo, env=git_env)
     progress(f"Created worktree at {path}")
 
     setup_worktree_files(path, main_repo, progress=progress)

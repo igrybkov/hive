@@ -43,6 +43,7 @@ from ..work.ports import (
     Ticket,
     TicketStatus,
 )
+from . import work_checks
 
 TIMEOUT = 30
 PUSH_TIMEOUT = 300
@@ -459,6 +460,17 @@ _READY = """mutation($id: ID!) {
 }"""
 
 
+def _token_note() -> str:
+    """Why a push that relied on GH_TOKEN/GITHUB_TOKEN fails now."""
+    dropped = [n for n in ("GH_TOKEN", "GITHUB_TOKEN") if os.environ.get(n)]
+    if not dropped:
+        return ""
+    return (
+        f" (hive's git calls never get {' or '.join(dropped)}: let git sign in "
+        "on its own, with ssh or `gh auth setup-git`)"
+    )
+
+
 class GitHubForge:
     """Pushes with git and opens pull requests through `gh api`. Review
     comments, threads and commit statuses: work_github_reviews.py."""
@@ -478,10 +490,13 @@ class GitHubForge:
         result = proc.run(
             ["git", "-C", str(worktree), "push", "-u", self.remote, branch],
             timeout=PUSH_TIMEOUT,
+            env=work_checks.git_env(worktree),  # a pre-push hook runs agents' code
         )
         if not result.ok:
             detail = (result.stderr or result.stdout).strip() or "git push failed"
-            raise HiveError(f"could not push {branch} to {self.remote}: {detail}")
+            raise HiveError(
+                f"could not push {branch} to {self.remote}: {detail}{_token_note()}"
+            )
         self._prs.pop(branch, None)  # its PR has a new head: ask again
 
     def prs(self, branch: str) -> list[PullRequest]:

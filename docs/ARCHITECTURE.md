@@ -63,7 +63,7 @@ hive_cli/
            models.py     shared dataclasses
   config/  schema.py settings.py loader.py merge.py runtime.py   (loader finds the project root by walking up to .git — no spawn)
            jsonschema.py hive.schema.json   generated hive.yml schema (`hive config schema`; a test keeps it in step)
-           work.py       the `work:` section (WorkConfig: artifacts, forge_identity (token, or github_app with app_id and private_key_env), workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
+           work.py       the `work:` section (WorkConfig: artifacts, forge_identity (token, or github_app with app_id and private_key_env), forge_reports (reviews, checks, thread_replies, in_progress), workflow_by_label); merge.REPLACE_WHOLE keeps artifacts/forge_identity from mixing across layers
   state/   pane_state.py PaneState, compose_title, compose_tab_name, pane_hive_id
            session_layout.py   AGENTS_LAYOUTS, read/write_agents_layout (G2 override; unwired since G4, kept in case a manual override returns)
            protocol.py   NDJSON ops (get/set/subscribe/restart/stop/ping/call), encode/decode
@@ -110,7 +110,7 @@ hive_cli/
             tickets.py   parse_ref(), show(): live ticket text + comments (GitHub via gh) for `hive ticket show`;
                          create(): `hive ticket new` (local, or GitHub via `gh issue create`)
             workflows.py list/validate/preview for `hive work workflows|validate|config`
-            work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive; takes back our own claim that expired while the machine slept)
+            work_local.py local tickets (markdown + frontmatter, `claims(id)`, search, admission flock), LocalStore (write-once artifacts; `all()` overlays dismissal records), LocalClaims (claim file changed under flock), Heartbeat (keeps a claim alive; takes back our own claim that expired while the machine slept)
             work_steps.py run one step (agent/fixer, shell, action) into an artifact; outbox ingest; answers resume the step's session
             work_sessions.py which session a step launch continues: an answer (the step's own), a dead runner's one step
                          (crashed_session: from the claim it left, when no artifact has that session; continued once),
@@ -118,14 +118,14 @@ hive_cli/
                          each running step's session in the claim's extra, recorded before launch too); last_claim
                          (dead claims too: GitHubClaims.held)
             work_github.py GitHub via `gh api`: issues as tickets (`hive:<state>` labels), ForgeStore (own account's comments only; answers come from the issue), GitHubForge (push, draft PR, ready, PR history); Gh.graphql (only a mutation is a guarded write; ints with -F); Gh(identity=GhIdentity): a GitHub App's installation token goes to gh only in its env (GH_TOKEN, per call), never argv or os.environ; the viewer is the app's bot user
-            work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), resolve + minimize OUTDATED in aliased mutations of 50, commit statuses; in app mode hive's thread comments are its Bot's (by databaseId), and check_runs replaces statuses (post_check)
+            work_github_reviews.py GitHubReviewForge: findings as COMMENT reviews (line comments, file comments, the body; a 422 falls back), review threads through GraphQL (who is hive, who is a writer), reply (work.forge_reports.thread_replies, a `hive:reply` marker) + resolve + minimize OUTDATED in aliased mutations of 50, commit statuses; in app mode hive's thread comments are its Bot's (by databaseId), and check_runs replaces statuses (post_check; start_check for an in_progress run)
             work_github_app.py work.forge_identity mode github_app: RS256 JWT (PyJWT, the `github-app` extra, imported lazily) from the key in private_key_env, installation lookup and token minting over work_gitea_api's transport, one AppAuth per app per process (tokens cached until 5 min before expiry, thread-safe); gh(cwd, repo, *others): the one factory for every hive work Gh (token mode: plain Gh(cwd); app mode: one installation, one owner)
-            work_github_checks.py check runs (app mode): one completed run per step result, `hive/<step path>`, conclusion from the result; open findings with lines as annotations, 50 per request (create, then PATCH); a 422 drops annotations, never the report
+            work_github_checks.py check runs (app mode): one completed run per step result, `hive/<step path>`, conclusion from the result; open findings with lines as annotations, 50 per request (create, then PATCH); a 422 drops annotations, never the report; start_check (in_progress at step start) and post_check(run_id=) completing it in place, or as neutral `moved` when the result is on another commit
             work_gitea_api.py GiteaApi: Gh's shape (api, pages, viewer, guard) over Gitea's REST API through an injectable transport (urllib by default, imported lazily); token from HIVE_GITEA_TOKEN in the Authorization header only; pages() stops on a short page, X-Total-Count, a page with nothing new, or 200 pages; parse_version/can_resolve (Forgejo's `+gitea-` versions never resolve)
             work_gitea.py GiteaTickets (issues as tickets, `hive:<state>` labels by id, made on first use; bind_states refuses `states:` workflows), GiteaForge (GitHubForge's push; PRs found by listing and filtering on head branch and repo; draft = `WIP:` title prefix, mark_ready strips it)
             work_gitea_reviews.py GiteaReviewForge: findings as one COMMENT review (line comments by `new_position`, the rest in the body; a 400/422 posts body-only), threads from every review's comments grouped by path and signed line, retire: resolve a conversation's root on Gitea 1.26+ when nothing in it stays open, else one won't-fix review with a `hive:retired` marker read back as resolved until someone comments; commit statuses
             work_gitea_sources.py `gitea:owner/repo#N` refs: parse, origin on the configured host, Sources (GitHubClaims and Access on GiteaApi; local store only; github_app refused), run folder `runs/gitea-<owner>--<repo>-<N>`, branch scope
-            work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads and commit statuses (check runs when the forge has check_runs); pushes first when the PR's head is behind; failures are warnings
+            work_reports.py ForgeReports: after each loop pass, the run's status comment and (work.forge_reports) its reviews, retired threads (with replies: thread_replies) and commit statuses (check runs when the forge has check_runs; in_progress runs from `starting` at batch start); pushes first when the PR's head is behind; failures are warnings
             work_fix.py  `hive work fix`: the PR's open threads that count go to the first loop's fixer (step @fix), then the run restarts at that loop's block
             work_github_states.py GitHubStateTickets: a `states:` ticket's state as a label (`work.state_labels`), write access per login, feedback, answers, label events, PR reviews, post-once comments; require_writer (hive's own write access), post_answer, add_comment
             work_github_claims.py claim comment on the issue: post-then-read, a takeover names the claims it replaces, oldest live wins; renew in place within the confirmed lease; found by owner from any process (renew, release, hand_over); the holder's acquire extends in place; retake extends our expired claim while nobody replaced it; held(): the claim that holds the ticket, live or not
@@ -133,12 +133,12 @@ hive_cli/
             work_pick.py Picker: which tickets a headless worker takes (ready, headless agent states, needs-input with a settled reply); the labels a GitHub backlog searches for
             work_sources.py which tickets/claims/store/forge a ref and `work.artifacts.backend` use (s3 for GitHub refs too, under `run_name`; `Sources.shared`: push commits, sync branches; HostSessions hides other hosts' agent sessions); MirroredStore (forge + `.work/artifacts` mirror); TicketAnswers (a GitHub ticket's reply comments as answers; posts `hive:answer` in a states run); HostSessions.elsewhere (which host holds a step's session)
             work_actions.py open_pr / mark_pr_ready through a Forge (push first, idempotent); a skip with no forge
-            work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder; local:N under `N`, GitHub tickets under `gh-<owner>--<repo>-<N>`), probe() refusing buckets that overwrite, probe_capability() for other probes (cached per capability), has_keys(); boto3 imported lazily (extra hive-cli[s3])
+            work_s3.py   S3Store (If-None-Match: * writes, mirrored into the run folder; dismissal records too, overlaid in `all()`; local:N under `N`, GitHub tickets under `gh-<owner>--<repo>-<N>`), probe() refusing buckets that overwrite, probe_capability() for other probes (cached per capability), has_keys(); boto3 imported lazily (extra hive-cli[s3])
             work_s3_lock.py admission lease per repo on the s3 store (If-None-Match create, If-Match takeover, renew, record each admit and release as "free"), admits listed until seen ended (search lag, later pages); probe_if_match cached per capability; open_lock warns and returns None when the bucket shows no If-Match, raises when the probe cannot tell (5xx, no access, transient codes even as a 400)
-            work_checks.py startup checks before a run (agents on PATH, work.agent_auth login names set, Copilot token, Codex version); auth_grants for step envs; secret_env (the GitHub App key's name, denied to agents, step panes and shell steps); shell_deny/shell_env for shell steps (work.shell_env_deny)
+            work_checks.py startup checks before a run (agents on PATH, work.agent_auth login names set, Copilot token, Codex version); auth_grants for step envs; secret_env (the GitHub App key's name, denied to agents, step panes and shell steps); shell_deny/shell_env for shell steps (work.shell_env_deny); git_env for hive's own git calls in a worktree, `git worktree add` included (hooks get no forge tokens, AWS keys, app key (also the main checkout's, found by main_checkout without a spawn) or logins)
             work_commits.py the runner's commits: one per batch of steps (a parallel block commits once); hold keeps a step's result when its commit fails, never committed unsigned; sync_branch fast-forwards a branch another host pushed
             work_publish.py commit a batch, retry a failed commit with backoff (never the agent), store results; recover held results before restart planning; a failed push is held like a failed commit
-            work_restart.py restart the block where a run stands when its steps or the repo changed (restart records)
+            work_restart.py restart the block where a run stands when its steps or the repo changed (restart records); a stopped run that goes on only because of dismissals continues instead
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
             work_states.py a `states:` run: read the ticket's state, run its pipeline through work_run's loop on a
@@ -146,7 +146,8 @@ hive_cli/
             work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
                          comment per state change, question comments; no-ops for local tickets
             work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the capped wait for a limit with no reset time
-            work_ops.py  `hive work done|ask|findings|show|status` (done/ask write the worktree outbox, never the store;
+            work_dismiss.py dismissal records (`<step>/<round>-<attempt>.<id hash>.dismissed.json`, write-once): read, list, write locally
+            work_ops.py  `hive work done|ask|findings|show|status|dismiss` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow;
                          show/findings sync the mirror from the bucket when the shell holds S3 keys)
             work_open.py open_run/Opened: a local or GitHub ticket for a command that is not a run (take, done, release,
@@ -217,6 +218,7 @@ hive_cli/
             work_chat.py   work done/take/release/plugin-dir (lazy string targets on work_app)
             work_skill.py  work skill install|remove|status [--agent] (a lazy sub-app on work_app)
             work_fix.py    work fix (a lazy string target on work_app)
+            work_dismiss.py work dismiss (a lazy string target on work_app)
             work_backlog.py work next|loop (lazy string targets on work_app; `help=` carries the full text)
             work_tab.py    work follow: a ticket tab's step pane (lazy string target on work_app)
             work_watch.py  work watch: one line per run event (lazy string target on work_app)

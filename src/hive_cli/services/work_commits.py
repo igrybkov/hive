@@ -21,6 +21,7 @@ from ..core import proc
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work.artifacts import COMMIT, Artifact
+from . import work_checks
 
 GIT_TIMEOUT = 60.0
 
@@ -68,12 +69,13 @@ def commit_changes(worktree: Path, message: str) -> str | None:
     commit. Uses the user's git identity and signing. Returns git's error
     text when `add` or `commit` fails, else None."""
     git = ["git", "-C", str(worktree)]
-    added = proc.run([*git, "add", "-A"], timeout=60)
+    env = work_checks.git_env(worktree)  # hooks run here: no secrets
+    added = proc.run([*git, "add", "-A"], timeout=60, env=env)
     if not added.ok:
         return (added.stderr or added.stdout).strip() or "git add failed"
-    if proc.run([*git, "diff", "--cached", "--quiet"], timeout=60).ok:
+    if proc.run([*git, "diff", "--cached", "--quiet"], timeout=60, env=env).ok:
         return None
-    done = proc.run([*git, "commit", "-q", "-m", message], timeout=120)
+    done = proc.run([*git, "commit", "-q", "-m", message], timeout=120, env=env)
     if not done.ok:
         return (done.stderr or done.stdout).strip() or "git commit failed"
     return None
@@ -167,7 +169,8 @@ def failure_reason(error: str) -> str:
 
 
 def _git(cwd: Path, *args: str) -> proc.Result:
-    return proc.run(["git", *args], cwd=cwd, timeout=GIT_TIMEOUT)
+    env = work_checks.git_env(cwd)
+    return proc.run(["git", *args], cwd=cwd, timeout=GIT_TIMEOUT, env=env)
 
 
 def _ancestor(cwd: Path, older: str, newer: str) -> bool:

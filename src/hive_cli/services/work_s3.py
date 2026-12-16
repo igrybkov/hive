@@ -13,7 +13,9 @@ work_s3_lock probes If-Match for its admission lease.
 
 The bucket is the truth; the run folder holds a mirror of it. Agents have
 no S3 credentials (`AWS_*` is never passed to them), so template paths and
-`hive work show|findings` inside a step read the mirror.
+`hive work show|findings` inside a step read the mirror. Dismissal records
+(work_dismiss) live beside the artifacts in the bucket, written once, and
+are mirrored the same way.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from ..core import paths
 from ..core.errors import HiveError
 from ..work import artifacts as art
 from ..work.ports import StoreCapabilities
-from . import work_local
+from . import work_dismiss, work_local
 
 INSTALL_HINT = (
     "install hive with the s3 extra: uv tool install --reinstall "
@@ -316,6 +318,7 @@ class S3Store:
         self.root = join_key(cfg.prefix, ticket_id)
         self.mirror = work_local.LocalStore(mirror_dir)
         self._seen: dict[str, art.Artifact] = {}
+        self._dismissed: dict[str, art.Dismissal | None] = {}  # key -> record
 
     def key(self, step: str, round_: int, attempt: int, ext: str) -> str:
         return f"{self.root}/{step}/{round_}-{attempt}.{ext}"
@@ -391,7 +394,13 @@ class S3Store:
             return
         # Local files first: one mirrored after this walk is not judged, and
         # one in it was put in the bucket before it was mirrored.
-        local = sorted([*root.rglob("*-*.md"), *root.rglob("*-*.log")])
+        local = sorted(
+            [
+                *root.rglob("*-*.md"),
+                *root.rglob("*-*.log"),
+                *root.rglob(f"*{work_dismiss.SUFFIX}"),
+            ]
+        )
         keys = set(self._keys())
         extra = [
             rel
@@ -448,14 +457,39 @@ class S3Store:
         return self.mirror.answers()
 
     def all(self) -> list[art.Artifact]:
-        for key in self._keys():
+        keys = self._keys()
+        for key in keys:
             slot = self._slot(key)
             if slot is None or key in self._seen:
                 continue  # not an artifact slot: never read or mirrored
             found = self._load(key, slot)
             if found is not None:
                 self._seen[key] = found
-        return [self._seen[k] for k in sorted(self._seen)]
+        found = [self._seen[k] for k in sorted(self._seen)]
+        return art.with_dismissed(found, self._marks(keys))
+
+    def _marks(self, keys: list[str]) -> set[art.Dismissal]:
+        """Dismissal records in the bucket; each read and mirrored once."""
+        for key in keys:
+            if key.endswith(work_dismiss.SUFFIX) and key not in self._dismissed:
+                self._dismissed[key] = self._load_mark(key)
+        return {m for m in self._dismissed.values() if m is not None}
+
+    def _load_mark(self, key: str) -> art.Dismissal | None:
+        rel = key.removeprefix(f"{self.root}/")
+        text = self._get(key)
+        mark = work_dismiss.read(rel, text) if text is not None else None
+        if mark is None or text is None or not _safe_step(mark[0]):
+            return None
+        _mirror(self.mirror.run_dir / rel, text)
+        return mark
+
+    def dismiss(self, key: tuple[str, int, int], finding_id: str, text: str) -> None:
+        """Write a dismissal once in the bucket (FileExistsError: it is
+        dismissed already), then into the mirror."""
+        rel = work_dismiss.rel_path(key, finding_id)
+        self._put_new(f"{self.root}/{rel}", text)
+        _mirror(self.mirror.run_dir / rel, text)
 
     def log(self, step: str, round_: int, attempt: int) -> str | None:
         return self._get(self.key(step, round_, attempt, "log"))

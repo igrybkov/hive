@@ -209,7 +209,7 @@ def get_default_branch(main_repo: Path) -> str:
 
 
 def _create_worktree_for_new_branch(
-    main_repo: Path, worktree_path: Path, branch: str
+    main_repo: Path, worktree_path: Path, branch: str, env: dict[str, str] | None
 ) -> None:
     """Create a worktree with a brand-new branch, from origin or local default.
 
@@ -217,6 +217,7 @@ def _create_worktree_for_new_branch(
         main_repo: Path to main repository.
         worktree_path: Where to create the worktree.
         branch: Name of the new branch.
+        env: The env of these git calls (None: this process's own).
     """
     default_branch = get_default_branch(main_repo)
 
@@ -224,6 +225,7 @@ def _create_worktree_for_new_branch(
     proc.run(
         ["git", "-C", str(main_repo), "fetch", "origin", default_branch],
         timeout=60,
+        env=env,
     )
 
     result = proc.run(
@@ -239,6 +241,7 @@ def _create_worktree_for_new_branch(
             f"origin/{default_branch}",
         ],
         timeout=30,
+        env=env,
     )
     if not result.ok:
         # Fallback to local default branch
@@ -256,6 +259,7 @@ def _create_worktree_for_new_branch(
             ],
             timeout=30,
             check=True,
+            env=env,
         )
 
     # Set up remote tracking
@@ -283,7 +287,9 @@ def _create_worktree_for_new_branch(
     )
 
 
-def create_worktree(branch: str, main_repo: Path | None = None) -> Path:
+def create_worktree(
+    branch: str, main_repo: Path | None = None, env: dict[str, str] | None = None
+) -> Path:
     """Create a new worktree for a branch.
 
     If the branch doesn't exist, creates it from the default branch.
@@ -291,6 +297,8 @@ def create_worktree(branch: str, main_repo: Path | None = None) -> Path:
     Args:
         branch: Branch name for the worktree.
         main_repo: Path to main repository. If None, auto-detected.
+        env: The env of the fetch and `worktree add` calls, whose hooks
+            (post-checkout) run here; None: this process's own.
 
     Returns:
         Path to the created worktree.
@@ -340,6 +348,7 @@ def create_worktree(branch: str, main_repo: Path | None = None) -> Path:
             ],
             timeout=30,
             check=True,
+            env=env,
         )
     elif remote_branch_exists:
         # Create from remote branch
@@ -357,9 +366,10 @@ def create_worktree(branch: str, main_repo: Path | None = None) -> Path:
             ],
             timeout=30,
             check=True,
+            env=env,
         )
     else:
-        _create_worktree_for_new_branch(main_repo, worktree_path, branch)
+        _create_worktree_for_new_branch(main_repo, worktree_path, branch, env)
 
     return worktree_path
 

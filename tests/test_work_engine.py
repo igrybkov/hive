@@ -169,6 +169,63 @@ def test_stop_if_no_progress():
     assert nxt.reason == "verify: no progress"
 
 
+def _dismissed(severity="critical", fid="F1"):
+    return _finding(severity, fid).model_copy(update={"status": "dismissed"})
+
+
+def _no_progress_run(round2_findings):
+    arts = [meta("implement", 1, 1, "pass")]
+    arts += [
+        meta("verify/checks/test", 1, 1, "pass", "shell"),
+        meta(
+            "verify/checks/review",
+            1,
+            1,
+            "fail",
+            findings=[_finding(fid="F1"), _finding(fid="F2")],
+        ),
+        meta("verify/fix", 1, 1, "pass", "fix"),
+        meta("verify/checks/test", 2, 1, "pass", "shell"),
+        meta("verify/checks/review", 2, 1, "fail", findings=round2_findings),
+    ]
+    text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+    return advance(wf(text), arts)
+
+
+def test_without_a_dismissal_there_is_no_progress():
+    nxt = _no_progress_run([_finding(fid="F1"), _finding(fid="F2")])
+    assert nxt.reason == "verify: no progress"
+
+
+def test_a_dismissed_finding_counts_as_progress():
+    (run,) = _no_progress_run([_finding(fid="F1"), _dismissed(fid="F2")]).runs
+    assert (run.path, run.round) == ("verify/fix", 2)
+    # the fixer gets only what still counts
+    (fb,) = run.feedback
+    assert [f.id for f in fb.shown] == ["F1"]
+    assert [f.id for f in fb.findings] == ["F1", "F2"]
+
+
+def test_a_failed_step_with_all_findings_dismissed_counts_zero():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "pass", "shell"),
+        meta("verify/checks/review", 1, 1, "fail", findings=[_finding()]),
+        meta("verify/fix", 1, 1, "pass", "fix"),
+        meta("verify/checks/test", 2, 1, "pass", "shell"),
+        meta("verify/checks/review", 2, 1, "fail", findings=[_dismissed()]),
+    ]
+    text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+    (run,) = advance(wf(text), arts).runs
+    assert (run.path, run.round) == ("verify/fix", 2)
+
+
+def test_a_failed_step_with_no_findings_still_counts_one():
+    assert _engine._problem_count([_engine.Feedback("s", "agent", "")]) == 1
+    nits = _engine.Feedback("s", "agent", "", (_dismissed("nit"),))
+    assert _engine._problem_count([nits]) == 1
+
+
 def test_progress_keeps_looping():
     text = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
     arts = [

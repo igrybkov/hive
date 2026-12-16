@@ -11,7 +11,9 @@ Rules:
 - A loop runs its body; after a failed round it runs the fixer once with
   the feedback of every failed step, then runs the body again. It stops when
   the body passes, at `max`, or when `stop_if_no_progress` sees no drop in
-  blocking problems. Then `on_exhausted` applies.
+  blocking problems. Then `on_exhausted` applies. A finding a person
+  dismissed (`hive work dismiss`) is not a problem and never reaches the
+  fixer; the step's own outcome stays.
 - `error` (crash, timeout, limits) retries the same round with attempt+1,
   up to `error_retries`, then the run needs a human. A usage limit with a
   reset time does not count (the runner waits for it); one with no reset
@@ -44,6 +46,7 @@ from typing import Any, Literal
 
 from .actions import ActionStepBase
 from .artifacts import (
+    BLOCKING,
     COMMIT,
     FATAL_ERRORS,
     STOPPED,
@@ -74,6 +77,11 @@ class Feedback:
     kind: str
     summary: str
     findings: tuple[Finding, ...] = ()
+
+    @property
+    def shown(self) -> tuple[Finding, ...]:
+        """What a fixer gets: every finding but those a person dismissed."""
+        return tuple(f for f in self.findings if f.status != "dismissed")
 
 
 @dataclass(frozen=True)
@@ -412,12 +420,21 @@ def _merge_parallel(states: Sequence[_State]) -> _State:
 
 
 def _problem_count(feedback: Sequence[Feedback]) -> int:
-    """Blocking findings, or 1 for a failed step that reported none."""
+    """Blocking findings, or 1 for a failed step that reported none (0 when
+    a person dismissed every blocking one it had)."""
     total = 0
     for item in feedback:
         blocking = sum(1 for f in item.findings if f.blocking)
-        total += blocking or 1
+        total += blocking or (0 if _set_aside(item.findings) else 1)
     return total
+
+
+def _set_aside(findings: Sequence[Finding]) -> bool:
+    """A blocking-severity finding was dismissed."""
+    return any(
+        f.status == "dismissed" and f.severity in BLOCKING and not f.needs_decision
+        for f in findings
+    )
 
 
 def _exhaustion(

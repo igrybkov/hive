@@ -191,6 +191,15 @@ class TestRetire:
         assert len(fake.review_posts) == 1  # round 1's only
         assert all(t.resolved for t in forge.threads(pr))
 
+    def test_replies_are_ignored(self, gitea):
+        fake, forge, pr = gitea
+        old = _round_1_threads(fake, forge, pr)
+        n = len(fake.calls)
+        forge.retire(old, replies={t.id: "why" for t in old})
+        calls = fake.calls[n:]
+        assert fake.resolved() == [int(t.id) for t in old]
+        assert not any("why" in str(c) for c in calls)
+
     @pytest.mark.parametrize("version", ["1.25.0", FORGEJO])
     def test_no_resolve_posts_one_wont_fix_review(self, monkeypatch, repo, version):
         fake, forge, pr = setup(monkeypatch, repo, version)
