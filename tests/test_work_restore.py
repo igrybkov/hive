@@ -36,6 +36,7 @@ from hive_cli.services import (
     work_tab_panes,
     worktrees,
 )
+from hive_cli.work.ports import Claim
 
 HIVE = "/bin/hive"
 
@@ -551,3 +552,15 @@ def test_cli_resume_exit_1_on_a_restore_error(repo, monkeypatch):
     result = CycloptsTestRunner().invoke(app, ["work", "resume"])
     assert result.exit_code == 1
     assert "local:1" in result.output and "boom" in result.output
+
+
+def _chat_pane_take(owner):
+    marks = {"mode": work_chat.CHAT, work_tab_panes.PANE_SESSION: "sid"}
+    return Claim(owner=owner, step="plan", expires=0, extra=marks)
+
+
+def test_a_pane_take_of_this_mac_before_a_rename_is_not_held(renamed_mac):
+    """Ticket local:27: the take names the Mac by its old gethostname()."""
+    assert work_restore._held(_chat_pane_take("mac.local:chat:tk"), None) == ""
+    why = work_restore._held(_chat_pane_take("pod:chat:tk"), None)
+    assert why == "its step pane runs on pod"

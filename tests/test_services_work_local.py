@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from hive_cli.core.errors import HiveError
+from hive_cli.services import work_local
 from hive_cli.services.work_local import LocalClaims, LocalStore, LocalTickets
 from hive_cli.work.artifacts import Artifact, ArtifactMeta, Finding
 
@@ -330,3 +333,14 @@ def test_a_clock_jump_inside_a_renewal_takes_the_claim_back(tmp_path):
     beat.renew(step="verify")
     assert beat.lost is None
     assert (claims.read().step, claims.read().expires) == ("verify", clock.now + 60)
+
+
+def test_a_dead_runner_of_this_mac_is_stale_after_a_rename(tmp_path, renamed_mac):
+    """Ticket local:27: the claim names the Mac by its old gethostname()."""
+    claims = LocalClaims(tmp_path, alive=lambda pid: False, started=lambda pid: "s")
+    claims.acquire("mac.local:999999:r", "plan", ttl=600)
+    assert claims.stale(claims.read())
+
+
+def test_owner_id_names_the_mac_by_its_stable_name(renamed_mac):
+    assert work_local.owner_id("r") == f"mac:{os.getpid()}:r"

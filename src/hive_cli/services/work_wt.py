@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import os
 import signal
-import socket
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core import hostid
 from ..core.errors import HiveError
 from . import (
     work_chat,
@@ -80,14 +80,13 @@ def _of_claim(
     claim = claims.read()
     if claim is None or claims.stale(claim):
         return None
-    host = socket.gethostname()
     if work_chat.is_chat(claim) or f":{work_chat.CHAT}:" in claim.owner:
         owner_host, _, take = claim.owner.partition(f":{work_chat.CHAT}:")
-        if owner_host != host or _elsewhere(claim, worktree):
+        if not hostid.is_here(owner_host) or _elsewhere(claim, worktree):
             return None
         return ActiveRun(ref, branch, claim.step, None, take)
     parts = work_local.owner_parts(claim.owner)
-    if parts is None or parts[0] != host:
+    if parts is None or not hostid.is_here(parts[0]):
         return None
     return ActiveRun(ref, branch, claim.step, parts[1], None, confirmed)
 

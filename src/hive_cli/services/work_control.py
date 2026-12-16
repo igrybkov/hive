@@ -29,7 +29,6 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
-import socket
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -38,6 +37,7 @@ from typing import Any
 
 from ..agents import runners as agent_runners
 from ..agents.runner import AgentRunner, StepRequest
+from ..core import hostid
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work import engine
@@ -226,7 +226,7 @@ def stop(
 def _on(claim: Claim) -> str:
     """` on <host>` for a chat claim of another host."""
     host = claim.owner.partition(":chat:")[0]
-    return f" on {host}" if host and host != socket.gethostname() else ""
+    return f" on {host}" if host and not hostid.is_here(host) else ""
 
 
 def _holder(run: work_open.Opened) -> tuple[Claim, int]:
@@ -245,7 +245,7 @@ def _holder(run: work_open.Opened) -> tuple[Claim, int]:
     if run.claims.stale(claim):
         raise HiveError(f"{ref} is not running (its runner is gone)")
     host, pid = owner
-    if host != socket.gethostname():
+    if not hostid.is_here(host):
         until = time.strftime("%H:%M", time.localtime(claim.expires))
         run_id = claim.owner.rsplit(":", 1)[-1]
         raise HiveError(

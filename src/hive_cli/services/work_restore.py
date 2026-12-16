@@ -30,7 +30,6 @@ list.
 from __future__ import annotations
 
 import os
-import socket
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,6 +37,7 @@ from typing import Any, Literal
 
 from .. import mux as muxes
 from ..agents import run_claude
+from ..core import hostid
 from ..core.errors import HiveError
 from ..git import worktree_paths
 from ..work.ports import Claim, Ticket
@@ -84,7 +84,6 @@ class _Here:
     """This host and multiplexer session, and its live panes."""
 
     mux: Any
-    host: str
     boot: str
     mux_session: str
     takes: frozenset[str]  # the live panes' HIVE_TAKE_ID values
@@ -204,7 +203,6 @@ def restore_all(
     takes, titles = live_panes(mux.list_panes())
     here = _Here(
         mux=mux,
-        host=socket.gethostname(),
         boot=work_tab_panes.boot_mark() or "",
         mux_session=mux.own_session() or "",
         takes=takes,
@@ -222,7 +220,7 @@ def _worktree(ticket: Ticket, main_repo: Path) -> Path | None:
     return path if path.is_dir() else None
 
 
-def _held(claim: Claim | None, claims: Any, here: _Here) -> str:
+def _held(claim: Claim | None, claims: Any) -> str:
     """Why the ticket's tab does not come back now; "" when it may. A pane
     take is checked even when expired (a night's reboot): its pane may come
     back."""
@@ -234,7 +232,7 @@ def _held(claim: Claim | None, claims: Any, here: _Here) -> str:
     if take is None:
         return f"taken by a chat session (step {claim.step})"
     host = claim.owner.partition(f":{work_chat.CHAT}:")[0]
-    if host != here.host:
+    if not hostid.is_here(host):
         return f"its step pane runs on {host}"
     return ""
 
@@ -246,7 +244,7 @@ def _one(tickets: Any, ticket: Ticket, here: _Here) -> Restored:
         return Restored(ref, skipped="no worktree on this machine")
     claims = tickets.claims(ticket.id)
     claim = work_sessions.last_claim(claims)
-    if why := _held(claim, claims, here):
+    if why := _held(claim, claims):
         return Restored(ref, skipped=why)
     try:
         return _restore(ticket, wt, claim, claims, here)

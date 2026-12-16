@@ -30,7 +30,6 @@ import contextlib
 import hashlib
 import os
 import shutil
-import socket
 import tempfile
 import time
 from collections.abc import Callable
@@ -40,6 +39,7 @@ from typing import Any
 
 from .. import git
 from ..config import get_settings
+from ..core import hostid
 from ..core.cancel import Cancel
 from ..core.errors import HiveError
 from ..git import github, worktree_paths
@@ -129,10 +129,9 @@ class HostSessions:
         self.inner = inner
 
     def all(self) -> list[art.Artifact]:
-        here = socket.gethostname()
         return [
             a
-            if a.meta.host in (None, here) or not a.meta.session_id
+            if not a.meta.host or hostid.is_here(a.meta.host) or not a.meta.session_id
             else a.model_copy(
                 update={"meta": a.meta.model_copy(update={"session_id": None})}
             )
@@ -141,12 +140,11 @@ class HostSessions:
 
     def elsewhere(self) -> dict[str, str]:
         """step -> the host of its newest session recorded on another host."""
-        here = socket.gethostname()
         found = sorted(self.inner.all(), key=lambda a: a.meta.created)
         return {
             a.meta.step: a.meta.host
             for a in found
-            if a.meta.session_id and a.meta.host not in (None, here)
+            if a.meta.session_id and a.meta.host and not hostid.is_here(a.meta.host)
         }
 
     def __getattr__(self, name: str) -> Any:

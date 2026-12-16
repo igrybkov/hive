@@ -3,6 +3,8 @@ relying on pytest's rootdir prepend like conftest.py does)."""
 
 from __future__ import annotations
 
+HOST = "hive-test-host"  # every test's hostname (conftest pins it)
+
 
 class FakeMux:
     """Records every call; returns canned panes/tabs; hands out increasing pane ids."""

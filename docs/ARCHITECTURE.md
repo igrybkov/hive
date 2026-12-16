@@ -55,6 +55,7 @@ hive_cli/
   app.py                 composition root: lazy command registration, dispatch()/main() → HiveError → exit code
   core/    paths.py      XDG dirs, runtime dir, socket paths, layouts dir
            proc.py       run(argv, *, cwd, timeout, env) → Result; the only subprocess wrapper for captured commands; traced
+           hostid.py     this_host() / is_here(): this machine's name in claim owners and ArtifactMeta.host (macOS: LocalHostName via scutil, once per process; accepts older gethostname() names)
            trace.py      HIVE_TRACE=1 phase/spawn timings (stderr)
            sigint.py     deferred(): hold Ctrl+C back until a claim is handed to its run; stoppable(): SIGUSR1 stop, SIGTERM drain (worker commands) or die, SIGHUP die
            errors.py     HiveError, ProcError

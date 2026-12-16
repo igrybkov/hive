@@ -17,12 +17,12 @@ before launch too, so `crashed_session` can continue every one.
 from __future__ import annotations
 
 import json
-import socket
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ..agents.runner import AgentEvent, AgentRunner, StepRequest
+from ..core import hostid
 from ..work.artifacts import Artifact
 from ..work.engine import RunStep
 from ..work.ports import Claim
@@ -108,7 +108,7 @@ def crashed_session(
     if claim is None:
         return {}
     parts = work_local.owner_parts(claim.owner)
-    if parts is None or parts[0] != (host or socket.gethostname()):
+    if parts is None or not hostid.is_here(parts[0], host):
         return {}
     stored = {a.meta.session_id for a in artifacts if a.meta.session_id}
     return {p: s for p, s in _claimed_sessions(claim).items() if s not in stored}

@@ -158,6 +158,21 @@ def test_a_session_on_a_shared_store_records_its_host(repo, config, monkeypatch)
     assert pushes == [taken.worktree]
 
 
+def test_a_shared_session_records_the_macs_stable_name(
+    repo,  # noqa: F811
+    config,
+    monkeypatch,
+    renamed_mac,
+):
+    """Ticket local:27: not the network's name of the Mac."""
+    _pushing(monkeypatch, lambda wt: None)
+    taken = _take(repo)
+    assert _claims(repo).read().owner == f"mac:chat:{taken.take_id}"
+    _transcript(config, taken.worktree)
+    _finish(repo, taken, session=SID)
+    assert _meta(repo, taken.step).host == "mac"
+
+
 def _commits(worktree: Path) -> int:
     out = subprocess.run(
         ["git", "-C", str(worktree), "rev-list", "--count", "HEAD"],

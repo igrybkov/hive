@@ -235,3 +235,20 @@ def test_recover_with_a_failing_push_needs_a_person(tmp_path, monkeypatch):
     assert nxt is not None and nxt.finished == "needs-human"
     assert "could not push it" in nxt.reason
     assert [a.meta.attempt for a in p.store.all()] == [1]
+
+
+def test_recover_takes_held_work_of_this_mac_before_a_rename(
+    tmp_path, monkeypatch, renamed_mac
+):
+    """Ticket local:27: the artifact names the Mac by its old gethostname()."""
+    _no_commit(monkeypatch)
+    p = _publisher(tmp_path, shared=True, forge=_Forge(None))
+    p.store.put(_held(host="mac.local"))
+    assert work_publish.recover(p) is None
+
+
+def test_a_shared_store_stamps_the_macs_stable_name(tmp_path, monkeypatch, renamed_mac):
+    _no_commit(monkeypatch)
+    p = _publisher(tmp_path, shared=True, forge=_Forge(DENIED, None))
+    work_publish.publish(p, [(_art("a"), None)], work_publish.Marks(1, {}))
+    assert {a.meta.host for a in p.store.all()} == {"mac"}

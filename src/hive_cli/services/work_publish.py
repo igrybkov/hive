@@ -18,12 +18,12 @@ worktree: another host refuses it and says where it is.
 
 from __future__ import annotations
 
-import socket
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from ..core import hostid
 from ..core.cancel import Cancel
 from ..core.errors import HiveError
 from ..work import engine
@@ -116,7 +116,7 @@ def publish(p: Publisher, results, marks: Marks) -> engine.Next | None:
         error = _push(p)  # committed but not pushed: held the same way
     held = work_commits.hold(finished, error) if error else []
     tree = work_restart.tree_stamp(p.env.worktree)
-    host = socket.gethostname() if p.env.shared else None
+    host = hostid.this_host() if p.env.shared else None
     for artifact, log in results:
         artifact = stamped(artifact, marks, tree, host)
         p.beat.check()
@@ -176,10 +176,9 @@ def held_back(items: Iterable[Artifact], model: Any = None) -> list[Artifact]:
 
 
 def _elsewhere(p: Publisher, held: list[Artifact]) -> engine.Next | None:
-    here = socket.gethostname()
     for item in held:
         host = item.meta.host
-        if host and host != here:
+        if host and not hostid.is_here(host):
             top = item.meta.step.split("/", 1)[0]
             return engine.Next(
                 finished="needs-human",

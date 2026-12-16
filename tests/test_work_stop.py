@@ -26,6 +26,7 @@ from hive_cli.agents.runner import StepResult
 from hive_cli.core.cancel import Cancel
 from hive_cli.core.errors import HiveError
 from hive_cli.services import work_control, work_local, work_run
+from hive_cli.work.ports import Claim
 
 # ---------------------------------------------------------------------------
 # stop
@@ -50,6 +51,24 @@ class TestStop:
         )
         assert sent == [(os.getpid(), signal.SIGUSR1)]
         assert stopped.steps == ("p/a", "p/b")
+
+    def test_this_macs_runner_from_before_a_rename_is_signalled(
+        self, repo, renamed_mac
+    ):
+        """Ticket local:27: the claim names the Mac by its old gethostname()."""
+        self._claim(repo, f"mac.local:{os.getpid()}:r1")
+        sent = []
+        work_control.stop(
+            "local:1", repo, kill=lambda pid, sig: sent.append((pid, sig))
+        )
+        assert sent == [(os.getpid(), signal.SIGUSR1)]
+        assert (
+            work_control._on(Claim(owner="mac.local:chat:t", step="p", expires=0)) == ""
+        )
+        assert (
+            work_control._on(Claim(owner="pod:chat:t", step="p", expires=0))
+            == " on pod"
+        )
 
     def test_a_named_step_is_stopped_over_the_socket(self, repo):
         # A signal would stop the whole batch: never kill p/a to stop p/b.
