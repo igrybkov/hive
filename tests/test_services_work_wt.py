@@ -276,3 +276,16 @@ def test_end_run_releases_a_chat_take():
         stop=lambda *a: pytest.fail("not a runner"),
     )
     assert released == [("local:1", "tk1")]
+
+
+def test_claims_of_this_mac_before_a_rename_are_active(
+    temp_git_repo, root, renamed_mac
+):
+    """Ticket local:27: claims written under the Mac's old gethostname()."""
+    _claims(root).acquire("mac.local:chat:tk1", "planning", 60)
+    got = work_wt.active_run("local-1-add-greeting", temp_git_repo, WT)
+    assert got is not None and got.take_id == "tk1"
+    _claims(root).release(_claims(root).read())
+    _claims(root).acquire(f"mac.local:{os.getpid()}:r1", "implement", 60)
+    got = work_wt.active_run("local-1-add-greeting", temp_git_repo, WT)
+    assert got is not None and got.pid == os.getpid()

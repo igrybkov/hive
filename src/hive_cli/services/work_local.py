@@ -21,7 +21,6 @@ import dataclasses
 import fcntl
 import json
 import os
-import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -32,7 +31,7 @@ from typing import get_args
 import yaml
 
 from ..agents.runner import AgentEvent
-from ..core import paths, proc
+from ..core import hostid, paths, proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
 from ..work.ports import (
@@ -322,7 +321,7 @@ class LocalStore:
 
 
 def owner_id(run_id: str) -> str:
-    return f"{socket.gethostname()}:{os.getpid()}:{run_id}"
+    return f"{hostid.this_host()}:{os.getpid()}:{run_id}"
 
 
 def pid_alive(pid: int) -> bool:
@@ -352,13 +351,14 @@ def owner_parts(owner: str) -> tuple[str, int] | None:
     return host, int(pid)
 
 
-def claim_stale(claim: Claim, *, now: float, host: str, alive, started) -> bool:
-    """May this claim be taken over? Past its expiry, or, on this host, when
-    its process is gone: the pid is dead, or alive with another start time."""
+def claim_stale(claim: Claim, *, now: float, host: str | None, alive, started) -> bool:
+    """May this claim be taken over? Past its expiry, or, on this host
+    (`host`, else hostid.is_here), when its process is gone: the pid is dead,
+    or alive with another start time."""
     if claim.expires <= now:
         return True
     parts = owner_parts(claim.owner)
-    if not parts or parts[0] != host:
+    if not parts or not hostid.is_here(parts[0], host):
         return False  # another host: only expiry counts
     pid = parts[1]
     if not alive(pid):
@@ -399,7 +399,7 @@ class LocalClaims:
     ):
         self.path = run_dir / "claim.json"
         self.clock = clock
-        self.host = host or socket.gethostname()
+        self.host = host  # None: this machine (hostid.is_here); tests: a pod
         self.alive = alive
         self.started = started
 

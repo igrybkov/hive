@@ -31,7 +31,6 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import socket
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -40,6 +39,7 @@ from typing import Any, Literal
 
 from ..agents import run_claude
 from ..agents import runners as agent_runners
+from ..core import hostid
 from ..core.errors import HiveError
 from ..work import engine, skills, states
 from ..work.artifacts import Artifact, ArtifactMeta, Finding
@@ -77,7 +77,7 @@ def is_chat(claim: Claim | None) -> bool:
 
 
 def chat_owner(take_id: str) -> str:
-    return f"{socket.gethostname()}:{CHAT}:{take_id}"
+    return f"{hostid.this_host()}:{CHAT}:{take_id}"
 
 
 def take_id_of(claim: Claim) -> str:
@@ -475,7 +475,7 @@ def _chat_session(session: str | None, worktree: Path, shared: bool) -> dict[str
     if run_claude.has_session(worktree, sid, os.environ):
         out["session_id"] = sid
         if shared:
-            out["host"] = socket.gethostname()
+            out["host"] = hostid.this_host()
     return out
 
 

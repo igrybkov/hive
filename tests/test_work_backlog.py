@@ -14,6 +14,7 @@ from concurrent.futures import wait
 
 import pytest
 from conftest import CycloptsTestRunner
+from fakes import HOST
 from test_work_run import FakeAgent
 
 from hive_cli.agents.runner import StepResult
@@ -230,7 +231,7 @@ def test_in_flight_ignores_stale_and_claimless_tickets(tmp_path):
     src.claims("1").acquire("otherhost:1:x", "start", ttl=600)  # live
     dead = work_local.LocalClaims(
         tmp_path / "runs" / "2", alive=lambda pid: False
-    ).acquire(f"{work_local.socket.gethostname()}:99999:x", "s", ttl=600)
+    ).acquire(f"{HOST}:99999:x", "s", ttl=600)
     assert dead is not None
     assert [t.id for t in in_flight(src)] == ["1"]
 

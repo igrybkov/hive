@@ -9,14 +9,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fakes import HOST
 
 from hive_cli.agents.run_claude import ClaudeRunner
 from hive_cli.agents.runner import StepRequest
+from hive_cli.core import hostid
 from hive_cli.services import work_local, work_sessions
 from hive_cli.work.artifacts import Artifact, ArtifactMeta
 from hive_cli.work.ports import Claim
-
-HOST = socket.gethostname()
 
 
 def _claim(owner=f"{HOST}:999999:r", step="implement", session_id="s1"):
@@ -49,6 +49,27 @@ def test_a_dead_runners_one_step_carries_its_session():
 )
 def test_nothing_is_carried_when_the_claim_cannot_tell(claim):
     assert work_sessions.crashed_session(claim, []) == {}
+
+
+def test_a_hostname_change_mid_run_keeps_the_claim_this_hosts(monkeypatch):
+    """Ticket local:27: gethostname() changed between writing the claim and
+    reading it back (a Mac's DHCP name), and the claim looked foreign."""
+    monkeypatch.setattr(hostid, "_stable", lambda: "mac")
+    monkeypatch.setattr(socket, "gethostname", lambda: "mac.local")
+    owner = work_local.owner_id("r").replace(f":{os.getpid()}:", ":999999:")
+    monkeypatch.setattr(socket, "gethostname", lambda: "dhcp-10-0-0-7")
+    assert work_sessions.crashed_session(_claim(owner=owner), []) == {"implement": "s1"}
+
+
+def test_an_older_hives_claim_of_this_mac_is_still_this_hosts(renamed_mac):
+    carried = {"implement": "s1"}
+    assert (
+        work_sessions.crashed_session(_claim(owner="mac.local:999999:r"), []) == carried
+    )
+    assert (
+        work_sessions.crashed_session(_claim(owner="Mac.local:999999:r"), []) == carried
+    )
+    assert work_sessions.crashed_session(_claim(owner="pod:999999:r"), []) == {}
 
 
 def test_a_finished_steps_lingering_session_is_not_carried():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -124,6 +125,32 @@ def no_real_agent_launches(monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
     monkeypatch.setattr(os, "execvpe", guarded_exec)
+
+
+@pytest.fixture(autouse=True)
+def pinned_host(monkeypatch):
+    """One hostname for the whole test, the pod model (no macOS LocalHostName):
+    a Mac's gethostname() can change mid-run with the network, and a test
+    that read it earlier would see another host. Tests of another host patch
+    socket.gethostname on top."""
+    from fakes import HOST
+
+    from hive_cli.core import hostid
+
+    monkeypatch.setattr(socket, "gethostname", lambda: HOST)
+    monkeypatch.setattr(hostid, "_stable", lambda: None)
+    monkeypatch.setattr(hostid, "_local", lambda: None)
+
+
+@pytest.fixture
+def renamed_mac(monkeypatch):
+    """A Mac whose LocalHostName is `mac` and whose gethostname() moved from
+    `mac.local` (what older hive wrote) to `dhcp-7` (a network change)."""
+    from hive_cli.core import hostid
+
+    monkeypatch.setattr(hostid, "_stable", lambda: "mac")
+    monkeypatch.setattr(hostid, "_local", lambda: "mac")
+    monkeypatch.setattr(socket, "gethostname", lambda: "dhcp-7")
 
 
 @pytest.fixture(autouse=True)

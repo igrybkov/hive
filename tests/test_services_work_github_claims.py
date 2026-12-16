@@ -521,3 +521,12 @@ def test_held_is_none_after_a_release_and_the_new_claim_after_a_takeover(gh):
     late = _claims(Clock(5000.0))
     late.acquire("box:43:r2", "start", 60)
     assert late.held().owner == "box:43:r2"
+
+
+def test_a_dead_runner_of_this_mac_is_stale_after_a_rename(gh, renamed_mac):
+    """Ticket local:27: no `host` given, the claim names the Mac by its old
+    gethostname()."""
+    _claims(host=None).acquire("mac.local:999999:r", "plan", 600)
+    here = _claims(host=None, alive=lambda pid: False)
+    held = here.held()  # read() shows only live claims
+    assert held is not None and here.stale(held) and here.read() is None

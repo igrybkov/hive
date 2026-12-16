@@ -38,7 +38,6 @@ reused pid. Only comments by hive's own account count (work_github).
 from __future__ import annotations
 
 import contextlib
-import socket
 import time
 from dataclasses import replace
 from typing import Any
@@ -121,7 +120,7 @@ class GitHubClaims:
         self.comments = Comments(gh, repo)
         self.number = number
         self.clock = clock
-        self.host = host or socket.gethostname()
+        self.host = host  # None: this machine (hostid.is_here); tests: a pod
         self.alive = alive
         self.started = started
         self.sleep = sleep
