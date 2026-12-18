@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from hive_cli.agents import headless, run_copilot
+from hive_cli.agents import headless, limit_clock, run_copilot
 from hive_cli.agents import runner as runner_mod
 from hive_cli.agents.run_claude import clock_reset
 from hive_cli.agents.run_codex import RULES, parse_version, reset_time
@@ -51,6 +51,11 @@ def _z(stamp: str) -> float:
 
 
 NOW = datetime(2026, 12, 15, 3, 3, 41, tzinfo=UTC).timestamp()  # local:8's limit
+LIMIT_26 = (
+    "You\u2019ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),"
+    " visit https://chatgpt.com/settings/usage to purchase more credits or try again"
+    " at 7:37 PM."
+)
 
 
 def parse(name: str, fixture: str) -> StepResult:
@@ -412,10 +417,83 @@ class TestCodex:
             ({}, "usage_limit_reached until 1970-01-01T00:20:00Z", 1200.0),
             ({}, "You've hit your usage limit. Try again in 1 hour 2 minutes.", 4720.0),
             ({}, "usage_limit_reached", None),
+            ({}, "try again at 7:37 PM (UTC)", 70620.0),
         ],
     )
     def test_reset_time_shapes(self, event, message, expected):
         assert reset_time(event, message, now=1000.0) == expected
+
+    def test_parse_usage_limit_with_clock_reset_codex(self):
+        result = parse("codex", "codex_limit_clock.jsonl")
+        assert result.failed and result.error_kind == "usage_limit"
+        assert 0 < result.retry_at - time.time() <= 86400
+
+    def test_reset_time_reads_ticket_26(self):
+        # The real artifact: 4 minutes before the reset, on a UTC-6 host.
+        found = reset_time(
+            {},
+            LIMIT_26,
+            now=_z("2026-12-16T01:33:46+00:00"),
+            local=ZoneInfo("America/Chicago"),
+        )
+        assert found == _z("2026-12-16T01:37:00+00:00")
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            (LIMIT_26, _z("2026-12-16T00:37:00+00:00")),
+            ("try again at 11 PM", _z("2026-12-15T04:00:00+00:00")),
+            ("try again at 10:00 pm", _z("2026-12-16T03:00:00+00:00")),
+            ("try again at 12 AM", _z("2026-12-15T05:00:00+00:00")),
+            ("try again at 12:30 PM", _z("2026-12-15T17:30:00+00:00")),
+            ("try again at 7:37 p.m.", _z("2026-12-16T00:37:00+00:00")),
+            ("Try Again At 7:37 PM", _z("2026-12-16T00:37:00+00:00")),
+            ("try again at 19:37", _z("2026-12-16T00:37:00+00:00")),
+            ("try again at 07:05", _z("2026-12-15T12:05:00+00:00")),
+            ("try again at 00:00", _z("2026-12-15T05:00:00+00:00")),
+            ("try again at Dec 17th, 2026 7:37 PM", _z("2026-12-18T00:37:00+00:00")),
+            ("try again at December 16, 5 AM", _z("2026-12-16T10:00:00+00:00")),
+            ("try again at Jan 2nd 5am", _z("2027-01-02T10:00:00+00:00")),
+            ("try again at Dec 1st, 2026 7:37 PM", _z("2026-12-02T00:37:00+00:00")),
+            ("try again at 7:37 PM (UTC)", _z("2026-12-15T19:37:00+00:00")),
+            ("try again at 7:37 PM UTC", _z("2026-12-15T19:37:00+00:00")),
+            ("try again at 7:37 PM (America/Chicago)", _z("2026-12-16T01:37:00+00:00")),
+            ("try again at 7:37 PM PST", None),
+            ("try again at 7:37 PM UTC-06:00", None),  # offsets: not read
+            ("try again at 7:37 PM GMT+1", None),
+            ("try again at 7:37 PM (Mars/Olympus)", None),
+            ("try again at 13 PM", None),
+            ("try again at 7:75 PM", None),
+            ("try again at 0 AM", None),
+            ("try again at 24:00", None),
+            ("try again at 19:60", None),
+            ("try again at 7:37", None),
+            ("try again at 19", None),
+            ("try again at Feb 30, 5 AM", None),
+            ("try again at Mon 9am", None),
+            ("try again later", None),
+        ],
+    )
+    def test_reset_time_clock_forms(self, message, expected):
+        local = ZoneInfo("America/New_York")
+        assert reset_time({}, message, now=NOW, local=local) == expected
+
+    def test_reset_time_iso_beats_clock(self):
+        found = reset_time(
+            {},
+            "try again at 2026-12-17T19:37:00Z",
+            now=NOW,
+            local=ZoneInfo("America/New_York"),
+        )
+        assert found == _z("2026-12-17T19:37:00+00:00")
+
+    def test_limit_clock_on_date_explicit_year_does_not_roll(self):
+        base = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        on_date = limit_clock.on_date
+        assert on_date(base, (5, 0), "Dec", "1", "2026") == _z(
+            "2026-12-01T05:00:00+00:00"
+        )
+        assert on_date(base, (5, 0), "Dec", "1") == _z("2027-12-01T05:00:00+00:00")
 
     def test_exit_2_is_fatal(self):
         assert 2 in RUNNERS["codex"].fatal_exit_codes
