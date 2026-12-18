@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.27.2 (2026-12-18)
+
+### Bug Fixes
+
+- **work**: Rerun after limit stops, --from inside the state, a fairer no-progress rule
+  ([#53](https://github.com/igrybkov/hive/pull/53),
+  [`b6bedd3`](https://github.com/igrybkov/hive/commit/b6bedd3f61f9dec226b385506dc386d0b80c9e64))
+
+
 ## v0.27.1 (2026-12-18)
 
 ### Bug Fixes
