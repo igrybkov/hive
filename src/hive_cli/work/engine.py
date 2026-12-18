@@ -10,8 +10,9 @@ Rules:
 - `parallel:` runs children at once and always waits for all of them.
 - A loop runs its body; after a failed round it runs the fixer once with
   the feedback of every failed step, then runs the body again. It stops when
-  the body passes, at `max`, or when `stop_if_no_progress` sees no drop in
-  blocking problems. Then `on_exhausted` applies. A finding a person
+  the body passes, at `max`, or when `stop_if_no_progress` sees the same
+  blocking problems again (no fewer, and each earlier one, by step and
+  file, still there). Then `on_exhausted` applies. A finding a person
   dismissed (`hive work dismiss`) is not a problem and never reaches the
   fixer; the step's own outcome stays.
 - `error` (crash, timeout, limits) retries the same round with attempt+1,
@@ -287,12 +288,14 @@ class _Run:
         return _State("passed")
 
     def loop_block(self, block: Any, path: str, loop: Loop) -> _State:
-        previous: int | None = None
+        previous: _Problems | None = None
         for round_ in range(1, loop.max + 1):
             state = self.body(block, path, round_, loop)
             if state.status != "failed":
                 return state
-            problems = _problem_count(state.feedback)
+            problems = _Problems(
+                _problem_count(state.feedback), _problem_keys(state.feedback)
+            )
             done = _exhaustion(loop, round_, problems, previous)
             if done:
                 return _exhausted(loop, path, state, done)
@@ -429,6 +432,31 @@ def _problem_count(feedback: Sequence[Feedback]) -> int:
     return total
 
 
+@dataclass(frozen=True)
+class _Problems:
+    """A failed round's blocking problems: how many, and where."""
+
+    count: int
+    keys: frozenset[tuple[str, str]]
+
+    def stalled_since(self, before: _Problems) -> bool:
+        """No fewer problems than the round before, and none of its gone."""
+        return self.count >= before.count and self.keys >= before.keys
+
+
+def _problem_keys(feedback: Sequence[Feedback]) -> frozenset[tuple[str, str]]:
+    """(step, file) of each blocking finding; (step, "") for a failed step
+    that reported none (none when a person dismissed every blocking one).
+    Finding ids are a reviewer's own per round: never matched."""
+    keys: set[tuple[str, str]] = set()
+    for item in feedback:
+        found = {(item.step, f.path) for f in item.findings if f.blocking}
+        if not found and not _set_aside(item.findings):
+            found = {(item.step, "")}
+        keys |= found
+    return frozenset(keys)
+
+
 def _set_aside(findings: Sequence[Finding]) -> bool:
     """A blocking-severity finding was dismissed."""
     return any(
@@ -438,12 +466,16 @@ def _set_aside(findings: Sequence[Finding]) -> bool:
 
 
 def _exhaustion(
-    loop: Loop, round_: int, problems: int, previous: int | None
+    loop: Loop, round_: int, problems: _Problems, previous: _Problems | None
 ) -> str | None:
     """Why a failed round ends the loop, or None to fix and go again."""
     if round_ == loop.max:
         return f"failed {loop.max} rounds"
-    if loop.stop_if_no_progress and previous is not None and problems >= previous:
+    if (
+        loop.stop_if_no_progress
+        and previous is not None
+        and problems.stalled_since(previous)
+    ):
         return "no progress"
     return None
 

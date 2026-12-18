@@ -80,6 +80,7 @@ hive_cli/
            validate_states.py (states: targets, start, built-in names, unreachable-state warnings)
            states.py (pure next_state(): the next state from an outcome, visits and moves; state pipelines; `<state>@<visit>/` artifact keys)
            ledger.py (pure: a states ticket's history from its `state` records: visits, the visit count since a person's move, comment floors)
+           rerun.py (pure: which needs-human stops a rerun continues (limits only), where --from runs in a states ticket, the needs-human hint)
            signals.py (pure: which `on:` signal of a human state fired: issue_label, pr_review; writers only, since the state was entered)
            feedback.py (pure: a platform ticket's comments as Remarks: writers' feedback, answers to question comments, hive's state/question comments, `hive:answer` comments that close a reply window at once)
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
@@ -143,7 +144,10 @@ hive_cli/
             work_run.py  `hive work <ticket>`: claim, worktree, advance → execute loop (flat modules: a services/work/
                          package would trip the module-import checker)
             work_states.py a `states:` run: read the ticket's state, run its pipeline through work_run's loop on a
-                         per-visit StateView of the store, apply next_state, record the move; stop at a human state
+                         per-visit StateView of the store, apply next_state, record the move; stop at a human state;
+                         a rerun goes back to a visit that stopped on limits or holds uncommitted work
+            work_states_vars.py the template variables of a states visit: sessions carried from earlier visits, results of
+                         other visits
             work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
                          comment per state change, question comments; no-ops for local tickets
             work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the capped wait for a limit with no reset time

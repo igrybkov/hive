@@ -82,7 +82,8 @@ class StateMove(BaseModel):
     to: str
     visit: int = Field(ge=1)
     # check: a startup check failed before the state ran, or its work could
-    # not be committed (and the rerun that takes it back); its visit goes on.
+    # not be committed, or its steps ran out of tries on usage limits only
+    # (and the rerun that takes it back); its visit goes on.
     by: Literal["start", "agent", "human", "check"]
     capped: bool = False
     comments: int = Field(default=0, ge=0)  # the ticket's comments by then

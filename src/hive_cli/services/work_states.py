@@ -24,24 +24,29 @@ step's question (work_states_board.py). Writers' comments are feedback.
 A state that runs again resumes, in each agent step's first try, the
 session that step had in the state's previous visit (same agent). If that
 try errors (the agent no longer has the session), the retry starts fresh.
+
+A rerun of a ticket hive put in needs-human goes back to that visit when
+the visit stopped on usage limits only, or holds uncommitted work
+(work/rerun.py); `--from` runs in the ticket's state, or the one a
+needs-human ticket came from.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
 from ..core.errors import HiveError
-from ..work import engine, states
+from ..work import engine, rerun, states
 from ..work.artifacts import Artifact, ArtifactMeta, StateMove
 from ..work.ledger import Ledger
 from ..work.models import BUILTIN_STATES, DONE, NEEDS_HUMAN, Workflow, step_agents
 from ..work.models import step_models as models_of
 from ..work.ports import Ticket
-from . import work_publish, work_stops
+from . import work_publish, work_states_vars, work_stops
 from . import work_states_board as board
 
 STOPPED_REASON = "stopped by `hive work stop`"
@@ -191,12 +196,15 @@ def _record(d: Drive, move: StateMove, why: str, at: str | None = None) -> None:
     d.store.put(ledger.record(d.ticket.ref, d.env.workflow, move, why, at))
 
 
-def _enter(d: Drive, frm, to: str, by: str, why: str, capped=False, at=None):
+def _enter(
+    d: Drive, frm, to: str, by: str, why: str, capped=False, at=None, visit=None
+):
     """Set the platform state, then record the move (`at`: when it
-    happened, for a person's earlier move)."""
+    happened, for a person's earlier move; `visit`: the visit it goes back
+    to, else the one entering it opens)."""
     again = by == "agent" and frm == to  # its visit ended with an outcome
     human = known(d.model, to) and states.is_human(d.model, to)
-    visit = _ledger(d).visit_for(to, again=again, human=human)
+    visit = visit or _ledger(d).visit_for(to, again=again, human=human)
     d.beat.check()
     d.tickets.set_state(d.ticket.id, to, marker="in-progress", workflow=d.env.workflow)
     count = max((c.number for c in _comments(d)), default=0)
@@ -256,8 +264,12 @@ def drive(d: Drive) -> Ended:
     # Before resolve may record a newer move: a crash may have lost the
     # last record's comment.
     board.recover_note(d)
+    moves = len(_ledger(d).moves)
     resolve(d)
-    _resume_held(d)
+    _rerun_back(d)
+    # Before drive's own marker write: a refused --from leaves the ticket as
+    # it was (a paused one stays needs-input).
+    target = _checked_target(d, moves)
     d.tickets.set_state(
         d.ticket.id, d.state, marker="in-progress", workflow=d.env.workflow
     )
@@ -265,6 +277,7 @@ def drive(d: Drive) -> Ended:
         with work_stops.serving(d.env.run_id, d.env.stops, d.env.ticket_ref) as warning:
             if warning:
                 d.opts.progress(f"warning: {warning}")
+            _from_back(d, target)
             ended = _walk(d)
     except BaseException:
         # The artifacts and the state hold the progress: ready to continue,
@@ -282,27 +295,79 @@ def drive(d: Drive) -> Ended:
     return ended
 
 
-HELD_RERUN = "rerun: commit the work a failed commit left staged"
+def _checked_target(d: Drive, moves: int) -> tuple[str, int] | None:
+    """_from_target; on a refusal, clear the `in-progress` marker a move
+    resolve recorded (past `moves` records) wrote, since no run follows."""
+    try:
+        return _from_target(d)
+    except HiveError:
+        if len(_ledger(d).moves) > moves:
+            with contextlib.suppress(HiveError):
+                d.tickets.set_state(d.ticket.id, d.state, workflow=d.env.workflow)
+        raise
 
 
-def _resume_held(d: Drive) -> None:
-    """A rerun of a ticket that waits in needs-human for work hive could not
-    commit takes it back to that state's visit, whose pipeline commits it
-    first. Background runs never pick a needs-human ticket (work_pick): only
-    a person's rerun gets here."""
-    last = _ledger(d).last
-    if d.state != NEEDS_HUMAN or last is None or last.to != NEEDS_HUMAN:
+def _back_why(d: Drive) -> tuple[str, int, str] | None:
+    """(state, visit, why) a plain rerun takes a needs-human ticket back
+    to: a visit hive left with work a failed commit left staged, or one
+    that stopped on usage limits only."""
+    ledger = _ledger(d)
+    back = rerun.came_from(d.model, ledger)
+    visit = ledger.visit_of(back) if back else None
+    if back is None or visit is None:
+        return None
+    pipeline = states.state_pipeline(d.model, back)
+    items = StateView(d.store, back, visit).all()
+    if work_publish.held_back(items, pipeline):
+        return back, visit, rerun.HELD_RERUN
+    assert pipeline is not None  # came_from checked it
+    if rerun.limit_stopped(pipeline, [a.meta for a in items], d.opts.error_retries):
+        return back, visit, rerun.LIMIT_RERUN
+    return None
+
+
+def _rerun_back(d: Drive) -> None:
+    """A person's plain rerun of a ticket in needs-human goes back to the
+    visit _back_why names. Background runs never pick a needs-human
+    ticket (work_pick): only a person's rerun gets here."""
+    if d.opts.restart_from or d.state != NEEDS_HUMAN:
         return
-    back = last.from_
-    if last.by != "check" or not known(d.model, back):
-        return
-    pipeline = states.state_pipeline(d.model, back)  # type: ignore[arg-type]
-    if pipeline is None:
-        return
-    view = StateView(d.store, back, _ledger(d).visit_for(back))  # type: ignore[arg-type]
-    if work_publish.held_back(view.all(), pipeline):
+    if found := _back_why(d):
+        back, visit, why = found
         # By `check`: the same visit goes on, and the visit counts stay.
-        _enter(d, NEEDS_HUMAN, back, "check", HELD_RERUN)  # type: ignore[arg-type]
+        _enter(d, NEEDS_HUMAN, back, "check", why, visit=visit)
+
+
+def _from_target(d: Drive) -> tuple[str, int] | None:
+    """`--from STEP`: refuse a step this run cannot start at before it
+    runs or writes anything; the visit it reruns in when that is not the
+    current one."""
+    step = d.opts.restart_from
+    if not step:
+        return None
+    metas = [a.meta for a in d.store.all()]
+    return rerun.from_target(d.model, _ledger(d), metas, d.state, step, d.ticket.ref)
+
+
+def _from_back(d: Drive, target: tuple[str, int] | None) -> None:
+    """Take the ticket to the visit `--from` reruns in. A person's
+    request: by `human`."""
+    if target is not None:
+        state, visit = target
+        why = f"--from {d.opts.restart_from}: back to visit {visit} of {state}"
+        _enter(d, d.state, state, "human", why, visit=visit)
+
+
+def _waits(d: Drive, state: str) -> str:
+    """ "<state> waits for a person", and for needs-human what to run."""
+    waits = f"{state} waits for a person"
+    if state != NEEDS_HUMAN:
+        return waits
+    if _back_why(d):
+        return f"{waits}; rerun it: `hive work {d.ticket.ref}`"
+    metas = [a.meta for a in d.store.all()]
+    hint = rerun.hint(d.model, _ledger(d), metas, d.ticket.ref, d.opts.error_retries)
+    return waits + hint
 
 
 def _stop_here(d: Drive) -> Ended | None:
@@ -313,7 +378,7 @@ def _stop_here(d: Drive) -> Ended | None:
         return Ended(state, "done", d.why or "the ticket is done")
     if states.is_human(d.model, state):
         finished = NEEDS_HUMAN if state == NEEDS_HUMAN else None
-        waits = f"{state} waits for a person"
+        waits = _waits(d, state)
         return Ended(state, finished, f"{d.why}; {waits}" if d.why else waits)
     if d.opts.headless and interactive_waits(d.model, _view(d)):
         return Ended(state, None, HEADLESS.format(state=state))
@@ -376,9 +441,13 @@ def _visit_move(d: Drive, approved: list[str]) -> tuple[states.Transition, str] 
     nxt, move = _run_visit(d, pipeline, approved)
     if not nxt.finished:
         return _paused(d, pipeline, nxt, approved)
-    if work_publish.held_back(_view(d).all(), pipeline):
-        # Work hive could not commit: the visit goes on when it is back, and
-        # the next run commits it first (moving back must not open a visit
+    items = _view(d).all()
+    if work_publish.held_back(items, pipeline) or rerun.limit_stopped(
+        pipeline, [a.meta for a in items], d.opts.error_retries
+    ):
+        # Work hive could not commit, or steps out of tries on usage limits
+        # only: the visit goes on when it is back (_rerun_back), and the next
+        # run commits held work first (moving back must not open a visit
         # that runs the agent again).
         why = f"{nxt.reason}; a rerun takes it back to {d.state}"
         return states.Transition("move", NEEDS_HUMAN, why), "check"
@@ -464,62 +533,7 @@ def state_vars(d: Drive, visit: int, floor: int) -> dict[str, Any]:
     }
 
 
-def carried(
-    store: Any, state: str, visit: int, agents: Mapping[str, str]
-) -> dict[str, str]:
-    """Agent step path -> its session in the state's newest earlier visit
-    that has one, where it ran the agent `agents` names for it (the
-    pipeline's step_agents; a chat take: claude for every step)."""
-    best: dict[str, tuple[tuple, str]] = {}
-    for item in store.all():
-        split = states.split_artifact_step(item.meta.step)
-        m = item.meta
-        if not split or split[0] != state or split[1] >= visit:
-            continue
-        path = split[2]
-        if not m.session_id or agents.get(path) != m.agent:
-            continue
-        rank = (split[1], m.epoch, m.round, m.attempt)
-        if path not in best or rank > best[path][0]:
-            best[path] = (rank, m.session_id)
-    return {path: session for path, (_, session) in best.items()}
-
-
-def artifact_vars(item: Artifact, path: Any) -> dict[str, Any]:
-    """One entry of the template `artifacts` variable."""
-    return {
-        "meta": item.meta.model_dump(by_alias=True),
-        "body": item.body,
-        "path": str(path),
-    }
-
-
-def retained(store: Any, model: Workflow, state: str, visit: int) -> dict[str, Any]:
-    """Template `artifacts` from every other visit of every state: by step
-    name, the newest result that counts in its visit. The current visit's
-    own results go over these (work_run._refresh)."""
-    groups: dict[tuple[str, int], list[ArtifactMeta]] = {}
-    items: dict[tuple, Artifact] = {}
-    for item in store.all():
-        split = states.split_artifact_step(item.meta.step)
-        if split and split[:2] != (state, visit):
-            meta = item.meta.model_copy(update={"step": split[2]})
-            groups.setdefault(split[:2], []).append(meta)
-            items[(split[0], split[1], *meta.key)] = item
-    latest: dict[str, tuple[tuple, Artifact]] = {}
-    for (name, number), metas in groups.items():
-        # A state since removed from the workflow keeps its artifacts in
-        # the store; they no longer count.
-        pipeline = states.state_pipeline(model, name) if known(model, name) else None
-        for m in engine.current(pipeline, metas) if pipeline else ():
-            rank = (m.created, number, m.epoch, m.round, m.attempt)
-            step = m.step.rsplit("/", 1)[-1]
-            if step not in latest or rank > latest[step][0]:
-                latest[step] = (rank, items[(name, number, *m.key)])
-    return {
-        step: artifact_vars(item, store.path_of(*item.meta.key))
-        for step, (_, item) in latest.items()
-    }
+artifact_vars = work_states_vars.artifact_vars  # work_run calls it here
 
 
 def _chosen_move(view: StateView, pipeline: Workflow) -> str | None:
@@ -550,14 +564,15 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
             else s in ran
         )
     )
+    agents = step_agents(pipeline)
     env = replace(
         d.env,
-        step_agents=step_agents(pipeline),
+        step_agents=agents,
         step_models=models_of(pipeline),
         sessions={},
         artifacts_ctx={},
-        retained_ctx=retained(d.store, d.model, d.state, visit),
-        carried=carried(d.store, d.state, visit, step_agents(pipeline)),
+        retained_ctx=work_states_vars.retained(d.store, d.model, d.state, visit),
+        carried=work_states_vars.carried(d.store, d.state, visit, agents),
         base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor)},
     )
     # A states run never runs an interactive step headless: it pauses there.

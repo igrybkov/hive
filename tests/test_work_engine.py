@@ -798,3 +798,93 @@ def test_other_stops_leave_exhausted_empty():
     nxt, _, _ = drive(wf(VERIFY), always("error"))
     assert nxt.finished == "needs-human"
     assert nxt.exhausted == ""
+
+
+# "No progress" compares where the problems are, not only how many.
+
+NOPROG = VERIFY.replace("max: 3", "max: 5\n      stop_if_no_progress: true")
+
+
+def _f(path, severity="major", fid="F1"):
+    return Finding(id=fid, path=path, severity=severity, body="bad")
+
+
+def _two_rounds(round1, round2_review):
+    """implement passed; round 1 per `round1`, fixed; round 2's test passed
+    and its review attempts are `round2_review`."""
+    arts = [meta("implement", 1, 1, "pass"), *round1]
+    arts.append(meta("verify/fix", 1, 1, "pass", "fix"))
+    arts.append(meta("verify/checks/test", 2, 1, "pass", "shell"))
+    return arts + round2_review
+
+
+def _review_round(findings, round_=1):
+    return [
+        meta("verify/checks/test", round_, 1, "pass", "shell"),
+        meta("verify/checks/review", round_, 1, "fail", findings=findings),
+    ]
+
+
+def test_a_new_blocking_finding_elsewhere_counts_as_progress():
+    minor = _f("src/x.py", "minor", "F2")
+    arts = _two_rounds(
+        _review_round([_f("tests/a.py"), minor]),
+        [
+            meta(
+                "verify/checks/review", 2, 1, "fail", findings=[_f("tests/b.py"), minor]
+            )
+        ],
+    )
+    (run,) = advance(wf(NOPROG), arts).runs
+    assert (run.path, run.round) == ("verify/fix", 2)
+    assert "tests/b.py" in [f.path for fb in run.feedback for f in fb.findings]
+
+
+def test_errored_attempts_then_a_new_finding_is_progress():
+    limit = {"error_kind": "usage_limit"}
+    errored = [
+        meta("verify/checks/review", 2, a, "error").model_copy(update=limit)
+        for a in (1, 2, 3)
+    ]
+    review = meta("verify/checks/review", 2, 4, "fail", findings=[_f("tests/b.py")])
+    arts = _two_rounds(_review_round([_f("tests/a.py")]), [*errored, review])
+    (run,) = advance(wf(NOPROG), arts, error_retries=3).runs
+    assert (run.path, run.round) == ("verify/fix", 2)
+
+
+def test_the_old_problems_plus_a_new_one_is_no_progress():
+    arts = _two_rounds(
+        _review_round([_f("a.py")]),
+        [
+            meta(
+                "verify/checks/review",
+                2,
+                1,
+                "fail",
+                findings=[_f("a.py"), _f("b.py", fid="F2")],
+            )
+        ],
+    )
+    assert advance(wf(NOPROG), arts).reason == "verify: no progress"
+
+
+def test_a_shell_step_failing_again_is_no_progress():
+    arts = [
+        meta("implement", 1, 1, "pass"),
+        meta("verify/checks/test", 1, 1, "fail", "shell"),
+        meta("verify/checks/review", 1, 1, "pass"),
+        meta("verify/fix", 1, 1, "pass", "fix"),
+        meta("verify/checks/test", 2, 1, "fail", "shell"),
+        meta("verify/checks/review", 2, 1, "pass"),
+    ]
+    assert advance(wf(NOPROG), arts).reason == "verify: no progress"
+
+
+def test_problem_keys():
+    keys = _engine._problem_keys
+    found = (_f("a.py"), _f("b.py", "minor", "F2"), _dismissed(fid="F3"))
+    assert keys([_engine.Feedback("s", "agent", "", found)]) == frozenset(
+        {("s", "a.py")}
+    )
+    assert keys([_engine.Feedback("s", "agent", "")]) == frozenset({("s", "")})
+    assert keys([_engine.Feedback("s", "agent", "", (_dismissed(),))]) == frozenset()
