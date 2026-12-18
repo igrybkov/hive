@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.27.1 (2026-12-18)
+
+### Bug Fixes
+
+- **work**: Read Codex "try again at 7:37 PM" as the usage-limit reset
+  ([#52](https://github.com/igrybkov/hive/pull/52),
+  [`64b7786`](https://github.com/igrybkov/hive/commit/64b77863e16b94ab76d442d70ed36fc2d08a91b6))
+
+
 ## v0.27.0 (2026-12-16)
 
 ### Features
