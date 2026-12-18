@@ -1659,9 +1659,10 @@ work:
   # Env names (globs allowed) shell steps never get, e.g. [GH_TOKEN].
   shell_env_deny: []
   # An agent at its usage limit pauses until the reported reset time (Claude:
-  # "resets 11pm (America/Chicago)" and similar), up to this long. A later
-  # reset sends the ticket to a human. A limit with no readable reset time
-  # waits 30 minutes (or this cap, if shorter) per retry.
+  # "resets 11pm (America/Chicago)"; Codex: "try again at 7:37 PM", "try
+  # again in 2 hours", and similar; no zone means this host's), up to this
+  # long. A later reset sends the ticket to a human. A limit with no
+  # readable reset time waits 30 minutes (or this cap, if shorter) per retry.
   usage_limit_max_wait: 6h
   # Where `hive ticket new` (and /hive-workflow) creates tickets: local or
   # github. Unset: it needs --source, and the chat skill asks you.
