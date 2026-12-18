@@ -55,6 +55,7 @@ from . import (
     work_sessions,
     work_states,
     work_states_board,
+    work_states_vars,
     work_steps,
 )
 
@@ -174,7 +175,7 @@ def _earlier(view: Any, run: Any) -> str | None:
         return None
     state, visit, path = split
     agents = {path: CHAT_AGENT}
-    return work_states.carried(view.store, state, visit, agents).get(path)
+    return work_states_vars.carried(view.store, state, visit, agents).get(path)
 
 
 def _inline_workflow_skill(folder: Path | None, prompt: str) -> str:

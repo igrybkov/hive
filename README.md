@@ -640,6 +640,12 @@ where it stopped: its loop gets all its rounds back, and its error count
 starts at zero. So does continuing a run interrupted (Ctrl+C, a crash) after
 a step of that block failed. Steps before that block keep their results.
 
+In a `states:` workflow, a state whose steps ran out of error retries on
+usage or rate limits only goes to `needs-human`. A plain rerun
+(`hive work <ticket>`) takes it back to the same visit and retries the
+block. Other `needs-human` stops wait for a person, and the result line
+says what to run.
+
 Shell steps run without a terminal: stdin is empty and they lead their own
 session, so a command that waits for a key fails instead of hanging, and a
 timeout or Ctrl+C ends all of its child processes.
@@ -653,6 +659,12 @@ uncommitted edits such as a new linter config). When a step that already
 passed changed, the run says so, and `--from STEP` reruns from there.
 `--from` also covers what hive cannot see, such as an upgraded tool outside
 the repo. A finished run never restarts by itself.
+
+In a `states:` workflow, `--from STEP` names a top-level step of the
+ticket's state, or of the state a `needs-human` ticket came from. In a
+visit that has not run yet, it continues the state's newest earlier visit
+that has results. It refuses a ticket in a state where hive runs no steps,
+and a step the state does not have.
 
 Agents finish a step with `hive work done --verdict pass|fail [--summary F]
 [--findings F]`. A step that exits without it fails. An agent that needs
@@ -850,7 +862,7 @@ steps:
   - name: verify
     loop:
       max: 3
-      stop_if_no_progress: true
+      stop_if_no_progress: true   # stop when a round has the same blocking problems again
       on_exhausted: needs-human
       fix: {resume: implement, prompt_file: prompts/fix.md}
     steps:
@@ -1029,8 +1041,9 @@ pr-notes:               # its own state, so a person can send the ticket here
   next: done
 ```
 
-When the verify loop gives up, the ticket goes to `needs-human`. After
-fixing it, move it to `pr-notes` rather than `done`: the next run (or
+When the verify loop gives up, the ticket goes to `needs-human`.
+`hive work <ticket> --from verify` reruns the loop in that visit and keeps
+`implement`. After fixing it yourself, move it to `pr-notes` rather than `done`: the next run (or
 `loop`/`resume`) runs `pr-notes` as its own visit and finishes. Earlier
 results stay readable by the name of a step that ran
 (`{{ artifacts.implement.path }}`).

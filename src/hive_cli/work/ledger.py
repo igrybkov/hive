@@ -11,7 +11,9 @@ frontmatter `status:`) is the truth; the records say how it got there:
   platform state differs from the last record's target.
 - `check`: a startup check failed before the state ran, or hive could not
   commit a visit's work; it went to needs-human, and its visit is not over.
-  A rerun takes a ticket with held work back to that visit by `check` too.
+  It also leaves by `check` when its steps ran out of tries on usage limits
+  only. A rerun takes such a ticket (or one with held work) back to that
+  visit by `check` too.
 
 A visit is one run of a state's pipeline, keyed `<state>@<visit>/` in the
 store. Entering a state opens a new visit when its last visit ended with an
@@ -80,11 +82,23 @@ class Ledger:
             return move.visit + 1
         return 1
 
+    def visit_of(self, state: str) -> int | None:
+        """The visit of the newest move into `state`; None if it never entered."""
+        for move in reversed(self.moves):
+            if move.to == state:
+                return move.visit
+        return None
+
     def comments_floor(self, is_agent: Callable[[str], bool]) -> int:
         """Comments up to this number went to an earlier agent state: the
-        count when the ticket last entered an agent state before now."""
-        for move in reversed(self.moves[:-1]):
-            if is_agent(move.to):
+        count when the ticket last entered an agent state before now. An
+        entry whose visit never ran (`--from` took the ticket back to an
+        earlier visit of that state at once, by a person) does not count."""
+        moves = self.moves
+        for index in range(len(moves) - 2, -1, -1):
+            move, after = moves[index], moves[index + 1]
+            skipped = after.by == "human" and after.from_ == move.to == after.to
+            if is_agent(move.to) and not skipped:
                 return move.comments
         return 0
 
