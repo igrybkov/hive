@@ -11,8 +11,10 @@ from collections.abc import Callable
 import pytest
 import yaml
 
+from hive_cli.config.work import WorkConfig
 from hive_cli.work import engine as _engine
 from hive_cli.work.artifacts import ArtifactMeta, Finding
+from hive_cli.work.common import parse_duration
 from hive_cli.work.engine import (
     RESTART_STEP,
     Next,
@@ -299,12 +301,43 @@ def test_usage_limit_with_reset_time_does_not_use_retries():
     assert [(r.path, r.attempt) for r in nxt.runs] == [("a", 7)]
 
 
-def test_usage_limit_without_reset_time_counts_as_an_error():
+def test_usage_limit_without_reset_time_does_not_use_error_retries():
     workflow = wf("steps:\n  - {name: a, prompt: x}\n")
     found: list[ArtifactMeta] = []
     for _ in range(4):
         _with(found, "a", "error", error_kind="usage_limit")
-    assert advance(workflow, found).finished == "needs-human"
+    nxt = advance(workflow, found, error_retries=3)
+    assert nxt.finished is None
+    assert [(r.path, r.attempt) for r in nxt.runs] == [("a", 5)]
+
+
+def test_usage_limit_without_reset_time_stops_after_its_own_budget():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    budget = _engine.LIMIT_GUESSES
+    found: list[ArtifactMeta] = []
+    for _ in range(budget):
+        _with(found, "a", "error", error_kind="usage_limit")
+    nxt = advance(workflow, found)
+    assert [(r.path, r.attempt) for r in nxt.runs] == [("a", budget + 1)]
+    _with(found, "a", "error", error_kind="usage_limit")
+    nxt = advance(workflow, found)
+    assert nxt.finished == "needs-human"
+    assert nxt.reason == f"a: usage limit with no reset time after {budget + 1} tries"
+
+
+def test_guessed_limits_and_errors_have_separate_budgets():
+    workflow = wf("steps:\n  - {name: a, prompt: x}\n")
+    found: list[ArtifactMeta] = []
+    for n in range(_engine.LIMIT_GUESSES):
+        _with(found, "a", "error", error_kind="usage_limit")
+        if n < 3:
+            _with(found, "a", "error")
+    nxt = advance(workflow, found, error_retries=3)
+    assert nxt.finished is None and len(nxt.runs) == 1
+    _with(found, "a", "error")
+    nxt = advance(workflow, found, error_retries=3)
+    assert nxt.finished == "needs-human"
+    assert nxt.reason == "a: still failing with errors after 4 tries"
 
 
 def test_step_that_exits_without_done_fails_the_run():
@@ -705,6 +738,7 @@ def _tries(*outcomes, **extra):
         (_tries("error", retry_at="2026-01-01T00:00:00Z"), 0.0),  # a limit waits
         (_tries("error", error_kind="usage_limit"), 1800.0),  # no reset: a guess
         (_tries("error", "error", "error", error_kind="usage_limit"), 1800.0),
+        (_tries(*["error"] * 5, error_kind="usage_limit"), 1800.0),  # past retries
         (
             _tries("error", error_kind="usage_limit", retry_at="2026-01-01T00:00:00Z"),
             0.0,
@@ -718,6 +752,42 @@ def test_backoff(tries, wait):
 def test_backoff_limit_wait_is_the_callers():
     tries = _tries("error", error_kind="usage_limit")
     assert _engine.backoff([("s", 1)], tries, limit_wait=600.0) == 600.0
+
+
+def test_backoff_after_guessed_limits_counts_only_errors():
+    tries = [
+        *_tries("error", "error", error_kind="usage_limit"),
+        meta("s", 1, 3, "error"),
+    ]
+    assert _engine.backoff([("s", 1)], tries) == 30.0
+
+
+@pytest.mark.parametrize(
+    ("tries", "guessed", "counts"),
+    [
+        (_tries("error", error_kind="usage_limit"), True, False),
+        (
+            _tries("error", error_kind="usage_limit", retry_at="2026-01-01T00:00:00Z"),
+            False,
+            False,
+        ),
+        (_tries("error"), False, True),
+        (_tries("error", error_kind="rate_limit"), False, True),
+        (
+            [meta("s", 1, 1, "pass").model_copy(update={"error_kind": "usage_limit"})],
+            False,
+            False,
+        ),
+    ],
+)
+def test_guessed_limit_and_counts_as_error(tries, guessed, counts):
+    assert _engine.guessed_limit(tries[0]) is guessed
+    assert _engine.counts_as_error(tries[0]) is counts
+
+
+def test_limit_guesses_spread_the_default_cap():
+    cap = parse_duration(WorkConfig.model_fields["usage_limit_max_wait"].default)
+    assert _engine.LIMIT_GUESSES * _engine.LIMIT_WAIT == cap
 
 
 @pytest.mark.parametrize(

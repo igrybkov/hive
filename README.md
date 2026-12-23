@@ -640,8 +640,9 @@ where it stopped: its loop gets all its rounds back, and its error count
 starts at zero. So does continuing a run interrupted (Ctrl+C, a crash) after
 a step of that block failed. Steps before that block keep their results.
 
-In a `states:` workflow, a state whose steps ran out of error retries on
-usage or rate limits only goes to `needs-human`. A plain rerun
+In a `states:` workflow, a state goes to `needs-human` on a limit stop: its
+steps ran out of error retries on usage or rate limits, or used up their
+guessed waits on a usage limit with no reset time. A plain rerun
 (`hive work <ticket>`) takes it back to the same visit and retries the
 block. Other `needs-human` stops wait for a person, and the result line
 says what to run.
@@ -1675,7 +1676,10 @@ work:
   # "resets 11pm (America/Chicago)"; Codex: "try again at 7:37 PM", "try
   # again in 2 hours", and similar; no zone means this host's), up to this
   # long. A later reset sends the ticket to a human. A limit with no
-  # readable reset time waits 30 minutes (or this cap, if shorter) per retry.
+  # readable reset time does not use error retries: hive retries it up to 12
+  # times, waiting 30 minutes each (less when this cap is under 6h, so the
+  # waits add up to at most this cap), then sends the ticket to a human. A
+  # cap of a few seconds means 12 retries with almost no wait.
   usage_limit_max_wait: 6h
   # Where `hive ticket new` (and /hive-workflow) creates tickets: local or
   # github. Unset: it needs --source, and the chat skill asks you.

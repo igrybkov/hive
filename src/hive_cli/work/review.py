@@ -372,9 +372,10 @@ def fix_after(
 ) -> tuple[str, str]:
     """What follows the @fix run's newest attempt: ("done", ""), ("retry",
     ""), or ("stop", why). The same rules as a step in a block: errors retry
-    up to `error_retries` (a usage limit or a stop does not count), fatal
-    errors and held commits go to a person. @fix is in no block, so a
-    question would never be asked: that goes to a person too."""
+    up to `error_retries`; a usage limit with no reset time has its own
+    budget (engine.out_of_tries); one with a reset, or a stop, does not
+    count. Fatal errors and held commits go to a person. @fix is in no block,
+    so a question would never be asked: that goes to a person too."""
     tries = sorted(
         (m for m in metas if (m.step, m.round) == (run.path, run.round)),
         key=lambda m: m.attempt,
@@ -390,10 +391,8 @@ def fix_after(
         return "stop", engine.COMMIT_HELD
     if last.error_kind in FATAL_ERRORS:
         return "stop", f"{last.error_kind} error, not retried"
-    errors = sum(1 for m in tries if engine.counts_as_error(m))
-    if errors <= error_retries:
-        return "retry", ""
-    return "stop", f"still failing with errors after {errors} tries"
+    why = engine.out_of_tries(tries, error_retries)
+    return ("retry", "") if why is None else ("stop", why)
 
 
 # ---------------------------------------------------------------------------

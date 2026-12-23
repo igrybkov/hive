@@ -150,7 +150,7 @@ hive_cli/
                          other visits
             work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
                          comment per state change, question comments; no-ops for local tickets
-            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the capped wait for a limit with no reset time
+            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the guessed waits for a limit with no reset time, spread over the cap
             work_dismiss.py dismissal records (`<step>/<round>-<attempt>.<id hash>.dismissed.json`, write-once): read, list, write locally
             work_ops.py  `hive work done|ask|findings|show|status|dismiss` (done/ask write the worktree outbox, never the store;
                          status sums cost, premium requests, tokens, rounds and outcomes per workflow;

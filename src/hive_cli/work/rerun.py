@@ -53,18 +53,20 @@ def _limit(meta: ArtifactMeta) -> bool:
 
 
 def _spent_on_limits(tries: list[ArtifactMeta], error_retries: int) -> bool | None:
-    """True: the step ran out of error retries on limits alone. False: it
-    stopped otherwise (other errors among them, a fatal error, a commit).
-    None: it did not stop (passed, failed, or retries left)."""
+    """True: the step ran out of tries on limits alone (error retries spent
+    on limits, or the guessed usage-limit waits spent). False: it stopped
+    otherwise (other errors among them, a fatal error, a commit). None: it
+    did not stop (passed, failed, or tries left)."""
     last = tries[-1]
     if last.outcome != "error":
         return None
     if last.error_kind in FATAL_ERRORS or last.error_kind == COMMIT:
         return False
-    counted = [m for m in tries if engine.counts_as_error(m)]
-    if len(counted) <= error_retries:
+    if engine.out_of_tries(tries, error_retries) is None:
         return None
-    return all(_limit(m) for m in counted)
+    counted = [m for m in tries if engine.counts_as_error(m)]
+    # Out of error retries: on limits only? Else out of guessed limit waits.
+    return len(counted) <= error_retries or all(_limit(m) for m in counted)
 
 
 def limit_stopped(

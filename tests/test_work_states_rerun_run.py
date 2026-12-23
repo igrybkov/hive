@@ -16,6 +16,7 @@ from hive_cli.agents.runner import StepResult
 from hive_cli.agents.runners import RUNNERS
 from hive_cli.core.errors import HiveError
 from hive_cli.services import work_backlog, work_control, work_local, work_run
+from hive_cli.work import engine
 
 STATES = Path(__file__).parent / "fixtures" / "work" / "states"
 
@@ -80,7 +81,10 @@ def _second_visit(repo) -> list:
 
 
 def _limited_agent():
-    return FakeAgent(results={"verify/review": lambda n: _limit() if n <= 4 else None})
+    limits = engine.LIMIT_GUESSES + 1  # one more than the guessed waits
+    return FakeAgent(
+        results={"verify/review": lambda n: _limit() if n <= limits else None}
+    )
 
 
 def _failed_review(repo):
@@ -98,7 +102,7 @@ def test_a_rerun_after_usage_limits_continues_the_visit(repo):
     assert _moves(first)[-1] == ("needs-human", "check")
     assert "a rerun takes it back to development" in first.reason
     assert "rerun it: `hive work local:1`" in first.reason
-    assert _steps(agent).count("verify/review") == 4
+    assert _steps(agent).count("verify/review") == engine.LIMIT_GUESSES + 1
     calls = len(agent.calls)
     assert work_backlog.run_next(repo, _opts(agent)) is None  # only a person
     assert len(agent.calls) == calls
