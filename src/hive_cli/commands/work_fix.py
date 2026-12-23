@@ -34,6 +34,20 @@ def fix(
     workflow: Annotated[
         str | None, Parameter(name=["--workflow", "-w"], help="Workflow name.")
     ] = None,
+    to: Annotated[
+        str | None,
+        Parameter(
+            name=["--to"],
+            help="States workflows: the state that fixes the threads (default: the "
+            "current state if it starts a headless agent, or its only such move).",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        Parameter(
+            negative="", help="With --to: move even if the state does not list it."
+        ),
+    ] = False,
 ) -> None:
     """Fix the PR's open review threads (yours too), then rerun the checks.
 
@@ -42,6 +56,11 @@ def fix(
     threads are left out. Then the loop's block runs again, even on a
     finished run, and new commits are pushed to the PR. hive resolves only
     its own threads; yours stay open for you.
+
+    In a states workflow the threads go to a state that starts a headless
+    agent: the current one, or the one --to names (the ticket moves there
+    first, as with hive work move). Its visit runs from its first step, and
+    every step of it gets them.
 
     Parameters
     ----------
@@ -61,7 +80,7 @@ def fix(
     )
     try:
         with sigint.stoppable(opts.cancel):
-            result = work_fix.fix(ticket, root, opts)
+            result = work_fix.fix(ticket, root, opts, to=to, force=force)
     except HiveError as exc:
         _fail(exc)
     if result.report is None:
@@ -70,6 +89,9 @@ def fix(
             f"Nothing to fix: no open review threads that count{skipped}.\n"
         )
         return
+    if result.moved:
+        frm, target = result.moved
+        sys.stdout.write(f"Moved {ticket}: {frm} -> {target}.\n")
     sys.stdout.write(work_views.run_report(result.report, cwd=Path.cwd()))
     if result.report.finished in ("failed", "needs-human"):
         sys.exit(1)

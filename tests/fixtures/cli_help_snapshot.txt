@@ -840,6 +840,9 @@ Run the workflow's fixer on the PR's open review threads, then rerun its checks.
 ╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
 │ *  TICKET --ticket  Ticket reference: #N, gh:owner/repo#N or gitea:owner/repo#N. [required]      │
 │    --workflow -w    Workflow name.                                                               │
+│    --to             States workflows: the state that fixes the threads (default: the current     │
+│                     state if it starts a headless agent, or its only such move).                 │
+│    --force          With --to: move even if the state does not list it. [default: False]         │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive work watch --help ===
 Usage: hive work watch [OPTIONS] TICKET

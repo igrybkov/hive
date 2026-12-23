@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from hive_cli.work import states
@@ -525,3 +526,73 @@ def test_pickable_takes_headless_agent_states_only():
     assert states.pickable(wf, "ready-for-dev")  # no work: hive moves it on
     for name in ("planning", "arch-review", "qa", "done", "needs-human"):
         assert not states.pickable(wf, name), name
+
+
+def test_fix_threads_only_for_the_first_visit():
+    from dataclasses import asdict
+
+    from hive_cli.services import work_states_vars
+    from hive_cli.work import review
+
+    thread = review.ThreadVars(1, "a.py", 2, "alice", False, "x")
+    req = review.FixRequest((thread,), "")
+    assert work_states_vars.fix_threads(None, True) == {}
+    assert work_states_vars.fix_threads(req, False) == {}
+    assert work_states_vars.fix_threads(req, True) == {"threads": [asdict(thread)]}
+
+
+@pytest.mark.parametrize(
+    ("state", "takes"),
+    [
+        ("{prompt: x, next: done}", True),
+        ("{prompt: x, mode: interactive, next: done}", False),
+        ("{shell: 'true', next: done}", False),
+        ("{human: true, moves: [done]}", False),
+        ("{steps: [{name: a, shell: x}, {name: b, prompt: x}], next: done}", True),
+        (
+            "{steps: [{name: a, prompt: x, mode: interactive},"
+            " {name: b, prompt: x}], next: done}",
+            False,  # it parks at a
+        ),
+        (
+            "{parallel: [{name: a, prompt: x, mode: interactive},"
+            " {name: b, prompt: x}], next: done}",
+            True,  # b runs beside it
+        ),
+        (
+            "{steps: [{name: a, shell: x}], next: done,"
+            " loop: {max: 2, fix: {prompt: x}}}",
+            False,  # a loop's fixer runs only after a failure
+        ),
+    ],
+)
+def test_starts_headless_agent(state, takes):
+    text = f"defaults: {{agent: claude}}\nstates:\n  s: {state}\n"
+    model = Workflow.model_validate(yaml.safe_load(text))
+    assert states.starts_headless_agent(model, "s") is takes
+
+
+@pytest.mark.parametrize(
+    ("steps", "takes"),
+    [
+        ("steps: [{name: a, prompt: x, mode: headless}]", True),
+        ("steps: [{name: a, shell: x}, {name: b, prompt: x, mode: headless}]", False),
+        ("steps: [{name: a, action: open_pr}, {name: b, prompt: x, mode: headless}]",
+         False),
+        ("parallel: [{name: a, shell: x}, {name: b, prompt: x, mode: headless}]", True),
+    ],
+)  # fmt: skip
+def test_steps_without_a_mode_park_under_an_interactive_default(steps, takes):
+    text = (
+        "defaults: {agent: claude, mode: interactive}\n"
+        f"states:\n  s: {{{steps}, next: done}}\n"
+    )
+    model = Workflow.model_validate(yaml.safe_load(text))
+    assert states.starts_headless_agent(model, "s") is takes
+
+
+def test_no_builtin_state_starts_a_headless_agent():
+    text = "defaults: {agent: claude}\nstates:\n  s: {prompt: x, next: done}\n"
+    model = Workflow.model_validate(yaml.safe_load(text))
+    assert not states.starts_headless_agent(model, "done")
+    assert not states.starts_headless_agent(model, "needs-human")

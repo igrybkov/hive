@@ -19,10 +19,12 @@ def _f(fid="F1", severity="major", **kw) -> Finding:
     return Finding(id=fid, path="a.py", severity=severity, body="bad", **kw)
 
 
-def _artifact(step="verify/review", r=1, a=1, findings=(), outcome="fail"):
+def _artifact(
+    step="verify/review", r=1, a=1, findings=(), outcome="fail", ticket="local:1"
+):
     return Artifact(
         meta=ArtifactMeta(
-            ticket="local:1",
+            ticket=ticket,
             workflow="t",
             step=step,
             kind="agent",
@@ -282,27 +284,50 @@ class TestDismissService:
         with pytest.raises(HiveError, match="not a ticket reference"):
             work_ops.dismiss("abc", "F3", repo)
 
-    def test_the_cli_writes_only_to_the_named_ticket(self, local_run):
-        """local:1 and local:7 both have F3: the CLI sequence touches only
-        the ticket it names, and findings reads the dismissal back."""
+    def test_an_invalid_reference_hint_offers_no_bare_number(self):
+        from hive_cli.services import work_ops
+
+        with pytest.raises(HiveError) as exc:
+            work_ops._dismiss_ref("abc")
+        assert exc.value.hint == (
+            "use local:<id>, '#N', gh:owner/repo#N or gitea:owner/repo#N"
+        )
+
+    @pytest.mark.parametrize("ref", ["local:7", "#7"])
+    def test_the_cli_writes_only_to_the_named_ticket(self, local_run, monkeypatch, ref):
+        """local:7 and GitHub's #7 both have F3: a bare 7 touches neither,
+        and each full reference only its own run folder."""
         from conftest import CycloptsTestRunner
 
         from hive_cli.app import app
+        from hive_cli.services import work_sources
 
+        monkeypatch.setattr(work_sources, "origin_repo", lambda root: "acme/widgets")
         repo, run_dir = local_run
-        other = run_dir.parent / "7"
-        work_local.LocalStore(other).put(_artifact("verify/review", 2, 1, [_f("F3")]))
+        dirs = {
+            "local:7": run_dir.parent / "7",
+            "#7": run_dir.parent / work_sources.run_name("acme/widgets", 7),
+        }
+        for name, folder in dirs.items():
+            ticket = name.replace("#", "gh:acme/widgets#")
+            work_local.LocalStore(folder).put(
+                _artifact("verify/review", 2, 1, [_f("F3")], ticket=ticket)
+            )
+
+        def records(folder):
+            return list(folder.rglob("*.dismissed.json"))
+
         cli = CycloptsTestRunner()
         refused = cli.invoke(app, ["work", "dismiss", "7", "F3"])
         assert refused.exit_code != 0 and "local:7 or '#7'" in refused.output
-        done = cli.invoke(app, ["work", "dismiss", "local:7", "F3"])
+        assert records(run_dir.parent) == []
+        done = cli.invoke(app, ["work", "dismiss", ref, "F3"])
         assert done.exit_code == 0, done.output
-        assert "Continue with `hive work local:7`." in done.output
-        assert list(other.rglob("*.dismissed.json"))
-        assert not list(run_dir.rglob("*.dismissed.json"))
-        listed = cli.invoke(
-            app, ["work", "findings", "local:7", "--status", "dismissed"]
+        assert [len(records(f)) for f in dirs.values()] == (
+            [1, 0] if ref == "local:7" else [0, 1]
         )
+        assert len(records(run_dir.parent)) == 1
+        listed = cli.invoke(app, ["work", "findings", ref, "--status", "dismissed"])
         assert "F3" in listed.output
 
     def test_the_message_names_the_ref_the_runner_reads(self, monkeypatch):

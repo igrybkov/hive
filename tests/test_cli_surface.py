@@ -167,3 +167,27 @@ def test_work_commands_take_github_refs(cli_runner, monkeypatch):
     for sub in subs:
         result = cli_runner.invoke(app, ["work", sub, "--help"])
         assert "local:ID, #N or gh:owner/repo#N" in result.output, sub
+
+
+def test_work_fix_takes_to_and_force_and_prints_the_move(
+    cli_runner, monkeypatch, temp_git_repo
+):
+    from hive_cli.services import work_fix, work_run
+
+    monkeypatch.chdir(temp_git_repo)
+    seen = {}
+
+    def fake(ticket, root, opts, **kw):
+        seen.update(kw, ticket=ticket, headless=opts.headless)
+        report = work_run.RunReport(None, "t", "b", root, None, "waits")
+        return work_fix.FixResult(1, 0, report, ("code-review", "development"))
+
+    monkeypatch.setattr(work_fix, "fix", fake)
+    monkeypatch.setattr("hive_cli.ui.views.work.run_report", lambda *a, **kw: "R\n")
+    argv = ["work", "fix", "#7", "--to", "development", "--force"]
+    out = cli_runner.invoke(app, argv)
+    assert out.exit_code == 0, out.output
+    assert seen == {
+        "ticket": "#7", "to": "development", "force": True, "headless": True,
+    }  # fmt: skip
+    assert "Moved #7: code-review -> development.\nR\n" in out.output

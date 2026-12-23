@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, get_args
@@ -34,10 +34,11 @@ from urllib.parse import quote
 from ..core import proc
 from ..core.errors import HiveError
 from ..work import artifacts as art
-from ..work import comments
+from ..work import comments, review
 from ..work.ports import (
     ForgeApiError,
     ForgeCapabilities,
+    Key,
     PullRequest,
     StoreCapabilities,
     Ticket,
@@ -236,6 +237,20 @@ def marked(items: list[dict[str, Any]], kind: str) -> list[tuple[int, Any]]:
     return sorted(out, key=lambda pair: pair[0])
 
 
+MINIMIZE_PER_CALL = 50
+
+
+def minimize_outdated(gh: Gh, node_ids: Sequence[str]) -> None:
+    """Collapse these comments as outdated: one aliased mutation per 50."""
+    for start in range(0, len(node_ids), MINIMIZE_PER_CALL):
+        fields = [
+            f"  m{n}: minimizeComment(input: {{subjectId: {json.dumps(node)}, "
+            "classifier: OUTDATED}) { minimizedComment { isMinimized } }"
+            for n, node in enumerate(node_ids[start : start + MINIMIZE_PER_CALL])
+        ]
+        gh.graphql("mutation {\n" + "\n".join(fields) + "\n}")
+
+
 # ---------------------------------------------------------------------------
 # Tickets
 # ---------------------------------------------------------------------------
@@ -340,7 +355,9 @@ class GitHubTickets:
 
 class ForgeStore:
     """Artifacts as comments: on the ticket until the PR exists, then on the
-    PR. Reads look at both, so a run never loses the steps before the PR."""
+    PR. Reads look at both, so a run never loses the steps before the PR.
+    With `minimize`, a newer result of a step collapses the comments of its
+    previous result as outdated."""
 
     capabilities = StoreCapabilities(conditional_writes=False, status_comment=True)
 
@@ -350,6 +367,7 @@ class ForgeStore:
         ticket_repo: str,
         ticket_number: int,
         prs: Callable[[], list[PullRequest]],
+        minimize: bool = False,
     ):
         self.gh = gh
         self.ticket = Comments(gh, ticket_repo)
@@ -357,26 +375,41 @@ class ForgeStore:
         self.ticket_ref = f"gh:{ticket_repo}#{ticket_number}"
         self.prs = prs  # the branch's pull requests, open or not, newest first
         # What this process wrote: read back even if a list lags behind.
-        self._mine: dict[tuple[str, int, int], tuple[art.Artifact, str | None]] = {}
-        self._seen: dict[tuple[str, int, int], tuple[art.Artifact, str | None]] = {}
+        self._mine: dict[Key, tuple[art.Artifact, str | None]] = {}
+        self._seen: dict[Key, tuple[art.Artifact, str | None]] = {}
         self._loaded = False
         self._status: dict[str, int] = {}  # run id -> comment id
+        self.minimize = minimize
+        self._nodes: dict[Key, list[str]] = {}  # its comments' GraphQL ids
+        self._minimized: set[str] = set()
+        self.minimize_error: str | None = None  # the last failed minimize
 
-    def _bodies(self) -> list[tuple[int, str]]:
-        """The ticket's comments and those of every PR of the branch, closed
-        and merged ones too: results recorded there still count."""
+    def _bodies(self) -> list[tuple[int, str, str]]:
+        """(id, body, node id) of the ticket's comments and those of every
+        PR of the branch, closed and merged ones too: results recorded there
+        still count."""
         items = self.ticket.list(self.ticket_number)
         for pr in self.prs():
             items += Comments(self.gh, pr.repo).list(pr.number)
-        return [(int(i["id"]), i.get("body") or "") for i in items]
+        return [
+            (int(i["id"]), i.get("body") or "", i.get("node_id") or "") for i in items
+        ]
 
     def all(self) -> list[art.Artifact]:
-        found = comments.decode_artifacts(self._bodies())
+        items = self._bodies()
+        found = comments.decode_artifacts((cid, body) for cid, body, _ in items)
         remote = {a.meta.key: (a, log) for a, log in found}
         remote = {
             k: v for k, v in remote.items() if v[0].meta.ticket == self.ticket_ref
         }
         self._seen = {**remote, **self._mine}  # what this process wrote wins
+        nodes: dict[Key, list[str]] = {}
+        for _, body, node in items:
+            key = comments.artifact_key(body)
+            if node and key in remote:
+                nodes.setdefault(key, []).append(node)
+        own = {k: ids for k, ids in self._nodes.items() if k in self._mine}
+        self._nodes = {**nodes, **own}
         self._loaded = True
         return [a for a, _ in self._seen.values()]
 
@@ -409,7 +442,22 @@ class ForgeStore:
                 "hive cannot read them back as written"
             )
         self._mine[key] = self._seen[key] = expected
+        self._nodes[key] = [c["node_id"] for c in posted if c.get("node_id")]
+        if self.minimize:
+            self._minimize_before(artifact.meta)
         return posted[0].get("html_url", "")
+
+    def _minimize_before(self, meta: art.ArtifactMeta) -> None:
+        """Collapse the result this one replaces, every comment part of it."""
+        older = review.predecessor((a.meta for a, _ in self._seen.values()), meta)
+        nodes = self._nodes.get(older, []) if older else []
+        ids = [n for n in nodes if n not in self._minimized]
+        try:
+            minimize_outdated(self.gh, ids)
+        except GhError as exc:  # recorded already: an open old comment is cosmetic
+            self.minimize_error = str(exc)
+            return
+        self._minimized.update(ids)
 
     def log(self, step: str, round_: int, attempt: int) -> str | None:
         if not self._loaded:

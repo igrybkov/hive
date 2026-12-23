@@ -28,7 +28,8 @@ try errors (the agent no longer has the session), the retry starts fresh.
 A rerun of a ticket hive put in needs-human goes back to that visit when
 the visit stopped on usage limits only, or holds uncommitted work
 (work/rerun.py); `--from` runs in the ticket's state, or the one a
-needs-human ticket came from.
+needs-human ticket came from. `hive work fix` hands the PR's review threads
+to the first visit the run runs (`threads`).
 """
 
 from __future__ import annotations
@@ -380,7 +381,9 @@ def _stop_here(d: Drive) -> Ended | None:
         finished = NEEDS_HUMAN if state == NEEDS_HUMAN else None
         waits = _waits(d, state)
         return Ended(state, finished, f"{d.why}; {waits}" if d.why else waits)
-    if d.opts.headless and interactive_waits(d.model, _view(d)):
+    # A fix's first visit restarts: where it is parked now does not matter.
+    restarts = d.first and d.opts.fix is not None
+    if d.opts.headless and not restarts and interactive_waits(d.model, _view(d)):
         return Ended(state, None, HEADLESS.format(state=state))
     return None
 
@@ -565,6 +568,7 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
         )
     )
     agents = step_agents(pipeline)
+    threads = work_states_vars.fix_threads(d.opts.fix, d.first)
     env = replace(
         d.env,
         step_agents=agents,
@@ -573,10 +577,11 @@ def _run_visit(d: Drive, pipeline: Workflow, approved: list[str]):
         artifacts_ctx={},
         retained_ctx=work_states_vars.retained(d.store, d.model, d.state, visit),
         carried=work_states_vars.carried(d.store, d.state, visit, agents),
-        base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor)},
+        base_ctx={**d.env.base_ctx, "state": state_vars(d, visit, floor), **threads},
     )
     # A states run never runs an interactive step headless: it pauses there.
-    opts = replace(d.opts, headless=False)
+    # Its fix threads are in the visit's variables: no @fix step here.
+    opts = replace(d.opts, headless=False, fix=None)
     opts = opts if d.first else replace(opts, restart_from=None)
     d.first = False
     nxt = d.pipeline(env, pipeline, view, opts, approved)

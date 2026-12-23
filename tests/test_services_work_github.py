@@ -178,6 +178,119 @@ class TestForgeStore:
         assert len(gh.bodies(7)) == 2 and gh.count("PATCH", ".") == 0
 
 
+def _minimizing(prs=None):
+    prs = [] if prs is None else prs
+    return wg.ForgeStore(wg.Gh(), REPO, 7, lambda: prs, minimize=True)
+
+
+def _put(store, step="implement", round_=1, attempt=1, **kw):
+    return store.put(Artifact(meta=_meta(step, round_, attempt), **kw))
+
+
+def _nodes(gh, key, number=7) -> list[str]:
+    """The node ids of one artifact's comments, in part order."""
+    return [
+        c["node_id"]
+        for c in gh.comments[number]
+        if comments.artifact_key(c["body"]) == key
+    ]
+
+
+def _mutations(gh) -> list[str]:
+    calls = [a[4] for a in gh.argvs if a[2] == "graphql"]
+    return [q for q in calls if "minimizeComment" in q]
+
+
+class TestMinimize:
+    def test_off_by_default_minimizes_nothing(self, gh):
+        store = _store()
+        _put(store)
+        _put(store, round_=2)
+        assert gh.minimized() == []
+        assert gh.count("GRAPHQL", ".") == 0
+
+    def test_a_newer_result_minimizes_its_predecessor_once(self, gh):
+        store = _minimizing()
+        _put(store)
+        _put(store, attempt=2)
+        _put(store, round_=2)
+        first, second = ("implement", 1, 1), ("implement", 1, 2)
+        assert gh.minimized() == _nodes(gh, first) + _nodes(gh, second)
+        assert len(_mutations(gh)) == 2
+
+    def test_every_part_of_a_split_result_is_minimized(self, gh):
+        store = _minimizing()
+        _put(store, body="z" * 140_000)
+        _put(store, round_=2)
+        parts = _nodes(gh, ("implement", 1, 1))
+        assert len(parts) == 3 and gh.minimized() == parts
+        (query,) = _mutations(gh)
+        assert "m2:" in query
+
+    def test_at_most_fifty_per_mutation(self, gh):
+        ids = [gh.comment(7, "x")["node_id"] for _ in range(51)]
+        wg.minimize_outdated(wg.Gh(), ids)
+        assert gh.minimized() == ids
+        assert [q.count("minimizeComment(") for q in _mutations(gh)] == [50, 1]
+
+    def test_another_step_and_records_are_left_alone(self, gh):
+        store = _minimizing()
+        _put(store, "review")
+        _put(store)
+        for n in (1, 2):
+            meta = _meta("@state", n).model_copy(update={"kind": "state"})
+            store.put(Artifact(meta=meta))
+        assert gh.minimized() == []
+
+    def test_a_new_process_reads_node_ids_from_github(self, gh):
+        _put(_minimizing())
+        _put(_minimizing(), round_=2)
+        assert gh.minimized() == _nodes(gh, ("implement", 1, 1))
+
+    def test_ticket_then_pr_comments_are_both_minimized(self, gh):
+        prs: list[PullRequest] = []
+        store = _minimizing(prs)
+        _put(store)
+        prs.append(PullRequest(12, "u", True, REPO))
+        _put(store, round_=2)
+        on_ticket = _nodes(gh, ("implement", 1, 1))
+        assert len(on_ticket) == 1 and gh.minimized() == on_ticket
+        _put(store, round_=3)
+        on_pr = _nodes(gh, ("implement", 2, 1), 12)
+        assert len(on_pr) == 1 and gh.minimized() == on_ticket + on_pr
+
+    def test_our_own_node_ids_survive_a_lagging_list(self, gh):
+        store = _minimizing()
+        _put(store)
+        gh.hide_comments = True
+        store.all()
+        _put(store, round_=2)
+        assert gh.minimized() == _nodes(gh, ("implement", 1, 1))
+
+    def test_a_failed_minimize_never_fails_the_put(self, gh):
+        store = _minimizing()
+        gh.fail_graphql = 502
+        assert _put(store) and _put(store, round_=2)
+        assert "HTTP 502" in store.minimize_error
+        keys = [("implement", 1, 1), ("implement", 2, 1)]
+        assert [a.meta.key for a in store.all()] == keys
+
+    def test_a_lost_claim_still_stops_the_run(self, gh):
+        client = wg.Gh()
+        store = wg.ForgeStore(client, REPO, 7, list, minimize=True)
+        _put(store)
+        seen = []
+
+        def guard():
+            seen.append(1)
+            if len(seen) == 2:  # the comment's write, then the mutation's
+                raise HiveError("claim lost")
+
+        client.guard = guard
+        with pytest.raises(HiveError, match="claim lost"):
+            _put(store, round_=2)
+
+
 class TestForge:
     def test_find_open_and_mark_ready(self, gh):
         forge = wg.GitHubForge(wg.Gh(), REPO)

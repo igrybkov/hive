@@ -1,14 +1,24 @@
 """Template variables of a states visit: the sessions a state's steps
-resume, and the results of other visits."""
+resume, the results of other visits, and `hive work fix`'s threads."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from typing import Any
 
 from ..work import engine, states
 from ..work.artifacts import Artifact, ArtifactMeta
 from ..work.models import Workflow
+
+
+def fix_threads(fix: Any, first: bool) -> dict[str, Any]:
+    """`hive work fix` on a states workflow: the PR's threads as the
+    `threads` variable of the first visit this run runs (every step of it
+    sees them, as with state.comments); nothing for later visits."""
+    if fix is None or not first:
+        return {}
+    return {"threads": [asdict(t) for t in fix.threads]}
 
 
 def carried(

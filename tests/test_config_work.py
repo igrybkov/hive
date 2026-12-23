@@ -147,6 +147,10 @@ def test_forge_reports_default_off_and_reject_unknown_keys():
         WorkConfig.model_validate({"forge_reports": {"check_runs": True}})
 
 
+def test_minimize_outdated_defaults_off():
+    assert WorkConfig().forge_reports.minimize_outdated is False
+
+
 def test_forge_reports_merge_key_by_key():
     base = {"work": {"forge_reports": {"reviews": True}}}
     merged = deep_merge(base, {"work": {"forge_reports": {"checks": True}}})

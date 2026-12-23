@@ -429,7 +429,7 @@ def _dismiss_ref(ref: str) -> str:
     if not ref.startswith(("local:", "gh:", "#", "gitea:")):
         raise HiveError(
             f"not a ticket reference: {ref!r}",
-            hint="use local:<id>, #N, N, gh:owner/repo#N or gitea:owner/repo#N",
+            hint="use local:<id>, '#N', gh:owner/repo#N or gitea:owner/repo#N",
         )
     return ref
 

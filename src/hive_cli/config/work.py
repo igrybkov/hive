@@ -152,6 +152,11 @@ class ForgeReportsConfig(BaseModel):
         description="With checks in github_app mode: a step's check run starts "
         "as in_progress when the step starts and completes with its result",
     )
+    minimize_outdated: bool = Field(
+        default=False,
+        description="With the forge artifact store on GitHub: when a step records "
+        "a newer result, minimize the comments of its previous result as outdated",
+    )
 
 
 class IssueLabelSignal(BaseModel):

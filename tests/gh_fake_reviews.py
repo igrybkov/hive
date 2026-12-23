@@ -11,7 +11,9 @@ comments plus the ones tests add (`thread()`); an aliased mutation applies
 each `addPullRequestReviewThreadReply` (first, as hive's account),
 `resolveReviewThread` and `minimizeComment`, and records
 ("GRAPHQL", "reply <id>"), ("GRAPHQL", "resolve <id>") and
-("GRAPHQL", "minimize <id>").
+("GRAPHQL", "minimize <id>"). `minimizeComment` takes an issue or PR
+conversation comment's REST `node_id` too; REST lists still show it, whole.
+`fail_graphql` (an HTTP status) fails the next mutation.
 """
 
 from __future__ import annotations
@@ -70,6 +72,7 @@ class ReviewsMixin:
         self.check_runs: list[dict] = []
         self.reject_annotations: set[str] = set()  # paths GitHub refuses (422)
         self._node = 0
+        self.fail_graphql: int | None = None
         # (path, line) GitHub refuses though the diff shows it (a stale diff).
         self.reject_lines: set[tuple[str, int]] = set()
 
@@ -340,6 +343,9 @@ class ReviewsMixin:
             key, value = pair.split("=", 1)
             (ints if flag == "-F" else fields)[key] = value
         query = fields["query"]
+        if self.fail_graphql and query.lstrip().startswith("mutation"):
+            status, self.fail_graphql = self.fail_graphql, None
+            return self._error(argv, status)
         if "markPullRequestReadyForReview" in query:
             out = self._ready(fields["id"])
         elif "reviewThreads" in query:
@@ -374,6 +380,7 @@ class ReviewsMixin:
         data = {}
         by_id = {t["id"]: t for ts in self.threads.values() for t in ts}
         comments = {c["id"]: c for t in by_id.values() for c in t["comments"]["nodes"]}
+        issue_nodes = {c["node_id"]: c for cs in self.comments.values() for c in cs}
         for n, (raw, body) in enumerate(_REPLY.findall(query)):
             tid = json.loads(raw)
             self.calls.append(("GRAPHQL", f"reply {tid}"))
@@ -389,7 +396,8 @@ class ReviewsMixin:
         for n, raw in enumerate(_MINIMIZE.findall(query)):
             cid = json.loads(raw)
             self.calls.append(("GRAPHQL", f"minimize {cid}"))
-            comments[cid]["isMinimized"] = True
+            target = comments.get(cid) or issue_nodes[cid]
+            target["isMinimized"] = True
             data[f"m{n}"] = {"minimizedComment": {"isMinimized": True}}
         assert data, query
         return {"data": data}

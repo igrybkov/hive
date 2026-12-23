@@ -198,6 +198,7 @@ class FakeGitHub(ReviewsMixin):
         c.update(
             created_at=now(),
             id=self._id,
+            node_id=f"IC_node_{self._id}",
             body=self.mangle(body),
             html_url=f"https://github.com/{self.repo}/issues/{number}"
             f"#issuecomment-{self._id}",
