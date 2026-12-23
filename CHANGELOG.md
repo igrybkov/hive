@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.27.3 (2026-12-23)
+
+### Bug Fixes
+
+- **work**: Give usage limits with no reset time their own capped wait budget
+  ([#54](https://github.com/igrybkov/hive/pull/54),
+  [`554d01a`](https://github.com/igrybkov/hive/commit/554d01a90a94bd6aa5ae9aab1fca2b7163af488c))
+
+
 ## v0.27.2 (2026-12-18)
 
 ### Bug Fixes
