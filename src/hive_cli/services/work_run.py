@@ -300,7 +300,7 @@ def _run(ref: str, main_repo: Path, opts: Options) -> RunReport:
             tickets.set_status(ticket.id, status, **kw)
 
         with beat:  # renewing the claim the whole time; every write within the lease
-            _same_workflow(store, env.workflow, env.ticket_ref)
+            same_workflow(store.all(), env.workflow, env.ticket_ref)
             if model.states is not None:
                 ended = _drive_states(env, model, store, beat, opts, sources)
             else:
@@ -413,10 +413,10 @@ def _status_after(nxt: engine.Next, opts: Options) -> TicketStatus:
     return "ready" if stopped else "needs-input"
 
 
-def _same_workflow(store, name: str, ref: str) -> None:
+def same_workflow(found, name: str, ref: str) -> None:
     """A ticket's artifacts belong to one workflow: another workflow with a
     step of the same name would take that step's old result as its own."""
-    used = sorted({a.meta.workflow for a in store.all()} - {name})
+    used = sorted({a.meta.workflow for a in found} - {name})
     if used:
         raise HiveError(
             f"{ref} already has results from workflow {', '.join(used)}, not {name}",

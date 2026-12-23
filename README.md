@@ -604,6 +604,7 @@ hive work comment local:1 "Split it in two"   # feedback for the next agent stat
 hive work move local:1 planning               # move a states ticket (--force: any state)
 hive work answer '#10' "Use sqlite"           # GitHub refs too: posts the answer on the issue
 hive work fix '#10'            # the loop's fixer on the PR's open review threads, then the checks again
+hive work fix '#10' --to development  # states: move the ticket there; that state gets the threads
 
 hive ticket new "Add login" --source local    # make a ticket only (local or github); print its ref
 hive work take local:1         # a chat takes the interactive state; prints its prompt and take id
@@ -1133,7 +1134,7 @@ warning.
 #### Reviews and review threads on GitHub
 
 With `work.forge_reports` a GitHub run shows more on its pull request.
-Both flags are off by default; with neither set, nothing changes.
+Every flag is off by default; with none set, nothing changes.
 
 ```yaml
 work:
@@ -1142,6 +1143,7 @@ work:
     checks: true   # a commit status per step: hive/<step path>
     thread_replies: false  # with reviews: reply before resolving hive's thread
     in_progress: false     # with checks as a GitHub App: runs start in_progress
+    minimize_outdated: false  # forge store: collapse a step's older result comments
 ```
 
 With `reviews`, each step's newest result with open findings becomes one
@@ -1165,6 +1167,14 @@ resolves it. The reply names the commit the newer round reviewed, and a
 problem that is still there gets a new comment. With no commit (the step
 left uncommitted work) there is no reply; the thread is still resolved.
 Gitea ignores this flag: its won't-fix review already says why.
+
+`minimize_outdated` is for the `forge` artifact store on GitHub, where each
+step result is a comment. When a step records a newer result, hive
+collapses the comments of that step's previous result as outdated. A failed
+call changes nothing else: the old comment just stays open. The flag is off
+because it is not yet verified against live GitHub. Try it on a scratch
+repo first, and check that a rerun still finds the results in the collapsed
+comments.
 
 #### GitHub App identity
 
@@ -1224,8 +1234,18 @@ threads in a `threads` template variable and in the preamble, marked as
 untrusted text. A custom `preamble.md` must show `threads` itself, or the
 fixer gets only its prompt. Then the run restarts at that loop's block,
 even a finished run: the review and gate run again, new commits are
-pushed to the PR, and `mark_pr_ready` runs again. `fix` needs a `steps:`
-workflow with a loop that has `fix:`, and an open PR.
+pushed to the PR, and `mark_pr_ready` runs again. `fix` needs an open PR,
+and a `steps:` workflow needs a loop with `fix:`.
+
+In a `states:` workflow the threads go to one state that starts a headless
+agent. One that parks at an interactive step first does not count: nobody
+would hand its chat the threads. The current state is used if it qualifies. Otherwise the ticket
+moves first, as with `hive work move`: to `--to STATE`, or to the only such
+state the current one lists. `--force` allows a `--to` the state does not
+list. The visit runs from its first step, even one you left halfway, and
+every step of it gets `threads`. Later visits do not, and neither does a run
+you continue after a pause. A state label set by someone without write
+access is refused.
 
 `hive work dismiss <ticket> <id> [--step S] [--reason TEXT]` sets one
 current finding aside (local and s3 artifact stores). It then reads
@@ -1694,6 +1714,7 @@ work:
     checks: false # a commit status per step (hive/<step path>); app: a check run
     thread_replies: false # with reviews: reply with the reviewed commit first
     in_progress: false # with checks in app mode: a run per step from its start
+    minimize_outdated: false # forge store: collapse a step's older result comments
 
 # Env re-read before every agent launch (see "env" below).
 env:

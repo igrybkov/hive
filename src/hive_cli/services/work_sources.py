@@ -335,8 +335,9 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
             run_dir = root / "runs" / run_name(repo, ref.number)
             return work_local.LocalStore(run_dir), run_dir
         primary = work_github.ForgeStore(
-            gh, repo, ref.number, lambda: forge.prs(branch)
-        )
+            gh, repo, ref.number, lambda: forge.prs(branch),
+            minimize=cfg.forge_reports.minimize_outdated,
+        )  # fmt: skip
         mirror = wt / MIRROR
         handoffs.exclude_from_git(wt, ".work/")  # never commit the mirror
         return MirroredStore(primary, work_local.LocalStore(mirror)), mirror

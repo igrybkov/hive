@@ -25,7 +25,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import comments, engine, states
-from .artifacts import COMMIT, FATAL_ERRORS, STOPPED, Artifact, ArtifactMeta, Finding
+from .artifacts import (
+    COMMIT,
+    FATAL_ERRORS,
+    RECORD_KINDS,
+    STOPPED,
+    Artifact,
+    ArtifactMeta,
+    Finding,
+)
 from .models import Fix, ParallelBlock, StepsBlock, Workflow
 from .ports import Key, ReviewThread
 
@@ -259,6 +267,29 @@ def superseded(
         if newest is not None and newest != key:
             out.append(thread)
     return out
+
+
+def _age(meta: ArtifactMeta) -> tuple:
+    """Sorts results of one step, oldest first. `created` has whole seconds,
+    so the state visit, epoch, round and attempt settle a tie."""
+    split = states.split_artifact_step(meta.step)
+    visit = split[1] if split else 0
+    return (meta.created, visit, meta.epoch, meta.round, meta.attempt)
+
+
+def predecessor(metas: Iterable[ArtifactMeta], new: ArtifactMeta) -> Key | None:
+    """The result `new` replaces on the forge: the newest earlier result of
+    the same step, in any visit of its state (base_path). Restart and state
+    records replace nothing, and nothing replaces them."""
+    if new.kind in RECORD_KINDS:
+        return None
+    base = base_path(new.step)
+    older = [
+        m
+        for m in metas
+        if m.key != new.key and m.kind not in RECORD_KINDS and base_path(m.step) == base
+    ]
+    return max(older, key=_age).key if older else None
 
 
 def fixable(threads: Iterable[ReviewThread]) -> tuple[list[ReviewThread], int]:

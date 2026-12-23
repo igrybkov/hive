@@ -331,6 +331,12 @@
           "title": "In Progress",
           "type": "boolean"
         },
+        "minimize_outdated": {
+          "default": false,
+          "description": "With the forge artifact store on GitHub: when a step records a newer result, minimize the comments of its previous result as outdated",
+          "title": "Minimize Outdated",
+          "type": "boolean"
+        },
         "reviews": {
           "default": false,
           "description": "Post review findings as pull request review comments, and resolve hive's own threads once a newer round replaces them",

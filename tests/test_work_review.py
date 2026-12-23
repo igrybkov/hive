@@ -409,3 +409,44 @@ class TestRetired:
         assert review.retired_ids(body) == {"12"}
         assert "Won't fix" in body
         assert "- `a.py:3` **major**" in body
+
+
+# -- predecessor ------------------------------------------------------------
+
+
+def _result(step, round_=1, attempt=1, created="2026-12-01T00:00:00Z", kind="agent"):
+    return ArtifactMeta(
+        ticket="gh:o/r#7", workflow="t", step=step, kind=kind,
+        round=round_, attempt=attempt, outcome="pass", created=created,
+    )  # fmt: skip
+
+
+class TestPredecessor:
+    def test_the_newest_earlier_result_of_the_step(self):
+        old = [
+            _result("verify/review", 1, 1),
+            _result("verify/review", 2, 1),
+            _result("verify/review", 1, 2),
+            _result("verify/gate", 1, 1, created="2026-12-02T00:00:00Z"),
+        ]
+        new = _result("verify/review", 3)
+        assert review.predecessor([*old, new], new) == ("verify/review", 2, 1)
+
+    def test_across_state_visits(self):
+        old, new = _result("dev@1/verify/review"), _result("dev@2/verify/review")
+        assert review.predecessor([old, new], new) == old.key
+
+    def test_a_later_visit_wins_when_created_is_the_same(self):
+        first, second = _result("dev@1/review", 2), _result("dev@2/review", 1)
+        new = _result("dev@3/review")
+        assert review.predecessor([second, first], new) == second.key
+
+    def test_records_never_count(self):
+        state = _result("@state", kind="state")
+        newer = _result("@state", 2, kind="state")
+        assert review.predecessor([state], newer) is None
+        assert review.predecessor([state], _result("@state", 2)) is None
+
+    def test_none_without_an_earlier_result(self):
+        new = _result("verify/review")
+        assert review.predecessor([new, _result("verify/gate")], new) is None

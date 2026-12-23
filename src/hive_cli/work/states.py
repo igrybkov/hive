@@ -47,6 +47,7 @@ from .models import (
     PassState,
     ShellState,
     ShellStep,
+    StepsBlock,
     StepsState,
     Workflow,
     agent_steps,
@@ -183,6 +184,39 @@ def is_interactive(workflow: Workflow, name: str) -> bool:
         return False
     steps = agent_steps(pipeline).values()
     return any((s.mode or pipeline.defaults.mode) == "interactive" for s in steps)
+
+
+def _reaches_agent(steps: Iterable[Any], default: str) -> bool | None:
+    """Running these steps in order: True once a headless agent runs, False
+    where they park first, None when they end with neither."""
+    results = (_step_reaches(step, default) for step in steps)
+    return next((r for r in results if r is not None), None)
+
+
+def _step_reaches(step: Any, default: str) -> bool | None:
+    """_reaches_agent for one step. As in the runner
+    (work_run.interactive_pending), any step without a mode of its own has
+    the default one, a shell step or an action too. A loop's fixer does not
+    count: it runs only after a failure."""
+    if isinstance(step, StepsBlock):
+        return _reaches_agent(step.steps, default)
+    if isinstance(step, ParallelBlock):  # one that parks holds back no other
+        sides = [_step_reaches(child, default) for child in step.parallel]
+        return next((r for r in (True, False) if r in sides), None)
+    if (getattr(step, "mode", None) or default) == "interactive":
+        return False
+    return True if isinstance(step, AgentStep) else None
+
+
+def starts_headless_agent(workflow: Workflow, name: str) -> bool:
+    """Does a visit of this state reach a headless agent step before it
+    parks at a step that needs a pane?"""
+    if name not in (workflow.states or {}):
+        return False
+    pipeline = state_pipeline(workflow, name)
+    if pipeline is None:
+        return False
+    return bool(_reaches_agent(pipeline.steps or [], pipeline.defaults.mode))
 
 
 def _route(

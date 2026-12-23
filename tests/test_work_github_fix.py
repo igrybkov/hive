@@ -20,7 +20,6 @@ from test_work_github_reviews_run import (
 from hive_cli.agents.runner import StepResult
 from hive_cli.agents.runners import RUNNERS
 from hive_cli.app import app
-from hive_cli.config import reset_settings
 from hive_cli.core.errors import HiveError
 from hive_cli.services import work_fix, work_run
 
@@ -30,13 +29,6 @@ NO_FIX = """
 steps:
   - {name: implement, agent: claude, prompt: "Do it"}
   - {name: open, action: open_pr}
-"""
-STATES = """
-states:
-  build:
-    steps:
-      - {name: implement, agent: claude, prompt: "Do it"}
-    next: done
 """
 
 
@@ -56,11 +48,11 @@ def gh(monkeypatch, repo):
     return fake
 
 
-def fix(repo, agent, ref=REF):
+def fix(repo, agent, ref=REF, **kw):
     opts = work_run.Options(
         workflow="t", runners=RUNNERS, launch=agent, sleep=lambda s: None
     )
-    return work_fix.fix(ref, repo, opts)
+    return work_fix.fix(ref, repo, opts, **kw)
 
 
 def _finished_run(repo, gh):
@@ -143,6 +135,16 @@ def test_nothing_to_fix_runs_nothing(repo, gh):
     assert agent.calls == []
 
 
+def test_nothing_to_fix_with_another_steps_workflow_is_no_error(repo, gh):
+    _finished_run(repo, gh)
+    for t in gh.all_threads(12):
+        t["isResolved"] = True
+    wf = repo / ".hive" / "workflows"
+    (wf / "other.yml").write_text((wf / "t.yml").read_text())
+    opts = work_run.Options(workflow="other", runners=RUNNERS, launch=ReviewingAgent())
+    assert work_fix.fix(REF, repo, opts) == work_fix.FixResult(0, 0, None)
+
+
 def test_nothing_to_fix_through_the_cli(repo, gh):
     _finished_run(repo, gh)
     for t in gh.all_threads(12):
@@ -195,9 +197,11 @@ def test_refuses_a_workflow_without_a_fix_loop(repo, gh):
     assert "add a `loop:` with `fix:`" in exc.value.hint
 
 
-def test_refuses_a_states_workflow(repo, gh):
+def test_to_on_a_steps_workflow_is_refused(repo, gh):
     _finished_run(repo, gh)
-    (repo / ".hive" / "workflows" / "t.yml").write_text(STATES)
-    reset_settings()
-    with pytest.raises(HiveError, match="a states workflow has none"):
-        fix(repo, ReviewingAgent())
+    _people(gh)
+    agent = ReviewingAgent()
+    with pytest.raises(HiveError, match="--to moves a states workflow") as exc:
+        fix(repo, agent, to="x")
+    assert exc.value.hint == "drop --to"
+    assert agent.calls == []
