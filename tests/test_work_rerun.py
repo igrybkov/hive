@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from hive_cli.core.errors import HiveError
-from hive_cli.work import rerun, states
+from hive_cli.work import engine, rerun, states
 from hive_cli.work.artifacts import ArtifactMeta, Finding, StateMove
 from hive_cli.work.ledger import Ledger
 from hive_cli.work.models import Workflow
@@ -97,7 +97,8 @@ BACK = ("needs-human", "development", 2, "human")
 
 
 def test_usage_limits_that_ran_out_of_retries_are_a_limit_stop():
-    metas = base() + errors(*["usage_limit"] * 4)
+    metas = base() + errors(*["usage_limit"] * (engine.LIMIT_GUESSES + 1))
+    assert engine.advance(PIPE, metas, error_retries=3).finished == "needs-human"
     assert rerun.limit_stopped(PIPE, metas, 3) is True
 
 
@@ -107,8 +108,18 @@ def test_rate_limits_count_as_limits():
 
 
 def test_a_limit_mixed_with_another_error_is_not():
-    metas = base() + errors("usage_limit", "timeout", "usage_limit", "usage_limit")
+    metas = base() + errors("rate_limit", "timeout", "rate_limit", "rate_limit")
     assert rerun.limit_stopped(PIPE, metas, 3) is False
+
+
+def test_a_guessed_limit_beside_errors_out_of_retries_is_not():
+    kinds = ("timeout", "usage_limit", "timeout", "timeout", "timeout")
+    assert rerun.limit_stopped(PIPE, base() + errors(*kinds), 3) is False
+
+
+def test_guessed_limits_out_of_budget_beside_another_error_are_a_limit_stop():
+    kinds = ("timeout", *["usage_limit"] * (engine.LIMIT_GUESSES + 1))
+    assert rerun.limit_stopped(PIPE, base() + errors(*kinds), 3) is True
 
 
 def test_a_fatal_error_is_not():

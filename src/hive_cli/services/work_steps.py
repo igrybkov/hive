@@ -441,8 +441,8 @@ def _stderr_section(log: str) -> str:
 
 
 def _iso(epoch: float | None, now: float) -> str | None:
-    # A reset time that is not in the future would never be waited for, and
-    # would not count as an error either: store none, so retries apply.
+    # A reset time that is not in the future would never be waited for: store
+    # none, so the limit gets a guessed wait (engine.LIMIT_GUESSES of them).
     if epoch is None or epoch <= now:
         return None
     stamp = datetime.fromtimestamp(epoch, UTC).replace(microsecond=0)

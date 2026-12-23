@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import yaml
 
-from hive_cli.work import review
+from hive_cli.work import engine, review
 from hive_cli.work.artifacts import Artifact, ArtifactMeta, Finding
 from hive_cli.work.models import Workflow
 from hive_cli.work.ports import ReviewThread, ThreadComment
@@ -299,6 +299,17 @@ def test_fix_after_rules():
     held = [_try(1, "error", error_kind="commit", kept_outcome="pass"), _try(2, "pass")]
     assert review.fix_after(held, run, 3) == ("done", "")
     assert review.next_attempt(held + [_meta("@fix", 2, 7)], run) == 3
+
+
+def test_fix_after_guessed_limits_have_their_own_budget():
+    n = engine.LIMIT_GUESSES
+    tries = [_try(i, "error", error_kind="usage_limit") for i in range(1, n + 1)]
+    assert review.fix_after(tries, _fix_run(), 1) == ("retry", "")
+    tries.append(_try(n + 1, "error", error_kind="usage_limit"))
+    assert review.fix_after(tries, _fix_run(), 1) == (
+        "stop",
+        f"usage limit with no reset time after {n + 1} tries",
+    )
 
 
 DIFF = """\

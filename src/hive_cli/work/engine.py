@@ -15,10 +15,11 @@ Rules:
   file, still there). Then `on_exhausted` applies. A finding a person
   dismissed (`hive work dismiss`) is not a problem and never reaches the
   fixer; the step's own outcome stays.
-- `error` (crash, timeout, limits) retries the same round with attempt+1,
-  up to `error_retries`, then the run needs a human. A usage limit with a
-  reset time does not count (the runner waits for it); one with no reset
-  time counts, and its backoff is LIMIT_WAIT. Deterministic errors
+- `error` (crash, timeout, rate limit) retries the same round with
+  attempt+1, up to `error_retries`, then the run needs a human. A usage
+  limit never counts: one with a reset time is waited for; one with none has
+  its own budget of LIMIT_GUESSES guessed waits (the runner spreads the wait
+  cap over them), then the run needs a human. Deterministic errors
   (FATAL_ERRORS) go to a human at once, and so does a step whose work hive
   could not commit (COMMIT): its result is kept, never run again.
 - A shell step that fails retries up to `retry_flaky` times first.
@@ -237,16 +238,11 @@ class _Run:
                 reason=f"{path}: {last.error_kind} error, not retried",
             )
         if last.outcome == "error":
-            # A usage limit with a known reset time is a wait, not a failure.
-            errors = sum(1 for m in tries if counts_as_error(m))
-            if errors <= self.error_retries:
+            why = out_of_tries(tries, self.error_retries)
+            if why is None:
                 answer = _undelivered(tries, self.answers)
                 return _State("pending", runs=[replace(run, answer=answer)])
-            return _State(
-                "stop",
-                stop="needs-human",
-                reason=f"{path}: still failing with errors after {errors} tries",
-            )
+            return _State("stop", stop="needs-human", reason=f"{path}: {why}")
         flaky = getattr(step, "retry_flaky", 0)
         fails = sum(1 for m in tries if m.outcome == "fail")
         if fails <= flaky:
@@ -339,15 +335,34 @@ def _undelivered(
 
 
 def counts_as_error(meta: ArtifactMeta) -> bool:
-    """An error that uses up a retry. A usage limit with a reset time is a
-    wait, and a stop is the user's call: neither counts."""
+    """An error that uses up a retry. A usage limit is a wait (on its own
+    budget when it named no reset), and a stop is the user's call: neither
+    counts."""
     if meta.error_kind == COMMIT and meta.kept_outcome:
         return False  # its kept result is recorded again once committed
-    return meta.outcome == "error" and not meta.retry_at and meta.error_kind != STOPPED
+    if meta.error_kind in (STOPPED, USAGE_LIMIT):
+        return False
+    return meta.outcome == "error" and not meta.retry_at
+
+
+def guessed_limit(meta: ArtifactMeta) -> bool:
+    """A usage limit that named no reset time: hive guesses its wait."""
+    limited = meta.outcome == "error" and meta.error_kind == USAGE_LIMIT
+    return limited and not meta.retry_at
+
+
+def out_of_tries(tries: Sequence[ArtifactMeta], error_retries: int) -> str | None:
+    """Why a step whose last try errored stops, or None to try it again."""
+    if (errors := sum(map(counts_as_error, tries))) > error_retries:
+        return f"still failing with errors after {errors} tries"
+    if (guesses := sum(map(guessed_limit, tries))) > LIMIT_GUESSES:
+        return f"usage limit with no reset time after {guesses} tries"
+    return None
 
 
 BACKOFF = (30.0, 120.0, 300.0)  # seconds before the 1st, 2nd, 3rd+ re-run
 LIMIT_WAIT = 1800.0  # a usage limit that named no reset: wait this long (capped)
+LIMIT_GUESSES = 12  # guessed waits per step: 6h (the default cap) / LIMIT_WAIT
 
 Runs = Iterable[tuple[str, int]]
 
@@ -361,18 +376,14 @@ def _tries(path: str, round_: int, metas: list[ArtifactMeta]) -> list[ArtifactMe
 
 def _guessed(tries: list[ArtifactMeta]) -> bool:
     """The last try is a usage limit that named no reset time."""
-    return (
-        bool(tries)
-        and counts_as_error(tries[-1])
-        and tries[-1].error_kind == USAGE_LIMIT
-    )
+    return bool(tries) and guessed_limit(tries[-1])
 
 
 def _wait_after(tries: list[ArtifactMeta], limit_wait: float) -> float:
+    if _guessed(tries):
+        return limit_wait  # not an error, but still a wait
     if not tries or not counts_as_error(tries[-1]):
         return 0.0
-    if _guessed(tries):
-        return limit_wait
     counted = sum(1 for m in tries if counts_as_error(m))
     return BACKOFF[min(counted - 1, len(BACKOFF) - 1)]
 
@@ -382,8 +393,8 @@ def backoff(
 ) -> float:
     """Seconds to wait before re-running steps (path, round) whose last
     attempt was a counted error. A usage limit with a reset time waits for
-    it instead, so it does not count here; one that named no reset counts,
-    and waits `limit_wait`."""
+    it instead, so it does not count here; one that named no reset does not
+    count either, but waits `limit_wait`."""
     metas = list(metas)
     return max(
         (_wait_after(_tries(p, r, metas), limit_wait) for p, r in runs), default=0.0
