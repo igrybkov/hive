@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.28.0 (2026-12-23)
+
+### Features
+
+- **work**: Hive work fix for states workflows, collapse outdated results
+  ([#55](https://github.com/igrybkov/hive/pull/55),
+  [`64429b2`](https://github.com/igrybkov/hive/commit/64429b2d3f67ad825fe35a8f292f8b92f097111f))
+
+
 ## v0.27.3 (2026-12-23)
 
 ### Bug Fixes
