@@ -501,11 +501,15 @@ class TestRunsTable:
     """Runs in flight: a second table, from `runs_fn` and pushed events."""
 
     @staticmethod
-    def _watch(events, seen_kwargs, delay=0.05):
+    def _watch(events, seen_kwargs, delay=0.05, gate=None):
+        """A fake watch. With `gate` (an asyncio.Event), it holds the events
+        until the test sets it, so a slow machine cannot reorder them."""
         import asyncio
 
         async def watch(mux, session, **kw):
             seen_kwargs.update(kw)
+            if gate is not None:
+                await gate.wait()
             for event in events:
                 await asyncio.sleep(delay)
                 yield event
@@ -547,11 +551,14 @@ class TestRunsTable:
         assert seen["work_events"] is True
 
     async def test_a_question_after_the_row_widens_its_column(self, mux, session_fns):
+        import asyncio
+
         from hive_cli.services.watch import WorkEventSeen
         from hive_cli.services.work_runs import RunRow
         from hive_cli.work.events import WorkEvent
 
         asked = "Which database should the cache use, pg or sqlite?"
+        gate = asyncio.Event()
         events = [
             WorkEventSeen(WorkEvent("local:1", "question", step="a", text=asked)),
         ]
@@ -559,7 +566,7 @@ class TestRunsTable:
             mux=mux,
             session="test",
             session_fns=session_fns,
-            watch=self._watch(events, {}, delay=0.4),
+            watch=self._watch(events, {}, gate=gate),
             runs_fn=lambda: [RunRow(ticket="local:1", workflow="dev", step="a")],
         )
         async with app.run_test(size=(200, 30)) as pilot:
@@ -568,6 +575,7 @@ class TestRunsTable:
             await pilot.pause()
             question = table.columns[app._run_keys[-1]]
             narrow = question.get_render_width(table)
+            gate.set()
             await _wait_for(pilot, lambda: app.runs["local:1"].question == asked)
             await pilot.pause()
             assert narrow < len(asked)
