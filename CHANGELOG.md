@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.28.2 (2026-12-24)
+
+### Bug Fixes
+
+- **work**: Skill install errors, leftovers and CLAUDE_CONFIG_DIR lookup
+  ([#57](https://github.com/igrybkov/hive/pull/57),
+  [`496a243`](https://github.com/igrybkov/hive/commit/496a243bef6e8029f6c10c22075d5b94acd26b14))
+
+
 ## v0.28.1 (2026-12-24)
 
 ### Bug Fixes
