@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.28.1 (2026-12-24)
+
+### Bug Fixes
+
+- **work**: Narrow usage-limit detection for Claude and Copilot
+  ([#56](https://github.com/igrybkov/hive/pull/56),
+  [`72ffe8b`](https://github.com/igrybkov/hive/commit/72ffe8b7ee37a24c72c3284d856739d94defc3d3))
+
+
 ## v0.28.0 (2026-12-23)
 
 ### Features
