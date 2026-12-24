@@ -1,0 +1,12 @@
+{
+  "data": {
+    "m0": null
+  },
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": ["m0"],
+      "message": "octo does not have the correct permissions to execute `MinimizeComment`"
+    }
+  ]
+}

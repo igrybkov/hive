@@ -56,6 +56,10 @@ _DISMISS = "Dismiss an open finding: it no longer blocks a loop or a gate."
 work_app.command(
     "hive_cli.commands.work_dismiss:dismiss", name="dismiss", help=_DISMISS
 )
+_UNDISMISS = "Undo a dismissal: the finding counts again."
+work_app.command(
+    "hive_cli.commands.work_dismiss:undismiss", name="undismiss", help=_UNDISMISS
+)
 # Backlog mode and the tab's step panes: lazy too.
 _BACKLOG = "hive_cli.commands.work_backlog"
 _NEXT = """Claim the next ticket a worker may take and run it.

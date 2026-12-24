@@ -32,28 +32,49 @@ from .work_github import Gh, GhError
 
 MUTATIONS_PER_CALL = 50
 
-_THREADS = """query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id isResolved isOutdated path line
-          comments(first: 100) {
+_COMMENTS = """pageInfo { hasNextPage endCursor }
             nodes {
-              id body createdAt
+              id body createdAt isMinimized
               author {
                 login __typename
                 ... on User { databaseId }
                 ... on Bot { databaseId }
               }
-            }
+            }"""
+
+_THREADS = (
+    """query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved resolvedBy { login } isOutdated path line
+          comments(first: 100) {
+            """
+    + _COMMENTS
+    + """
           }
         }
       }
     }
   }
 }"""
+)
+
+_MORE_COMMENTS = (
+    """query($id: ID!, $after: String!) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+          comments(first: 100, after: $after) {
+            """
+    + _COMMENTS
+    + """
+          }
+    }
+  }
+}"""
+)
 
 
 def _line_comment(key: Key, finding: Finding) -> dict[str, Any]:
@@ -70,38 +91,29 @@ def _line_comment(key: Key, finding: Finding) -> dict[str, Any]:
     return out
 
 
-def _mutation(threads: Sequence[ReviewThread], replies: Mapping[str, str]) -> list[str]:
-    """The reply, resolve and minimize operations, one aliased field each.
-    Fields run in order, so a thread's reply lands before it is resolved;
-    the reply is not minimized (it is not in the thread as read)."""
-    ops = []
-    for thread in threads:
-        tid = json.dumps(thread.id)
-        if thread.id in replies:
-            body = json.dumps(replies[thread.id])
-            ops.append(
-                "addPullRequestReviewThreadReply(input: "
-                f"{{pullRequestReviewThreadId: {tid}, body: {body}}}) "
-                "{ comment { id } }"
-            )
-        ops.append(
-            f"resolveReviewThread(input: {{threadId: {tid}}}) {{ thread {{ id }} }}"
-        )
-        for c in thread.comments:
-            if c.hive:
-                cid = json.dumps(c.id)
-                ops.append(
-                    f"minimizeComment(input: {{subjectId: {cid}, "
-                    "classifier: OUTDATED}) { minimizedComment { isMinimized } }"
-                )
-    return ops
+def _reply(thread: ReviewThread, body: str) -> str:
+    return (
+        "addPullRequestReviewThreadReply(input: "
+        f"{{pullRequestReviewThreadId: {json.dumps(thread.id)}, "
+        f"body: {json.dumps(body)}}}) {{ comment {{ id }} }}"
+    )
+
+
+def _resolve(thread: ReviewThread, field: str = "resolveReviewThread") -> str:
+    tid = json.dumps(thread.id)
+    return f"{field}(input: {{threadId: {tid}}}) {{ thread {{ id }} }}"
+
+
+def _minimize(comment: ThreadComment) -> str:
+    return (
+        f"minimizeComment(input: {{subjectId: {json.dumps(comment.id)}, "
+        "classifier: OUTDATED}) { minimizedComment { isMinimized } }"
+    )
 
 
 def _aliased(ops: Sequence[str]) -> str:
-    fields = []
-    for n, op in enumerate(ops):
-        alias = "a" if op.startswith("add") else "r" if op[0] == "r" else "m"
-        fields.append(f"  {alias}{n}: {op}")
+    """One mutation; a field's alias is its first letter and its number."""
+    fields = [f"  {op[0]}{n}: {op}" for n, op in enumerate(ops)]
     return "mutation {\n" + "\n".join(fields) + "\n}"
 
 
@@ -247,8 +259,8 @@ class GitHubReviewForge(work_github.GitHubForge):
     # -- threads --------------------------------------------------------------
 
     def threads(self, pr: PullRequest) -> list[ReviewThread]:
-        """Every review thread of the PR (100 per call; at most 100 comments
-        of one thread are read)."""
+        """Every review thread of the PR (100 per call). At most 100 comments
+        of one are read, but all of a thread that may be a dismissal."""
         owner, name = self._repo(pr).split("/", 1)
         out: list[ReviewThread] = []
         after = None
@@ -266,14 +278,40 @@ class GitHubReviewForge(work_github.GitHubForge):
 
     def _thread(self, node: dict[str, Any], repo: str) -> ReviewThread:
         found = tuple(self._comment(c, repo) for c in node["comments"]["nodes"])
-        return ReviewThread(
+        thread = ReviewThread(
             id=node["id"],
             path=node.get("path") or "",
             line=node.get("line"),
             resolved=bool(node.get("isResolved")),
             outdated=bool(node.get("isOutdated")),
             comments=found,
+            resolved_by=str((node.get("resolvedBy") or {}).get("login") or ""),
         )
+        if not thread.resolved or review.finding_of(thread) is None:
+            return thread
+        if found[0].minimized:  # hive retired it
+            return thread
+        # Maybe a dismissal: may the resolver write, and is hive's dismissed
+        # reply on a later page?
+        by = thread.resolved_by
+        return replace(
+            thread,
+            comments=(*found, *self._more_comments(node, repo)),
+            resolver_writes=bool(by) and self._writers(repo).writer(by),
+        )
+
+    def _more_comments(self, node: dict[str, Any], repo: str) -> list[ThreadComment]:
+        """The thread's comments after its first page."""
+        out: list[ThreadComment] = []
+        page = node["comments"].get("pageInfo") or {}
+        while page.get("hasNextPage"):
+            data = self.gh.graphql(
+                _MORE_COMMENTS, id=node["id"], after=page["endCursor"]
+            )
+            conn = data["data"]["node"]["comments"]
+            out += [self._comment(c, repo) for c in conn["nodes"]]
+            page = conn.get("pageInfo") or {}
+        return out
 
     def _comment(self, node: dict[str, Any], repo: str) -> ThreadComment:
         author = node.get("author") or {}  # null: a deleted account
@@ -293,6 +331,7 @@ class GitHubReviewForge(work_github.GitHubForge):
             created=node.get("createdAt") or "",
             hive=hive,
             writer=person and self._writers(repo).writer(login),
+            minimized=bool(node.get("isMinimized")),
         )
 
     def retire(
@@ -300,10 +339,47 @@ class GitHubReviewForge(work_github.GitHubForge):
         threads: Sequence[ReviewThread],
         replies: Mapping[str, str] | None = None,
     ) -> None:
-        """Resolve these threads and minimize hive's comments in them as
-        outdated: one mutation per 50 operations. `replies` (thread id ->
-        body) are posted first, in the same mutation."""
-        ops = _mutation(threads, replies or {})
+        """Minimize hive's comments in these threads as outdated, then
+        resolve them, each after its reply (`replies`: thread id -> body;
+        it stays readable). 50 operations per call. The resolves have calls
+        of their own: GraphQL runs a mutation's other fields when one fails,
+        and a resolved thread hive did not minimize reads as a person's
+        dismissal (review.forge_dismissals). So a failed minimize leaves the
+        threads open, without a reply, for the next pass."""
+        replies = replies or {}
+        shown = [c for t in threads for c in t.comments if c.hive and not c.minimized]
+        self._mutate([_minimize(c) for c in shown])
+        ops = []
+        for thread in threads:
+            if thread.id in replies:
+                ops.append(_reply(thread, replies[thread.id]))
+            ops.append(_resolve(thread))
+        self._mutate(ops)
+
+    def dismiss_threads(self, threads: Sequence[ReviewThread], body: str) -> None:
+        """Reply `body` on each thread, then resolve it. Nothing is
+        minimized: a person's dismissal stays readable. A thread somebody
+        resolved already is opened first, so that hive is its resolver."""
+        ops = []
+        for thread in threads:
+            if thread.resolved:
+                ops.append(_resolve(thread, "unresolveReviewThread"))
+            ops += [_reply(thread, body), _resolve(thread)]
+        self._mutate(ops)
+
+    def unresolve(self, threads: Sequence[ReviewThread]) -> None:
+        """Open these threads again."""
+        self._mutate([_resolve(t, "unresolveReviewThread") for t in threads])
+
+    def hide_dismissals(self, threads: Sequence[ReviewThread]) -> None:
+        """Minimize hive's dismissed replies in these threads: if a bot
+        resolves one later, they must not count. Only once the threads are
+        open: in app mode a visible reply is the only sign of a dismissal,
+        and undismiss needs it to try again."""
+        old = [c for t in threads for c in t.comments if review.says_dismissed(c)]
+        self._mutate([_minimize(c) for c in old if not c.minimized])
+
+    def _mutate(self, ops: Sequence[str]) -> None:
         for start in range(0, len(ops), MUTATIONS_PER_CALL):
             self.gh.graphql(_aliased(ops[start : start + MUTATIONS_PER_CALL]))
 

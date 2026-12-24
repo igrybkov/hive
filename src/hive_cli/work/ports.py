@@ -266,6 +266,7 @@ class ThreadComment:
     created: str
     hive: bool  # by hive's account AND starts with a hive marker
     writer: bool  # a person with write access (never a bot), not hive's
+    minimized: bool = False  # collapsed (hive's retire minimizes its own)
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,9 @@ class ReviewThread:
     resolved: bool
     outdated: bool
     comments: tuple[ThreadComment, ...]
+    resolved_by: str = ""  # who resolved it; "": nobody, a bot, or not known
+    # That person has write access. Read only for hive's finding threads.
+    resolver_writes: bool = False
 
 
 @dataclass(frozen=True)

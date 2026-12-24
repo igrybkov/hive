@@ -4,6 +4,7 @@ fake GitHub (recorded response shapes, no network)."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 from gh_fake import install, recorded
@@ -162,32 +163,47 @@ def _c(cid, hive=True) -> ThreadComment:
 
 
 class TestRetire:
-    def test_one_aliased_mutation_minimizes_only_hive_comments(self, gh, monkeypatch):
-        seen = []
-        client = wg.Gh()
-        monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
-        forge = wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
+    def test_minimizes_only_hive_comments_in_a_call_of_its_own(self, gh, monkeypatch):
+        seen, forge = self._seen(monkeypatch)
+        shown, hidden = _c("C3"), replace(_c("C4"), minimized=True)
         forge.retire(
-            [_thread("T1", _c("C1"), _c("C2", hive=False)), _thread("T2", _c("C3"))]
+            [
+                _thread("T1", _c("C1"), _c("C2", hive=False)),
+                _thread("T2", shown, hidden),
+            ]
         )
-        (query,) = seen
-        assert query.startswith("mutation {")
-        assert query.count("resolveReviewThread") == 2
-        assert query.count("minimizeComment") == 2
-        assert '"C2"' not in query
-        assert 'r0: resolveReviewThread(input: {threadId: "T1"})' in query
-        assert "classifier: OUTDATED" in query
+        minimize, resolve = seen
+        assert minimize.count("minimizeComment") == 2
+        assert '"C1"' in minimize and '"C3"' in minimize  # not C2, not C4
+        assert "resolveReviewThread" not in minimize
+        assert resolve.count("resolveReviewThread") == 2
+        assert "minimizeComment" not in resolve
 
     def test_chunks_at_50_operations(self, gh, monkeypatch):
-        seen = []
-        client = wg.Gh()
-        monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
-        forge = wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
-        forge.retire([_thread(f"T{n}", _c(f"C{n}")) for n in range(30)])  # 60 ops
+        seen, forge = self._seen(monkeypatch)
+        forge.retire([_thread(f"T{n}", _c(f"C{n}")) for n in range(60)])
         ops = [
-            q.count("resolveReviewThread") + q.count("minimizeComment") for q in seen
+            (q.count("minimizeComment"), q.count("resolveReviewThread")) for q in seen
         ]
-        assert ops == [50, 10]
+        assert ops == [(50, 0), (10, 0), (0, 50), (0, 10)]
+
+    @pytest.mark.parametrize("reply", [False, True])
+    def test_a_failed_minimize_leaves_the_thread_open(self, gh, reply):
+        """GraphQL runs the other fields of a mutation when one fails. A
+        resolved thread hive did not minimize would read as a dismissal."""
+        t = gh.thread(
+            12, "feature.py", 2, review.finding_comment(KEY, _f("F1")), "octo"
+        )
+        forge = _forge()
+        replies = {t["id"]: review.reply_body(("verify/review", 2, 1), SHA)}
+        gh.fail_ops = {"minimizeComment"}
+        with pytest.raises(wg.GhError):
+            forge.retire(forge.threads(PR), replies=replies if reply else None)
+        assert not t["isResolved"] and gh.replied() == []
+        gh.fail_ops = set()  # the next pass
+        forge.retire(forge.threads(PR), replies=replies if reply else None)
+        assert t["isResolved"] and len(gh.replied()) == int(reply)
+        assert review.forge_dismissals(forge.threads(PR)) == set()
 
     def _seen(self, monkeypatch):
         seen = []
@@ -195,35 +211,31 @@ class TestRetire:
         monkeypatch.setattr(client, "graphql", lambda q, **kw: seen.append(q))
         return seen, wr.GitHubReviewForge(client, REPO, ws.Access(client, REPO))
 
-    def test_a_reply_goes_first_in_the_same_mutation(self, gh, monkeypatch):
+    def test_the_documents(self, gh, monkeypatch):
+        """Each thread's reply goes right before its resolve."""
         seen, forge = self._seen(monkeypatch)
         body = 'He said "fixed"\nat `abc`'
         forge.retire([_thread("T1", _c("C1")), _thread("T2")], replies={"T1": body})
-        (query,) = seen
-        reply = (
-            "a0: addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "
-            f'"T1", body: {json.dumps(body)}}}) {{ comment {{ id }} }}'
-        )
-        assert reply in query
-        assert query.index("a0:") < query.index("r1: resolveReviewThread")
-        assert query.count("addPullRequestReviewThreadReply") == 1
+        assert seen == [
+            "mutation {\n"
+            '  m0: minimizeComment(input: {subjectId: "C1", classifier: OUTDATED}) '
+            "{ minimizedComment { isMinimized } }\n"
+            "}",
+            "mutation {\n"
+            "  a0: addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "
+            f'"T1", body: {json.dumps(body)}}}) {{ comment {{ id }} }}\n'
+            '  r1: resolveReviewThread(input: {threadId: "T1"}) { thread { id } }\n'
+            '  r2: resolveReviewThread(input: {threadId: "T2"}) { thread { id } }\n'
+            "}",
+        ]
 
-    def test_no_replies_build_the_same_document(self, gh, monkeypatch):
+    def test_no_replies_build_the_same_documents(self, gh, monkeypatch):
         seen, forge = self._seen(monkeypatch)
         threads = [_thread("T1", _c("C1")), _thread("T2", _c("C3"))]
         forge.retire(threads)
         forge.retire(threads, replies={})
-        assert seen[0] == seen[1]
-        assert seen[0] == (
-            "mutation {\n"
-            '  r0: resolveReviewThread(input: {threadId: "T1"}) { thread { id } }\n'
-            '  m1: minimizeComment(input: {subjectId: "C1", classifier: OUTDATED}) '
-            "{ minimizedComment { isMinimized } }\n"
-            '  r2: resolveReviewThread(input: {threadId: "T2"}) { thread { id } }\n'
-            '  m3: minimizeComment(input: {subjectId: "C3", classifier: OUTDATED}) '
-            "{ minimizedComment { isMinimized } }\n"
-            "}"
-        )
+        assert len(seen) == 4 and seen[:2] == seen[2:]
+        assert not any("addPullRequestReviewThreadReply" in q for q in seen)
 
     def test_a_reply_against_the_fake(self, gh):
         t = gh.thread(

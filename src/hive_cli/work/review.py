@@ -15,6 +15,11 @@ A thread is an *agent thread* only when hive's account wrote every comment
 in it, each with a hive marker, and the first one is a finding. Any other
 comment (a writer's reply, the user's own unmarked comment) makes it a
 person's thread: hive never resolves or minimizes those.
+
+A hive finding thread that a writer resolved, and whose first comment is
+not minimized, is a person's dismissal of that finding
+(`forge_dismissals`): when hive retires a thread it always minimizes its
+own comments there.
 """
 
 from __future__ import annotations
@@ -32,10 +37,11 @@ from .artifacts import (
     STOPPED,
     Artifact,
     ArtifactMeta,
+    Dismissal,
     Finding,
 )
 from .models import Fix, ParallelBlock, StepsBlock, Workflow
-from .ports import Key, ReviewThread
+from .ports import Key, ReviewThread, ThreadComment
 
 FIX_STEP = "@fix"  # `hive work fix`: not a valid step name, like @restart
 THREAD_TEXT = 4000  # characters of one thread the fixer gets at most
@@ -67,6 +73,13 @@ def reply_body(key: Key, sha: str) -> str:
         "hive resolved this thread. A problem that is still there has a new "
         "comment.\n"
     )
+
+
+def dismissed_body(key: Key, finding_id: str, reason: str) -> str:
+    """hive's reply when a person dismisses a finding (`hive work dismiss`)."""
+    head = comments.marker("dismissed", {"key": list(key), "id": finding_id})
+    why = f": {reason.strip()}" if reason.strip() else "."
+    return f"{head}\nDismissed with `hive work dismiss`{why}\n"
 
 
 def _where(finding: Finding) -> str:
@@ -269,6 +282,51 @@ def superseded(
     return out
 
 
+def finding_of(thread: ReviewThread) -> Dismissal | None:
+    """(step, round, attempt, finding id) of a thread hive started with a
+    finding comment; None for any other thread."""
+    root = thread.comments[0] if thread.comments else None
+    key = posted_key(root.body, "finding") if root and root.hive else None
+    if root is None or key is None:
+        return None
+    data = (comments.read_marker(root.body) or ("", {}))[1]
+    fid = data.get("id")
+    return (*key, fid) if isinstance(fid, str) else None
+
+
+def says_dismissed(comment: ThreadComment) -> bool:
+    """hive's reply of a `hive work dismiss` (dismissed_body)."""
+    found = comments.read_marker(comment.body) if comment.hive else None
+    return found is not None and found[0] == "dismissed"
+
+
+def forge_dismissals(threads: Iterable[ReviewThread]) -> set[Dismissal]:
+    """Findings a person set aside on the forge: hive's finding threads that
+    a writer resolved (a pull request's author may resolve without write
+    access: that is none). An app's own resolve names nobody, so there
+    `hive work dismiss` shows by its marked reply; an undismiss minimizes
+    that reply. Anyone may have replied. A minimized first comment means
+    hive retired the thread: not a dismissal."""
+    out = set()
+    for thread in threads:
+        mark = finding_of(thread)
+        if mark is None or not thread.resolved or thread.comments[0].minimized:
+            continue
+        by_hive = not thread.resolved_by and any(
+            says_dismissed(c) and not c.minimized for c in thread.comments
+        )
+        if thread.resolver_writes or by_hive:
+            out.add(mark)
+    return out
+
+
+def finding_threads(
+    threads: Iterable[ReviewThread], key: Key, finding_id: str
+) -> list[ReviewThread]:
+    """hive's threads of this finding."""
+    return [t for t in threads if finding_of(t) == (*key, finding_id)]
+
+
 def _age(meta: ArtifactMeta) -> tuple:
     """Sorts results of one step, oldest first. `created` has whole seconds,
     so the state visit, epoch, round and attempt settle a tie."""
@@ -328,7 +386,9 @@ def thread_vars(threads: Sequence[ReviewThread]) -> tuple[ThreadVars, ...]:
         parts = [
             f"{c.author}: {comments.without_marker(c.body).strip()}"
             for c in thread.comments
-            if c.hive or c.writer  # a reader's reply never reaches an agent
+            # A reader's reply never reaches an agent. Nor does hive's
+            # dismissed reply: in an open thread, that was undone since.
+            if (c.hive or c.writer) and not says_dismissed(c)
         ]
         text = "\n".join(parts)
         if len(text) > THREAD_TEXT:

@@ -1,11 +1,13 @@
-"""The small `hive work` commands: done, ask, findings, show, status, dismiss.
+"""The small `hive work` commands: done, ask, findings, show, status,
+dismiss, undismiss.
 
 `done` and `ask` run inside an agent step. It never touches the store: it checks its
 input and leaves a note in the worktree outbox (`HIVE_WORK_OUTBOX`). The
 runner reads the note after the agent exits and builds the artifact. So the
 call works the same inside Codex's sandbox, and agents never write
-frontmatter. `dismiss` is a person's: it sets one current finding aside
-with a record beside its artifact (work_dismiss).
+frontmatter. `dismiss` and `undismiss` are a person's: they set one current
+finding aside and take that back, with a record beside its artifact
+(work_dismiss), or on its review thread (forge store: work_github_dismiss).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -387,32 +389,72 @@ def dismiss(
     reason: str = "",
 ) -> Dismissed:
     """Set one open current finding aside: a write-once record beside its
-    artifact. Only each step's latest artifact counts (current_findings),
-    so a re-review that reports the problem again makes a new finding. The
-    run does not continue here; its next `advance` reads the record."""
-    rt = runtime.RuntimeSettings()
-    if rt.work_outbox or rt.work_step or rt.take_id:  # agent, shell or pane step
-        raise HiveError(
-            "hive work dismiss is a person's call, not a step's",
-            hint="ask the user with `hive work ask` instead",
-        )
-    ref = _dismiss_ref(ref)
-    store = _dismiss_store(ref, main_repo)
-    found = store.all()
-    where, finding = _pick_finding(current_findings(found), finding_id, step)
+    artifact, or its review thread resolved (forge store). Only each step's
+    latest artifact counts (current_findings), so a re-review that reports
+    the problem again makes a new finding. The run does not continue here;
+    its next `advance` reads the dismissal."""
+    store, done = _pick_current(ref, finding_id, main_repo, step, "dismiss")
+    what, finding = f"{finding_id} of {done.step}", done.finding
     if finding.status != "open":
-        raise HiveError(f"{finding_id} of {where} is {finding.status} already")
-    key = latest_per_step(found)[where].meta.key
-    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    text = work_dismiss.record(finding.id, reason, now)
+        raise HiveError(f"{what} is {finding.status} already")
+    key = (done.step, done.round, done.attempt)
+    text = work_dismiss.record(finding.id, reason, _now())
     try:
         if isinstance(store, work_local.LocalStore):
             work_dismiss.put_local(store.run_dir, key, finding.id, text)
         else:
             store.dismiss(key, finding.id, text)
     except FileExistsError:
-        raise HiveError(f"{finding_id} of {where} is dismissed already") from None
-    return Dismissed(ref, *key, finding)
+        raise HiveError(f"{what} is dismissed already") from None
+    return done
+
+
+def undismiss(
+    ref: str, finding_id: str, main_repo: Path, *, step: str | None = None
+) -> Dismissed:
+    """Undo a person's dismissal of a current finding: it is open again.
+    Local: its record is deleted; s3: a newer record; forge: the review
+    thread is opened again."""
+    store, done = _pick_current(ref, finding_id, main_repo, step, "undismiss")
+    what, finding = f"{finding_id} of {done.step}", done.finding
+    if finding.status != "dismissed":
+        raise HiveError(f"{what} is not dismissed (it is {finding.status})")
+    key = (done.step, done.round, done.attempt)
+    try:
+        if isinstance(store, work_local.LocalStore):
+            work_dismiss.delete_local(store.run_dir, key, finding.id)
+        else:
+            text = work_dismiss.record(finding.id, "", _now())
+            store.undismiss(key, finding.id, text)
+    except FileNotFoundError:  # the step itself reported it as dismissed
+        raise HiveError(f"{what} was not dismissed with hive work dismiss") from None
+    except FileExistsError:
+        raise HiveError(
+            f"the dismissals of {done.step} changed meanwhile; run it again"
+        ) from None
+    return done
+
+
+def _now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _pick_current(
+    ref: str, finding_id: str, main_repo: Path, step: str | None, command: str
+) -> tuple[Any, Dismissed]:
+    """The ticket's store and the current finding `command` is about."""
+    rt = runtime.RuntimeSettings()
+    if rt.work_outbox or rt.work_step or rt.take_id:  # agent, shell or pane step
+        raise HiveError(
+            f"hive work {command} is a person's call, not a step's",
+            hint="ask the user with `hive work ask` instead",
+        )
+    ref = _dismiss_ref(ref)
+    store = _dismiss_store(ref, main_repo)
+    found = store.all()
+    where, finding = _pick_finding(current_findings(found), finding_id, step)
+    key = latest_per_step(found)[where].meta.key
+    return store, Dismissed(ref, *key, finding)
 
 
 def _dismiss_ref(ref: str) -> str:
@@ -435,16 +477,21 @@ def _dismiss_ref(ref: str) -> str:
 
 
 def _dismiss_store(ref: str, main_repo: Path):
-    """The ticket's store: local, or s3 (probed, with this shell's keys)."""
+    """The ticket's store: local, s3 (probed, with this shell's keys), or a
+    GitHub ticket's forge store."""
     from ..config import get_settings
 
     cfg = get_settings().work.checked().artifacts
     if cfg.backend == "forge":
-        raise HiveError(
-            "hive work dismiss needs the local or s3 artifact store",
-            hint="the forge store keeps findings on the pull request; "
-            "it has no dismissals yet",
-        )
+        if not ref.startswith(("gh:", "#")):
+            raise HiveError(
+                "hive work dismiss needs a GitHub ticket on the forge store",
+                hint="local and Gitea tickets keep their artifacts in the run "
+                "folder: use backend local or s3",
+            )
+        from . import work_github_dismiss  # forge users only
+
+        return work_github_dismiss.open_store(ref, main_repo)
     run_dir = run_dir_for(ref, main_repo)
     if cfg.backend == "s3" and cfg.s3 is not None:
         from . import work_s3  # s3 users only

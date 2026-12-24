@@ -518,6 +518,7 @@ Drive tickets through agent workflows.
 │ status       List this repo's runs: status, last step, cost, and who runs them.                  │
 │ stop         Stop a running ticket's steps. Continue it later, or attach to a step.              │
 │ take         Take a ticket's interactive state into this chat session.                           │
+│ undismiss    Undo a dismissal: the finding counts again.                                         │
 │ validate     Validate a workflow file or folder; with no path, every visible workflow.           │
 │ watch        Print a ticket's run events, one line each, as they happen.                         │
 │ workflows    List workflow names and the file each resolves to (first match wins).               │
@@ -864,6 +865,17 @@ Dismiss an open finding: it no longer blocks a loop or a gate.
 │    --step             The finding's step, as hive work findings shows it in brackets (needed     │
 │                       when several steps have the id).                                           │
 │    --reason           Why; kept with the dismissal. [default: ""]                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+=== hive work undismiss --help ===
+Usage: hive work undismiss [OPTIONS] TICKET FINDING
+
+Undo a dismissal: the finding counts again.
+
+╭─ Parameters ─────────────────────────────────────────────────────────────────────────────────────╮
+│ *  TICKET --ticket    Ticket reference: local:ID, #N or gh:owner/repo#N. [required]              │
+│ *  FINDING --finding  The finding's id, as hive work findings lists it (F1). [required]          │
+│    --step             The finding's step, as hive work findings shows it in brackets (needed     │
+│                       when several steps have the id).                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 === hive handoff --help ===
 Usage: hive handoff COMMAND
