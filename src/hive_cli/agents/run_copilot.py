@@ -21,6 +21,15 @@ from .runner import AgentEvent, StepRequest
 ALLOW = ("shell(hive:*)",)
 DENY = ("shell(git push)",)
 
+# session.error errorType values that mean an account limit.
+_LIMIT_TYPES = ("quota", "rate_limit")
+# The same limits by their text, for events with no errorType or another one:
+# "Quota exceeded", "No remaining quota for premium requests", "you've hit a
+# rate limit". Never a bare "limit" ("prompt token count of N exceeds the
+# limit of M") or a full disk ("disk quota exceeded").
+_USAGE_LIMIT = re.compile(
+    r"\brate[ _-]?limit|(?<!disk )(?<![/\\.])\bquota\b(?![./\\])|\busage limit\b", re.I
+)
 
 TOKEN_VAR = "COPILOT_GITHUB_TOKEN"
 # A fine-grained PAT. Only one with the single "Copilot Requests" permission
@@ -124,8 +133,9 @@ def _tool(kind: str, data: dict) -> list[AgentEvent]:
 
 def _error(kind: str, data: dict) -> list[AgentEvent]:
     text = _text(data) or "copilot session error"
-    limit = "usage_limit" if "limit" in text.lower() else "cli"
-    return [AgentEvent("error", text, failed=True, error_kind=limit)]
+    limit = data.get("errorType") in _LIMIT_TYPES or _USAGE_LIMIT.search(text)
+    error_kind = "usage_limit" if limit else "cli"
+    return [AgentEvent("error", text, failed=True, error_kind=error_kind)]
 
 
 def _result(kind: str, data: dict) -> list[AgentEvent]:

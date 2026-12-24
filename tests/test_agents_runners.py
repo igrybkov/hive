@@ -6,6 +6,7 @@ recorded stream fixtures, and the process test uses a stand-in script.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -65,6 +66,92 @@ def parse(name: str, fixture: str) -> StepResult:
         for event in runner.parse_line(line):
             result.absorb(event)
     return result
+
+
+def claude_failure(text: str) -> str:
+    return json.dumps(
+        {
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": True,
+            "result": text,
+            "session_id": "s",
+        }
+    )
+
+
+def copilot_error(text: str, error_type: str | None = None) -> str:
+    data = {"message": text}
+    if error_type:
+        data["errorType"] = error_type
+    return json.dumps({"type": "session.error", "data": data})
+
+
+CLAUDE_LIMITS = [
+    "Claude usage limit reached. Resets at 5pm.",
+    "You've hit your 5-hour limit \u00b7 resets 11pm (America/Chicago)"
+    " \u00b7 out of usage credits",
+    "Claude AI usage limit reached|1765861200",
+    "You've hit your limit",
+    "You\u2019ve hit your usage limit",
+    "You've hit your session limit",
+    "You've hit your weekly limit",
+    "Daily limit reached",
+    "monthly limit reached",
+    "You've hit your monthly spend limit \u00b7 /usage-credits to raise it",
+    "spend limit reached \u00b7 resets Jan 2 at 5am",
+    "Usage limit reached",
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}',
+    "API Error: rate limit exceeded",
+    "Rate limit hit: 40000 input tokens per minute",  # names tokens, still a limit
+]
+CLAUDE_NOT_LIMITS = [
+    "Context limit reached \u00b7 /compact to continue",
+    "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000",
+    "Compaction failed \u00b7 conversation could not be reduced below the"
+    " context limit",
+    "context limit exceeded",
+    "output token limit",
+    "length limit",
+    "You've hit your context limit",
+    "You've hit your budget limit",
+    "You've hit your file size limit",
+    "You've hit your upload size limit for images",
+    "Budget limit reached ($5.00)",
+    "Server is temporarily limiting requests (not your usage limit)",
+    "crashed; resets 11pm (UTC)",
+]
+COPILOT_LIMITS = [
+    (
+        "Quota exceeded. Upgrade to increase your limit: "
+        "https://github.com/settings/copilot/features",
+        None,
+    ),
+    ("No remaining quota for premium requests", None),
+    (
+        "Sorry, you've hit a rate limit that restricts the number of Copilot "
+        "model requests you can make within a specific time period.",
+        None,
+    ),
+    ("You've been rate limited on the current model.", None),
+    ("Rate limit exceeded", None),
+    ("You have reached your usage limit for this month.", None),
+    ("Request failed", "quota"),  # errorType decides, the text says nothing
+    ("Request failed", "rate_limit"),
+]
+COPILOT_NOT_LIMITS = [
+    ("prompt token count of 140000 exceeds the limit of 128000", None),
+    ("input length exceeds context limit", None),
+    ("Initial inputs exceed the model token limit of 128000 tokens.", None),
+    ("context limit exceeded", None),
+    ("output token limit", None),
+    ("length limit", None),
+    ("prompt token count of 140000 exceeds the limit of 128000", "model"),
+    ("Execution failed: EDQUOT: disk quota exceeded, write", "execution"),
+    ("Model not available: gpt-x", None),
+    ("cannot read /tmp/quota.json: no such file", None),
+    ("failed to parse quota.json", None),
+]
 
 
 class TestEnv:
@@ -218,6 +305,28 @@ class TestClaude:
         (event,) = RUNNERS["claude"].parse_line(line)
         assert event.failed and event.error_kind is None and event.retry_at is None
 
+    @pytest.mark.parametrize("text", CLAUDE_LIMITS)
+    def test_usage_limit_phrases(self, text):
+        (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
+        assert event.failed and event.error_kind == "usage_limit"
+
+    @pytest.mark.parametrize("text", CLAUDE_NOT_LIMITS)
+    def test_other_limits_are_plain_errors(self, text):
+        (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
+        assert event.failed and event.error_kind is None and event.retry_at is None
+
+    def test_limit_text_on_success_is_not_a_limit(self):
+        line = json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "Usage limit reached",
+            }
+        )
+        (event,) = RUNNERS["claude"].parse_line(line)
+        assert not event.failed and event.error_kind is None
+
     @pytest.mark.parametrize(
         ("text", "expected"),
         [
@@ -314,6 +423,16 @@ class TestCopilot:
     def test_parse_session_error(self):
         result = parse("copilot", "copilot_error.jsonl")
         assert result.failed and result.error_kind == "cli"
+
+    @pytest.mark.parametrize(("text", "error_type"), COPILOT_LIMITS)
+    def test_usage_limit_phrases(self, text, error_type):
+        (event,) = RUNNERS["copilot"].parse_line(copilot_error(text, error_type))
+        assert event.failed and event.error_kind == "usage_limit"
+
+    @pytest.mark.parametrize(("text", "error_type"), COPILOT_NOT_LIMITS)
+    def test_other_limits_are_cli_errors(self, text, error_type):
+        (event,) = RUNNERS["copilot"].parse_line(copilot_error(text, error_type))
+        assert event.failed and event.error_kind == "cli"
 
 
 class TestCopilotToken:

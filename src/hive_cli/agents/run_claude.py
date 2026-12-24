@@ -26,6 +26,27 @@ _RESETS = re.compile(
     r"(?:\s*\((?P<zone>[^()]+)\))?",
     re.I,
 )
+# Usage-limit failures Claude Code prints: "Claude usage limit reached",
+# "You've hit your 5-hour limit", "You've hit your limit", "monthly spend
+# limit", an API rate_limit_error. Never a bare "limit": "Context limit
+# reached" and "Budget limit reached" are plain errors.
+_USAGE_LIMIT = re.compile(
+    r"\b(?:usage|rate|spend|session|weekly|daily|monthly)[ _-]limit"
+    r"|\b\d+-hour limit"
+    r"|\bhit your "
+    r"(?:(?!context|token|length|input|output|prompt|budget|file|size|upload|image)"
+    r"[\w'\u2019-]+ ){0,3}limit\b",
+    re.I,
+)
+# "Server is temporarily limiting requests (not your usage limit)".
+_NOT_USAGE_LIMIT = re.compile(r"\bnot your usage limit\b", re.I)
+
+
+def is_usage_limit(text: str) -> bool:
+    """Does a failed result's text say the account hit a usage or rate
+    limit? Context, token, length, budget
+    and file size limits are not."""
+    return bool(_USAGE_LIMIT.search(text)) and not _NOT_USAGE_LIMIT.search(text)
 
 
 def project_slug(cwd: Path) -> str:
@@ -110,7 +131,7 @@ class ClaudeRunner:
         if kind == "result":
             text = event.get("result") or ""
             failed = bool(event.get("is_error")) or event.get("subtype") != "success"
-            limit = "usage_limit" if failed and "limit" in text.lower() else None
+            limit = "usage_limit" if failed and is_usage_limit(text) else None
             return [
                 AgentEvent(
                     "result",
