@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.29.0 (2026-12-24)
+
+### Features
+
+- **work**: Forge dismissals and hive work undismiss
+  ([#58](https://github.com/igrybkov/hive/pull/58),
+  [`a7cb4be`](https://github.com/igrybkov/hive/commit/a7cb4be553873f9efbf7b7057970309483eb15e8))
+
+
 ## v0.28.2 (2026-12-24)
 
 ### Bug Fixes
