@@ -96,6 +96,68 @@ def test_codex_does_not_see_claude_skills(tmp_path):
     assert [i.path for i in loaded.issues] == ["steps[1].prompt"]
 
 
+def test_claude_skill_visible_through_claude_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    folder = tmp_path / "cfg" / "skills" / "only-cfg"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("x")
+    wf = tmp_path / "wf.yml"
+    wf.write_text("steps:\n  - {name: a, agent: claude, prompt: /only-cfg}\n")
+    home = tmp_path / "home"
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=home)
+    assert loaded.issues == []
+
+
+@pytest.mark.parametrize(
+    ("value", "issues"),
+    [("{cfg}", []), ("{cfg}-other", ["steps[0].prompt"]), ("{{{{ ticket.id }}}}", [])],
+    ids=["literal", "elsewhere", "template"],
+)
+def test_a_steps_own_claude_config_dir_is_used(tmp_path, value, issues):
+    cfg = tmp_path / "cfg"
+    (cfg / "skills" / "only-cfg").mkdir(parents=True)
+    (cfg / "skills" / "only-cfg" / "SKILL.md").write_text("x")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        "steps:\n  - name: a\n    agent: claude\n    prompt: /only-cfg\n"
+        f'    env: {{CLAUDE_CONFIG_DIR: "{value.format(cfg=cfg)}"}}\n'
+    )
+    home = tmp_path / "home"
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=home)
+    assert [i.path for i in loaded.issues] == issues
+
+
+_NO_USER = "~nonexistent_hive_user_34/config"
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["prompt: /x", "prompt: /hive:hive-workflow", "prompt: do it", "prompt_file: p.md"],
+    ids=["skill", "plugin", "plain", "file"],
+)
+def test_unexpandable_step_config_dir_is_an_issue_at_its_env_key(tmp_path, prompt):
+    (tmp_path / "p.md").write_text("/x")
+    wf = tmp_path / "wf.yml"
+    wf.write_text(
+        f"steps:\n  - name: a\n    agent: claude\n    {prompt}\n"
+        f'    env: {{CLAUDE_CONFIG_DIR: "{_NO_USER}"}}\n'
+    )
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=tmp_path)
+    (issue,) = loaded.issues
+    assert issue.path == "steps[0].env.CLAUDE_CONFIG_DIR"
+    assert f"cannot expand CLAUDE_CONFIG_DIR={_NO_USER}" in issue.message
+
+
+def test_unexpandable_shell_config_dir_is_an_issue_at_the_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", _NO_USER)
+    wf = tmp_path / "wf.yml"
+    wf.write_text("steps:\n  - {name: a, agent: claude, prompt: /x}\n")
+    loaded = load_workflow(source_from_path(wf), repo_root=None, home=tmp_path)
+    (issue,) = loaded.issues
+    assert issue.path == "steps[0].prompt"
+    assert "cannot expand" in issue.message
+
+
 def test_workflow_folder_skill_visible_to_every_agent(tmp_path):
     (tmp_path / "skills" / "wf-skill").mkdir(parents=True)
     (tmp_path / "skills" / "wf-skill" / "SKILL.md").write_text("x")

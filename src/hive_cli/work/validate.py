@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from ..core.errors import HiveError
 from . import skills, templates, validate_states
 from .actions import TEMPLATED_FIELDS
 from .issues import Issue, format_path, from_validation_error
@@ -96,29 +97,64 @@ def _check_template(
         ctx.add(path, message, allowed=problem.allowed, hint=problem.hint)
 
 
+def _own_config_dir(item: dict, agent: str) -> str | None:
+    """The CLAUDE_CONFIG_DIR a Claude step sets in its `env:`, or None."""
+    env = item.get("env")
+    own = env.get(skills.CLAUDE_CONFIG_ENV) if isinstance(env, dict) else None
+    return own if agent == "claude" and isinstance(own, str) else None
+
+
+def _is_template(text: str) -> bool:
+    return any(mark in text for mark in ("{{", "{%", "{#"))
+
+
+def _check_config_dir(ctx: _Ctx, path: Path_, item: dict, agent: str) -> None:
+    """A step's own CLAUDE_CONFIG_DIR must expand, whatever its prompt is. A
+    templated value is only known, and checked, when the step starts."""
+    own = _own_config_dir(item, agent)
+    if own is None or _is_template(own):
+        return
+    try:
+        skills.claude_config_dir({skills.CLAUDE_CONFIG_ENV: own}, ctx.home)
+    except HiveError as exc:
+        ctx.add((*path, "env", skills.CLAUDE_CONFIG_ENV), str(exc))
+
+
+def _check_skill(ctx: _Ctx, path: Path_, item: dict, agent: str, name: str) -> None:
+    """The skill must be visible with the step's own CLAUDE_CONFIG_DIR, if it
+    sets one. A templated value is unknown until the step starts, so that
+    step's skill is only checked then (work_steps.missing_skill)."""
+    own = _own_config_dir(item, agent)
+    if own is not None and _is_template(own):
+        return
+    environ = None if own is None else {skills.CLAUDE_CONFIG_ENV: own}
+    where: dict[str, Any] = {
+        "workflow_dir": ctx.source.folder,
+        "repo_root": ctx.repo_root,
+        "home": ctx.home,
+        "environ": environ,
+    }
+    try:
+        if skills.resolves(name, agent, **where):
+            return
+    except HiveError as exc:
+        if own is None:  # the shell's value; _check_config_dir reports the step's
+            ctx.add((*path, "prompt"), str(exc))
+        return
+    ctx.add(
+        (*path, "prompt"),
+        f'skill "/{name}" is not visible to {agent}',
+        hint=templates.did_you_mean(name, skills.known_names(agent, **where)),
+    )
+
+
 def _check_prompt(ctx: _Ctx, path: Path_, item: dict, agent: str) -> None:
     if "prompt" in item:
         prompt = item["prompt"]
         _check_template(ctx, (*path, "prompt"), prompt, shell=False)
         name = skills.slash_name(prompt) if isinstance(prompt, str) else None
-        if name and not skills.resolves(
-            name,
-            agent,
-            workflow_dir=ctx.source.folder,
-            repo_root=ctx.repo_root,
-            home=ctx.home,
-        ):
-            known = skills.known_names(
-                agent,
-                workflow_dir=ctx.source.folder,
-                repo_root=ctx.repo_root,
-                home=ctx.home,
-            )
-            ctx.add(
-                (*path, "prompt"),
-                f'skill "/{name}" is not visible to {agent}',
-                hint=templates.did_you_mean(name, known),
-            )
+        if name:
+            _check_skill(ctx, path, item, agent, name)
     if "prompt_file" in item:
         rel = item["prompt_file"]
         if not isinstance(rel, str):
@@ -256,6 +292,7 @@ def _walk_agent_step(ctx: _Ctx, path: Path_, item: dict, slash: str) -> None:
     agent = agent if isinstance(agent, str) else ""
     _check_prompt(ctx, path, item, agent)
     _check_settings(ctx, path, item)
+    _check_config_dir(ctx, path, item, agent)
     _check_resume_self(ctx, path, item)
     _warn_effort(ctx, path, agent, item)
     ctx.agent_steps.append((slash, slash.rsplit("/", 1)[-1]))

@@ -84,7 +84,7 @@ hive_cli/
            signals.py (pure: which `on:` signal of a human state fired: issue_label, pr_review; writers only, since the state was entered)
            feedback.py (pure: a platform ticket's comments as Remarks: writers' feedback, answers to question comments, hive's state/question comments, `hive:answer` comments that close a reply window at once)
            templates.py (sandboxed StrictUndefined Jinja, shell quoting, include search, load-time checks)
-           skills.py (/name -> skill per agent) preamble.py render.py (context + dry run) jsonschema.py
+           skills.py (/name -> skill per agent; Claude's personal folders follow $CLAUDE_CONFIG_DIR) preamble.py render.py (context + dry run) jsonschema.py
            workflows/default.yml, workflow.schema.json (shipped; a test keeps it in step)
            plugin/ (data, no code: the Claude Code plugin `hive` with the hive-workflow skill (/hive:hive-workflow); `hive work plugin-dir` prints it; `hive work skill install` copies its skill into ~/.claude/skills, or ~/.agents/skills for Copilot/Codex; the coordinator pane of the ticket tab runs it, see its "In the ticket's tab" section)
            artifacts.py (outcome, Finding, ArtifactMeta frontmatter, dump/parse) engine.py (pure advance(): next steps from artifacts; Next.exhausted names the loop that ran out)
@@ -172,6 +172,9 @@ hive_cli/
                          agents or every detected one (detect(): the agent's config dir exists); targets() groups
                          agents by folder; install/remove/check; a marker + digest tell current/stale/modified/legacy
                          link/foreign; the two `hive doctor` rows
+            work_skill_files.py  names the file that sits where a skill or profile folder is needed; leftovers of
+                         an interrupted skill install (hidden staging dir): restore or delete when its
+                         layout and digests prove hive made it, else leave it; tree_digest() (no printing)
             work_tab.py  the ticket tab: mode() (off/open/here/elsewhere from get_mux() and HIVE_TICKET_TAB), open_tab()
                          (create, focus, or reopen the coordinator pane: `hive work coordinator <ref> --repo <repo>`,
                          which execs Claude with hive's plugin and coordinator_env() of its own environment,
