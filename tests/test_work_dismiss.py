@@ -104,6 +104,99 @@ class TestRecords:
         assert work_dismiss.marks(tmp_path / "nope") == set()
 
 
+def _put(run_dir, key, fid, seq):
+    path = run_dir / work_dismiss.rel_path(key, fid, seq)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(work_dismiss.record(fid, "", "t"))
+    return path
+
+
+class TestSequence:
+    KEY = ("verify/review", 2, 1)
+
+    def test_names(self):
+        h = work_dismiss.id_hash("F1")
+        assert [work_dismiss.rel_path(self.KEY, "F1", n) for n in (1, 2, 3)] == [
+            f"verify/review/2-1.{h}.dismissed.json",
+            f"verify/review/2-1.{h}.2.undismissed.json",
+            f"verify/review/2-1.{h}.3.dismissed.json",
+        ]
+
+    def test_read_record(self):
+        text = work_dismiss.record("F1", "", "t")
+        for n in (1, 2, 3, 12):
+            rel = work_dismiss.rel_path(self.KEY, "F1", n)
+            assert work_dismiss.read_record(rel, text) == ((*self.KEY, "F1"), n)
+
+    @pytest.mark.parametrize(
+        "tail", ["1.dismissed", "2.dismissed", "3.undismissed", "undismissed", "0"]
+    )
+    def test_a_name_that_breaks_the_sequence_is_no_record(self, tail):
+        rel = f"s/1-1.{work_dismiss.id_hash('F1')}.{tail}.json"
+        assert work_dismiss.read_record(rel, work_dismiss.record("F1", "", "")) is None
+
+    def test_the_id_must_match_the_name(self):
+        rel = work_dismiss.rel_path(self.KEY, "F1", 2)
+        assert work_dismiss.read_record(rel, work_dismiss.record("F2", "", "")) is None
+
+    def test_the_newest_record_of_a_finding_wins(self, tmp_path):
+        _put(tmp_path, self.KEY, "F2", 1)
+        seen = []
+        for n in (1, 2, 3):
+            _put(tmp_path, self.KEY, "F1", n)
+            seen.append((*self.KEY, "F1") in work_dismiss.marks(tmp_path))
+        assert seen == [True, False, True]
+        assert (*self.KEY, "F2") in work_dismiss.marks(tmp_path)
+
+    def test_next_seq(self):
+        mark = (*self.KEY, "F1")
+        assert work_dismiss.next_seq([], mark) == 1
+        records = [(mark, 1), (mark, 2), ((*self.KEY, "F2"), 5)]
+        assert work_dismiss.next_seq(records, mark) == 3
+
+    def test_delete_local_removes_only_that_finding(self, tmp_path):
+        for n in (1, 2, 3):
+            _put(tmp_path, self.KEY, "F1", n)
+        kept = [_put(tmp_path, self.KEY, "F2", 1), _put(tmp_path, ("s", 1, 1), "F1", 1)]
+        work_dismiss.delete_local(tmp_path, self.KEY, "F1")
+        assert sorted(tmp_path.rglob("*.json")) == sorted(kept)
+        with pytest.raises(FileNotFoundError):
+            work_dismiss.delete_local(tmp_path, self.KEY, "F1")
+
+    def test_sync_local_makes_the_folder_match(self, tmp_path):
+        reason = work_dismiss.record("F1", "not ours", "t")
+        work_dismiss.put_local(tmp_path, self.KEY, "F1", reason)
+        _put(tmp_path, self.KEY, "F2", 1)
+        _put(tmp_path, self.KEY, "F4", 2)
+        broken = _put(tmp_path, self.KEY, "F3", 1)
+        broken.write_text("{not json")
+        want = {(*self.KEY, "F1"), (*self.KEY, "F3")}
+        work_dismiss.sync_local(tmp_path, want)
+        assert work_dismiss.marks(tmp_path) == want
+        assert len(list(tmp_path.rglob("*.json"))) == 2
+        kept = tmp_path / work_dismiss.rel_path(self.KEY, "F1")
+        assert kept.read_text() == reason  # a record with a reason stays
+        work_dismiss.sync_local(tmp_path, set())
+        assert list(tmp_path.rglob("*.json")) == []
+
+    def test_sync_local_leaves_what_is_no_record(self, tmp_path):
+        """A step may be named `review.dismissed.json`: that is a folder."""
+        folder = tmp_path / "verify" / "review.dismissed.json"
+        folder.mkdir(parents=True)
+        (folder / "1-1.md").write_text("x")
+        notes = tmp_path / "notes.dismissed.json"
+        notes.write_text("{}")
+        inside = {("verify/review.dismissed.json", 1, 1, "F1")}
+        work_dismiss.sync_local(tmp_path, inside)
+        assert work_dismiss.marks(tmp_path) == inside
+        work_dismiss.sync_local(tmp_path, set())
+        assert (folder / "1-1.md").is_file() and notes.is_file()
+
+    def test_sync_local_makes_no_folder_for_nothing(self, tmp_path):
+        work_dismiss.sync_local(tmp_path / "nope", set())
+        assert not (tmp_path / "nope").exists()
+
+
 class TestLocalStore:
     def test_all_overlays_dismissals(self, tmp_path):
         store = work_local.LocalStore(tmp_path)
@@ -166,6 +259,58 @@ class TestS3Store:
         work_dismiss.put_local(tmp_path / "run", ("verify/review", 1, 1), "F1", text)
         with pytest.raises(HiveError, match="not in"):
             store.check_mirror()
+
+    def test_check_mirror_refuses_a_stray_undismissal(self, tmp_path):
+        store = self._store(FakeS3(), tmp_path / "run")
+        store.put(_artifact(findings=[_f("F1")]))
+        _put(tmp_path / "run", ("verify/review", 1, 1), "F1", 2)
+        with pytest.raises(HiveError, match="not in"):
+            store.check_mirror()
+
+    def test_dismiss_undismiss_dismiss_writes_numbered_records(self, tmp_path):
+        s3, key = FakeS3(), ("verify/review", 1, 1)
+        store = self._store(s3, tmp_path / "run")
+        store.put(_artifact(findings=[_f("F1")]))
+        text = work_dismiss.record("F1", "", "t")
+
+        def status(root):
+            stores = (store, self._store(s3, root), work_local.LocalStore(root))
+            got = {s.all()[0].meta.findings[0].status for s in stores}
+            assert len(got) == 1, got  # this host, another host, its mirror
+            return got.pop()
+
+        seen = []
+        for n, write in enumerate((store.dismiss, store.undismiss, store.dismiss)):
+            write(key, "F1", text)
+            seen.append(status(tmp_path / f"host{n}"))
+        assert seen == ["dismissed", "open", "dismissed"]
+        for n in (1, 2, 3):
+            rel = work_dismiss.rel_path(key, "F1", n)
+            assert f"hive/1/{rel}" in s3.keys()
+            assert (tmp_path / "run" / rel).is_file()
+        assert all(p["IfNoneMatch"] == "*" for p in s3.puts)
+
+    def test_undismiss_needs_a_dismissal(self, tmp_path):
+        store, key = self._store(FakeS3(), tmp_path), ("verify/review", 1, 1)
+        text = work_dismiss.record("F1", "", "t")
+        with pytest.raises(FileNotFoundError):
+            store.undismiss(key, "F1", text)
+        store.dismiss(key, "F1", text)
+        store.undismiss(key, "F1", text)
+        with pytest.raises(FileExistsError):
+            store.undismiss(key, "F1", text)
+
+    def test_two_hosts_undismiss_at_once(self, tmp_path):
+        """Both write record 2: the bucket lets one of them win."""
+        s3, key = FakeS3(), ("verify/review", 1, 1)
+        one, two = self._store(s3, tmp_path / "a"), self._store(s3, tmp_path / "b")
+        one.put(_artifact(findings=[_f("F1")]))
+        text = work_dismiss.record("F1", "", "t")
+        one.dismiss(key, "F1", text)
+        two.all()
+        one.undismiss(key, "F1", text)
+        with pytest.raises(FileExistsError):
+            two.undismiss(key, "F1", text)
 
     def test_a_record_is_not_an_artifact_slot(self, tmp_path):
         store = self._store(FakeS3(), tmp_path)
@@ -342,16 +487,18 @@ class TestDismissService:
         assert out.exit_code == 0, out.output
         assert "Continue with `hive work '#7'`." in out.output
 
-    def test_the_forge_store_is_refused(self, local_run):
+    def test_the_forge_store_needs_a_github_ticket(self, local_run):
         from hive_cli.config import reset_settings
         from hive_cli.services import work_ops
 
         repo, _ = local_run
         (repo / ".hive.yml").write_text("work:\n  artifacts:\n    backend: forge\n")
         reset_settings()
-        with pytest.raises(HiveError, match="needs the local or s3") as exc:
-            work_ops.dismiss("local:1", "F3", repo)
-        assert "no dismissals yet" in exc.value.hint
+        for ref in ("local:1", "gitea:o/r#1"):
+            for change in (work_ops.dismiss, work_ops.undismiss):
+                with pytest.raises(HiveError, match="needs a GitHub ticket") as exc:
+                    change(ref, "F3", repo)
+                assert "backend local or s3" in exc.value.hint
 
     def test_a_states_run_uses_the_full_step_path(self, temp_git_repo, monkeypatch):
         from hive_cli.services import work_ops
@@ -367,3 +514,62 @@ class TestDismissService:
         assert _statuses(run_dir) == {
             ("development@2/verify/review", "F1"): "dismissed"
         }
+
+
+class TestUndismissService:
+    def test_the_finding_is_open_again(self, local_run):
+        from hive_cli.services import work_ops
+
+        repo, run_dir = local_run
+        work_ops.dismiss("local:1", "F1", repo, step="verify/review")
+        with pytest.raises(HiveError, match="pick|2 steps have a finding F1"):
+            work_ops.undismiss("local:1", "F1", repo)
+        done = work_ops.undismiss("local:1", "F1", repo, step="verify/review")
+        assert (done.step, done.round, done.attempt) == ("verify/review", 2, 1)
+        assert set(_statuses(run_dir).values()) == {"open"}
+        assert not list(run_dir.rglob("*dismissed.json"))
+        work_ops.dismiss("local:1", "F1", repo, step="verify/review")  # and again
+        assert _statuses(run_dir)[("verify/review", "F1")] == "dismissed"
+
+    def test_an_open_finding_is_refused(self, local_run):
+        from hive_cli.services import work_ops
+
+        with pytest.raises(HiveError) as exc:
+            work_ops.undismiss("local:1", "F3", local_run[0])
+        assert str(exc.value) == "F3 of verify/review is not dismissed (it is open)"
+
+    def test_a_status_the_step_itself_reported_is_not_a_dismissal(self, local_run):
+        from hive_cli.services import work_ops
+
+        repo, run_dir = local_run
+        own = _artifact("lint", 1, 1, [_f("F9", status="dismissed")])
+        work_local.LocalStore(run_dir).put(own)
+        with pytest.raises(HiveError) as exc:
+            work_ops.undismiss("local:1", "F9", repo)
+        assert str(exc.value) == ("F9 of lint was not dismissed with hive work dismiss")
+
+    def test_a_step_never_undismisses(self, local_run, monkeypatch):
+        from hive_cli.services import work_ops
+
+        repo, run_dir = local_run
+        work_ops.dismiss("local:1", "F3", repo)
+        monkeypatch.setenv("HIVE_WORK_STEP", "x")
+        with pytest.raises(HiveError, match="undismiss is a person's call"):
+            work_ops.undismiss("local:1", "F3", repo)
+        assert list(run_dir.rglob("*.dismissed.json"))
+
+    def test_the_cli(self, local_run):
+        from conftest import CycloptsTestRunner
+
+        from hive_cli.app import app
+
+        cli = CycloptsTestRunner()
+        cli.invoke(app, ["work", "dismiss", "local:1", "F3"])
+        out = cli.invoke(app, ["work", "undismiss", "local:1", "F3"])
+        assert out.exit_code == 0, out.output
+        assert out.output == (
+            "Undismissed F3 of verify/review (round 2, attempt 1). "
+            "Continue with `hive work local:1`.\n"
+        )
+        again = cli.invoke(app, ["work", "undismiss", "local:1", "F3"])
+        assert again.exit_code != 0 and "is not dismissed" in again.output

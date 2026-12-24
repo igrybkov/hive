@@ -82,6 +82,7 @@ COMMANDS: dict[str, list[str]] = {
         "fix",
         "watch",
         "dismiss",
+        "undismiss",
     ],
     "handoff": ["list", "show", "create", "edit", "clear", "clean", "path"],
     "diff": [],
@@ -152,7 +153,7 @@ def test_bare_invocation_shows_help_and_does_not_crash(cli_runner):
 
 
 def test_work_commands_take_github_refs(cli_runner, monkeypatch):
-    """`answer|move|comment|approve|stop|attach|watch|dismiss` take GitHub refs too."""
+    """These commands take GitHub refs too."""
     monkeypatch.setenv("COLUMNS", "200")
     subs = (
         "answer",
@@ -163,6 +164,7 @@ def test_work_commands_take_github_refs(cli_runner, monkeypatch):
         "attach",
         "watch",
         "dismiss",
+        "undismiss",
     )
     for sub in subs:
         result = cli_runner.invoke(app, ["work", sub, "--help"])

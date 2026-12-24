@@ -357,7 +357,8 @@ class ForgeStore:
     """Artifacts as comments: on the ticket until the PR exists, then on the
     PR. Reads look at both, so a run never loses the steps before the PR.
     With `minimize`, a newer result of a step collapses the comments of its
-    previous result as outdated."""
+    previous result as outdated. `dismissals` reads the findings a person
+    set aside (work_github_dismiss); `all()` overlays them."""
 
     capabilities = StoreCapabilities(conditional_writes=False, status_comment=True)
 
@@ -368,6 +369,7 @@ class ForgeStore:
         ticket_number: int,
         prs: Callable[[], list[PullRequest]],
         minimize: bool = False,
+        dismissals: Callable[[], set[art.Dismissal]] | None = None,
     ):
         self.gh = gh
         self.ticket = Comments(gh, ticket_repo)
@@ -379,6 +381,8 @@ class ForgeStore:
         self._seen: dict[Key, tuple[art.Artifact, str | None]] = {}
         self._loaded = False
         self._status: dict[str, int] = {}  # run id -> comment id
+        self.dismissals = dismissals
+        self.marks: set[art.Dismissal] = set()  # what the last all() overlaid
         self.minimize = minimize
         self._nodes: dict[Key, list[str]] = {}  # its comments' GraphQL ids
         self._minimized: set[str] = set()
@@ -411,6 +415,14 @@ class ForgeStore:
         own = {k: ids for k, ids in self._nodes.items() if k in self._mine}
         self._nodes = {**nodes, **own}
         self._loaded = True
+        # Only recorded results: a marker's key is comment text, and mirrors
+        # turn it into a file path.
+        marks = self.dismissals() if self.dismissals else set()
+        self.marks = {m for m in marks if m[:3] in self._seen}
+        return art.with_dismissed(self.records(), self.marks)
+
+    def records(self) -> list[art.Artifact]:
+        """What the last all() read, as recorded: without the dismissals."""
         return [a for a, _ in self._seen.values()]
 
     def put(self, artifact: art.Artifact, log: str | None = None) -> str:

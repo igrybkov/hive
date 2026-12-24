@@ -8,12 +8,19 @@ file not in the PR, gets HTTP 422 as on GitHub.
 
 GraphQL: `reviewThreads` serves the threads built from posted review
 comments plus the ones tests add (`thread()`); an aliased mutation applies
-each `addPullRequestReviewThreadReply` (first, as hive's account),
-`resolveReviewThread` and `minimizeComment`, and records
-("GRAPHQL", "reply <id>"), ("GRAPHQL", "resolve <id>") and
-("GRAPHQL", "minimize <id>"). `minimizeComment` takes an issue or PR
-conversation comment's REST `node_id` too; REST lists still show it, whole.
-`fail_graphql` (an HTTP status) fails the next mutation.
+in document order each `addPullRequestReviewThreadReply` (as hive's account),
+`resolveReviewThread`, `unresolveReviewThread` and `minimizeComment`, and
+records ("GRAPHQL", "reply <id>"), ("GRAPHQL", "resolve <id>"),
+("GRAPHQL", "unresolve <id>") and ("GRAPHQL", "minimize <id>").
+`resolvedBy` is a User or null, as in GitHub's schema: null when a Bot
+resolved. `resolvedBy` and `isMinimized` are served only when the query
+asks for them. `resolve_as()` is someone clicking Resolve.
+`minimizeComment` takes an issue or PR conversation comment's REST
+`node_id` too; REST lists still show it, whole.
+`fail_graphql` (an HTTP status) fails the next mutation. `fail_ops`
+names mutation fields that fail; the other fields of the mutation still
+run, as GraphQL does, and `gh` exits 1. A thread's comments come
+`comment_page_size` at a time.
 """
 
 from __future__ import annotations
@@ -27,14 +34,12 @@ from pathlib import Path
 from hive_cli.core import proc
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github"
-_RESOLVE = re.compile(r'resolveReviewThread\(input: \{threadId: ("[^"]+")\}\)')
-_MINIMIZE = re.compile(
-    r'minimizeComment\(input: \{subjectId: ("[^"]+"), classifier: OUTDATED\}\)'
+_FIELD = re.compile(
+    r"^  (?P<alias>[a-z]\d+): (?P<op>\w+)\(input: \{(?P<args>.*)\}\) \{", re.MULTILINE
 )
-_REPLY = re.compile(
-    r"addPullRequestReviewThreadReply\(input: \{pullRequestReviewThreadId: "
-    r'("[^"]+"), body: ("(?:[^"\\]|\\.)*")\}\)'
-)
+_THREAD_ID = re.compile(r'threadId: ("[^"]+")')
+_SUBJECT = re.compile(r'subjectId: ("[^"]+"), classifier: OUTDATED')
+_REPLY = re.compile(r'pullRequestReviewThreadId: ("[^"]+"), body: ("(?:[^"\\]|\\.)*")')
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
@@ -73,6 +78,7 @@ class ReviewsMixin:
         self.reject_annotations: set[str] = set()  # paths GitHub refuses (422)
         self._node = 0
         self.fail_graphql: int | None = None
+        self.fail_ops: set[str] = set()  # e.g. {"minimizeComment"}
         # (path, line) GitHub refuses though the diff shows it (a stale diff).
         self.reject_lines: set[tuple[str, int]] = set()
 
@@ -102,6 +108,17 @@ class ReviewsMixin:
         thread["comments"]["nodes"].append(comment)
         return comment
 
+    def resolve_as(self, thread: dict, login: str) -> None:
+        """Someone clicks Resolve on a thread."""
+        from gh_fake import USERS
+
+        user = USERS[login]["type"] == "User"
+        thread["isResolved"] = True
+        thread["resolvedBy"] = {"login": login} if user else None
+
+    def unresolved(self) -> list[str]:
+        return [p.split(" ", 1)[1] for m, p in self.calls if p.startswith("unresolve ")]
+
     def resolved(self) -> list[str]:
         return [p.split(" ", 1)[1] for m, p in self.calls if p.startswith("resolve ")]
 
@@ -121,6 +138,7 @@ class ReviewsMixin:
         t = {
             "id": f"PRRT_{self._node}",
             "isResolved": False,
+            "resolvedBy": None,
             "isOutdated": False,
             "path": path,
             "line": line,
@@ -349,9 +367,14 @@ class ReviewsMixin:
         if "markPullRequestReadyForReview" in query:
             out = self._ready(fields["id"])
         elif "reviewThreads" in query:
-            out = self._thread_page(int(ints["number"]), fields.get("after"))
+            out = self._thread_page(int(ints["number"]), fields.get("after"), query)
+        elif "PullRequestReviewThread {" in query:
+            out = self._comment_page(fields["id"], fields.get("after"))
         else:
             out = self._mutate(query)
+        if out.get("errors"):
+            err = f"gh: {out['errors'][0]['message']}"
+            return proc.Result(tuple(argv), 1, json.dumps(out), err)
         return proc.Result(tuple(argv), 0, json.dumps(out), "")
 
     def _ready(self, node_id: str) -> dict:
@@ -362,8 +385,25 @@ class ReviewsMixin:
         return _recorded("ready.json")
 
     page_size = 100
+    comment_page_size = 100
 
-    def _thread_page(self, number: int, after: str | None) -> dict:
+    def _comments_from(self, thread: dict, start: int) -> dict:
+        """One page of a thread's comments (GraphQL connection shape)."""
+        every = thread["comments"]["nodes"]
+        end = start + self.comment_page_size
+        return {
+            "pageInfo": {"hasNextPage": end < len(every), "endCursor": str(end)},
+            "nodes": copy.deepcopy(every[start:end]),
+        }
+
+    def _comment_page(self, tid: str, after: str | None) -> dict:
+        self.calls.append(("GRAPHQL", f"comments {tid}"))
+        (thread,) = [t for ts in self.threads.values() for t in ts if t["id"] == tid]
+        out = _recorded("graphql_thread_comments.json")
+        out["data"]["node"]["comments"] = self._comments_from(thread, int(after or 0))
+        return out
+
+    def _thread_page(self, number: int, after: str | None, query: str) -> dict:
         self.calls.append(("GRAPHQL", "reviewThreads"))
         threads = self.threads.get(number, [])
         start = int(after) if after else 0
@@ -373,6 +413,13 @@ class ReviewsMixin:
         conn = out["data"]["repository"]["pullRequest"]["reviewThreads"]
         conn["pageInfo"] = {"hasNextPage": end < len(threads), "endCursor": str(end)}
         conn["nodes"] = copy.deepcopy(chunk)
+        for t in conn["nodes"]:  # only what the query asks for
+            t["comments"] = self._comments_from(t, 0)
+            if "resolvedBy { login }" not in query:
+                t.pop("resolvedBy", None)
+            for c in t["comments"]["nodes"]:
+                if "isMinimized" not in query:
+                    c.pop("isMinimized", None)
         return out
 
     def _mutate(self, query: str) -> dict:
@@ -381,23 +428,42 @@ class ReviewsMixin:
         by_id = {t["id"]: t for ts in self.threads.values() for t in ts}
         comments = {c["id"]: c for t in by_id.values() for c in t["comments"]["nodes"]}
         issue_nodes = {c["node_id"]: c for cs in self.comments.values() for c in cs}
-        for n, (raw, body) in enumerate(_REPLY.findall(query)):
-            tid = json.loads(raw)
-            self.calls.append(("GRAPHQL", f"reply {tid}"))
-            made = self.reply(by_id[tid], json.loads(body), self.me)
-            out = _recorded("graphql_thread_reply.json")["data"]["a0"]
-            out["comment"]["id"] = made["id"]
-            data[f"a{n}"] = out
-        for n, raw in enumerate(_RESOLVE.findall(query)):
-            tid = json.loads(raw)
-            self.calls.append(("GRAPHQL", f"resolve {tid}"))
-            by_id[tid]["isResolved"] = True
-            data[f"r{n}"] = {"thread": {"id": tid, "isResolved": True}}
-        for n, raw in enumerate(_MINIMIZE.findall(query)):
-            cid = json.loads(raw)
-            self.calls.append(("GRAPHQL", f"minimize {cid}"))
-            target = comments.get(cid) or issue_nodes[cid]
-            target["isMinimized"] = True
-            data[f"m{n}"] = {"minimizedComment": {"isMinimized": True}}
+        failed = []
+        for m in _FIELD.finditer(query):  # in document order, as GitHub does
+            alias, op, args = m["alias"], m["op"], m["args"]
+            if op in self.fail_ops:  # this field only: the others still run
+                data[alias] = None
+                failed.append(alias)
+                continue
+            if op == "addPullRequestReviewThreadReply":
+                raw, body = _REPLY.fullmatch(args).groups()
+                tid = json.loads(raw)
+                self.calls.append(("GRAPHQL", f"reply {tid}"))
+                made = self.reply(by_id[tid], json.loads(body), self.me)
+                out = _recorded("graphql_thread_reply.json")["data"]["a0"]
+                out["comment"]["id"] = made["id"]
+                data[alias] = out
+            elif op == "resolveReviewThread":
+                tid = json.loads(_THREAD_ID.fullmatch(args)[1])
+                self.calls.append(("GRAPHQL", f"resolve {tid}"))
+                if not by_id[tid]["isResolved"]:  # the first resolver stays
+                    self.resolve_as(by_id[tid], self.me)
+                data[alias] = {"thread": {"id": tid, "isResolved": True}}
+            elif op == "unresolveReviewThread":
+                tid = json.loads(_THREAD_ID.fullmatch(args)[1])
+                self.calls.append(("GRAPHQL", f"unresolve {tid}"))
+                by_id[tid].update(isResolved=False, resolvedBy=None)
+                out = _recorded("graphql_unresolve.json")["data"]["u0"]
+                out["thread"]["id"] = tid
+                data[alias] = out
+            else:
+                cid = json.loads(_SUBJECT.fullmatch(args)[1])
+                self.calls.append(("GRAPHQL", f"minimize {cid}"))
+                target = comments.get(cid) or issue_nodes[cid]
+                target["isMinimized"] = True
+                data[alias] = {"minimizedComment": {"isMinimized": True}}
         assert data, query
-        return {"data": data}
+        if not failed:
+            return {"data": data}
+        (error,) = _recorded("graphql_partial_error.json")["errors"]
+        return {"data": data, "errors": [{**error, "path": [a]} for a in failed]}

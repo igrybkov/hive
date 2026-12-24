@@ -591,6 +591,7 @@ hive work show local:1         # every step's artifact
 hive work watch local:1        # one line per run event as it happens; --until-stop ends with the run
 hive work findings local:1     # current findings; --none exits 1 if any match
 hive work dismiss local:1 F1 --step verify/review  # set a finding aside; continue with hive work local:1
+hive work undismiss local:1 F1 --step verify/review  # take that back
 
 hive work new "Add login"      # make a local ticket (first line = title), start it
 hive work answer local:1 "yes" # answer a step's question; it resumes that session
@@ -1248,7 +1249,7 @@ you continue after a pause. A state label set by someone without write
 access is refused.
 
 `hive work dismiss <ticket> <id> [--step S] [--reason TEXT]` sets one
-current finding aside (local and s3 artifact stores). It then reads
+current finding aside. It then reads
 `dismissed` in `hive work findings` and `show`, gates that ask for open
 findings skip it, a loop's progress check stops counting it, and a fixer no
 longer gets it. The step's own outcome stays. The dismissal is about that
@@ -1259,6 +1260,24 @@ that stopped only because of the dismissed findings goes on where it
 stopped instead of starting the block over. Name the ticket with its
 prefix (`local:7`, `'#7'`): a bare number is refused. Steps (agent, shell or pane) can't dismiss
 findings.
+
+`hive work undismiss <ticket> <id> [--step S]` takes a dismissal back: the
+finding is open again. With the s3 store, upgrade hive on every machine
+that shares the bucket first: an older hive does not see an undismissal.
+
+With the `forge` artifact store (GitHub), a dismissal is a resolved review
+thread, so it needs `work.forge_reports.reviews: true` and an open pull
+request:
+
+- `hive work dismiss` replies on the finding's thread with your reason and
+  resolves it. `undismiss` opens the thread again.
+- Resolving a hive finding thread on GitHub by hand dismisses the finding
+  too, with or without a reply, if you have write access to the repo. A run that is already going sees it after
+  its next push; otherwise the next run does.
+- Threads hive resolved itself, because a newer result came in, are not
+  dismissals. hive tells them apart by the hidden (minimized) first comment,
+  so a thread whose first comment you hid by hand does not count either.
+- A finding in the review body has no thread, so it can't be dismissed.
 
 #### Gitea and Forgejo
 

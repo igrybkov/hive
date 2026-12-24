@@ -129,6 +129,29 @@ def test_without_a_dismissal_the_rerun_restarts(repo):
     assert max(m.epoch for m in reviews) == 2  # retried on fresh rounds, as before
 
 
+def _undismissed_restarts(repo):
+    agent = Reviewer()
+    _run(repo, agent)
+    for command in ("dismiss", "undismiss"):
+        out = _cli(command, "local:1", "F2")
+        assert out.exit_code == 0, out.output
+    second = _run(repo, agent)
+    reviews = [m for m in second.artifacts if m.step == "verify/review"]
+    assert max(m.epoch for m in reviews) == 2  # as if never dismissed
+
+
+def test_an_undismissed_finding_makes_the_rerun_restart(repo):
+    _undismissed_restarts(repo)
+
+
+def test_an_undismissed_finding_on_the_s3_store(repo, monkeypatch):
+    s3 = FakeS3()
+    use_s3(repo, monkeypatch, s3, S3_CONFIG, ".hive.local.yml")
+    _undismissed_restarts(repo)
+    names = [k.split(".", 2)[-1] for k in s3.keys() if k.endswith("dismissed.json")]
+    assert sorted(names) == ["2.undismissed.json", "dismissed.json"]
+
+
 def test_dismiss_on_the_s3_store(repo, monkeypatch):
     s3 = FakeS3()
     use_s3(repo, monkeypatch, s3, S3_CONFIG, ".hive.local.yml")

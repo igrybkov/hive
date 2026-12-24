@@ -15,7 +15,7 @@ The bucket is the truth; the run folder holds a mirror of it. Agents have
 no S3 credentials (`AWS_*` is never passed to them), so template paths and
 `hive work show|findings` inside a step read the mirror. Dismissal records
 (work_dismiss) live beside the artifacts in the bucket, written once, and
-are mirrored the same way.
+are mirrored the same way. An undismissal is a newer, numbered record.
 """
 
 from __future__ import annotations
@@ -318,7 +318,8 @@ class S3Store:
         self.root = join_key(cfg.prefix, ticket_id)
         self.mirror = work_local.LocalStore(mirror_dir)
         self._seen: dict[str, art.Artifact] = {}
-        self._dismissed: dict[str, art.Dismissal | None] = {}  # key -> record
+        # key -> its dismissal record; None: a bad one
+        self._dismissed: dict[str, work_dismiss.Record | None] = {}
 
     def key(self, step: str, round_: int, attempt: int, ext: str) -> str:
         return f"{self.root}/{step}/{round_}-{attempt}.{ext}"
@@ -398,7 +399,7 @@ class S3Store:
             [
                 *root.rglob("*-*.md"),
                 *root.rglob("*-*.log"),
-                *root.rglob(f"*{work_dismiss.SUFFIX}"),
+                *work_dismiss.record_paths(root),
             ]
         )
         keys = set(self._keys())
@@ -470,26 +471,49 @@ class S3Store:
 
     def _marks(self, keys: list[str]) -> set[art.Dismissal]:
         """Dismissal records in the bucket; each read and mirrored once."""
+        suffixes = (work_dismiss.SUFFIX, work_dismiss.UNDO_SUFFIX)
         for key in keys:
-            if key.endswith(work_dismiss.SUFFIX) and key not in self._dismissed:
+            if key.endswith(suffixes) and key not in self._dismissed:
                 self._dismissed[key] = self._load_mark(key)
-        return {m for m in self._dismissed.values() if m is not None}
+        return work_dismiss.newest(self._records())
 
-    def _load_mark(self, key: str) -> art.Dismissal | None:
+    def _records(self) -> list[work_dismiss.Record]:
+        return [r for r in self._dismissed.values() if r is not None]
+
+    def _load_mark(self, key: str) -> work_dismiss.Record | None:
         rel = key.removeprefix(f"{self.root}/")
         text = self._get(key)
-        mark = work_dismiss.read(rel, text) if text is not None else None
-        if mark is None or text is None or not _safe_step(mark[0]):
+        found = work_dismiss.read_record(rel, text) if text is not None else None
+        if found is None or text is None or not _safe_step(found[0][0]):
             return None
         _mirror(self.mirror.run_dir / rel, text)
-        return mark
+        return found
 
     def dismiss(self, key: tuple[str, int, int], finding_id: str, text: str) -> None:
         """Write a dismissal once in the bucket (FileExistsError: it is
         dismissed already), then into the mirror."""
-        rel = work_dismiss.rel_path(key, finding_id)
+        seq = work_dismiss.next_seq(self._records(), (*key, finding_id))
+        if seq % 2 == 0:
+            raise FileExistsError(work_dismiss.rel_path(key, finding_id, seq - 1))
+        self._put_mark(key, finding_id, seq, text)
+
+    def undismiss(self, key: tuple[str, int, int], finding_id: str, text: str) -> None:
+        """Write the record that undoes a dismissal. FileNotFoundError: it
+        has none. FileExistsError: another host undid it first."""
+        seq = work_dismiss.next_seq(self._records(), (*key, finding_id))
+        if seq == 1:
+            raise FileNotFoundError(work_dismiss.rel_path(key, finding_id))
+        if seq % 2:
+            raise FileExistsError(work_dismiss.rel_path(key, finding_id, seq - 1))
+        self._put_mark(key, finding_id, seq, text)
+
+    def _put_mark(
+        self, key: tuple[str, int, int], finding_id: str, seq: int, text: str
+    ) -> None:
+        rel = work_dismiss.rel_path(key, finding_id, seq)
         self._put_new(f"{self.root}/{rel}", text)
         _mirror(self.mirror.run_dir / rel, text)
+        self._dismissed[f"{self.root}/{rel}"] = ((*key, finding_id), seq)
 
     def log(self, step: str, round_: int, attempt: int) -> str | None:
         return self._get(self.key(step, round_, attempt, "log"))

@@ -21,7 +21,8 @@ the GitHub App of `work.forge_identity` (one installation per client).
 
 The `forge` store keeps a mirror in `<worktree>/.work/artifacts/`. It is a
 cache, the forge is the truth. Agents read the mirror (`hive work findings`
-inside a step) without any forge credentials.
+inside a step) without any forge credentials. It holds the artifacts as
+recorded, and a dismissal record for each finding dismissed on the PR.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ from ..work.ports import ClaimStore, Forge, StoreCapabilities, Ticket, TicketSou
 from . import (
     handoffs,
     work_commits,
+    work_dismiss,
     work_github,
     work_github_app,
     work_github_backlog,
@@ -99,8 +101,9 @@ class MirroredStore:
 
     def all(self) -> list[art.Artifact]:
         found = self.primary.all()
-        for a in found:
+        for a in self.primary.records():  # an undismissed finding reads open
             self._keep(a, None)
+        work_dismiss.sync_local(self.mirror.run_dir, self.primary.marks)
         return found
 
     def log(self, step: str, round_: int, attempt: int) -> str | None:
@@ -306,15 +309,26 @@ def _s3_github(
     return store, run_dir
 
 
-def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
-    backend, root = _backend(main_repo)
+def github_repo(ref: str, main_repo: Path) -> tuple[str, str | None]:
+    """(the repo a GitHub ref names, origin's GitHub repo or None)."""
+    try:
+        parsed = ticket_refs.parse_ref(ref)
+    except HiveError:
+        raise HiveError(f"not a ticket reference: {ref!r}", hint=REF_HINT) from None
     origin = origin_repo(main_repo)
-    repo = canonical(ref.repo) if ref.repo else origin
+    repo = canonical(parsed.repo) if parsed.repo else origin
     if not repo:
         raise HiveError(
-            f"#{ref.number}: origin is not a GitHub repository",
+            f"#{parsed.number}: origin is not a GitHub repository",
             hint="name the repo: gh:owner/repo#N",
         )
+    return repo, origin
+
+
+def _github(text: str, main_repo: Path) -> Sources:
+    repo, origin = github_repo(text, main_repo)
+    ref = ticket_refs.parse_ref(text)
+    backend, root = _backend(main_repo)
     cfg = get_settings().work.checked()
     gh = work_github_app.gh(main_repo, repo, origin)
     labels = {state: s.label for state, s in cfg.state_labels.items()}
@@ -334,9 +348,13 @@ def _github(ref: ticket_refs.TicketRef, main_repo: Path) -> Sources:
         if backend == "local":
             run_dir = root / "runs" / run_name(repo, ref.number)
             return work_local.LocalStore(run_dir), run_dir
+        from . import work_github_dismiss  # it imports this module
+
+        marks = work_github_dismiss.for_branch(forge, branch)
         primary = work_github.ForgeStore(
             gh, repo, ref.number, lambda: forge.prs(branch),
             minimize=cfg.forge_reports.minimize_outdated,
+            dismissals=marks.marks if marks else None,
         )  # fmt: skip
         mirror = wt / MIRROR
         handoffs.exclude_from_git(wt, ".work/")  # never commit the mirror
@@ -486,29 +504,16 @@ def run_dir_of(ref: str, main_repo: Path) -> Path:
         from . import work_gitea_sources  # it imports this module
 
         return work_gitea_sources.run_dir_of(ref, main_repo)
-    try:
-        parsed = ticket_refs.parse_ref(ref)
-    except HiveError:
-        raise HiveError(
-            f"not a ticket reference: {ref!r}",
-            hint=REF_HINT,
-        ) from None
-    origin = origin_repo(main_repo)
-    repo = canonical(parsed.repo) if parsed.repo else origin
-    if not repo:
-        raise HiveError(
-            f"#{parsed.number}: origin is not a GitHub repository",
-            hint="name the repo: gh:owner/repo#N",
-        )
+    repo, _ = github_repo(ref, main_repo)
+    number = ticket_refs.parse_ref(ref).number
     backend, root = _backend(main_repo)
     if backend != "forge":
-        return root / "runs" / run_name(repo, parsed.number)
-    gh_ref = f"gh:{repo}#{parsed.number}"
-    branch = ticket_branch("github", gh_ref, str(parsed.number), "", main_repo)
+        return root / "runs" / run_name(repo, number)
+    branch = ticket_branch("github", f"gh:{repo}#{number}", str(number), "", main_repo)
     mirror = worktree_paths.compute_worktree_path(branch, main_repo) / MIRROR
     if mirror.is_dir():
         return mirror
-    return _forge_copy(repo, parsed.number, main_repo, root / "forge-copies")
+    return _forge_copy(repo, number, main_repo, root / "forge-copies")
 
 
 def _forge_copy(repo: str, number: int, main_repo: Path, under: Path) -> Path:
@@ -522,8 +527,15 @@ def _forge_copy(repo: str, number: int, main_repo: Path, under: Path) -> Path:
     ref = f"gh:{repo}#{number}"
     title = issue.get("title") or ""
     branch = ticket_branch("github", ref, str(number), title, main_repo)
-    forge = work_github.GitHubForge(gh, origin or repo)
-    store = work_github.ForgeStore(gh, repo, number, lambda: forge.prs(branch))
+    from . import work_github_dismiss  # it imports this module
+
+    access = work_github_states.Access(gh, repo)
+    forge = work_github_reviews.GitHubReviewForge(gh, origin or repo, access)
+    marks = work_github_dismiss.for_branch(forge, branch)
+    store = work_github.ForgeStore(
+        gh, repo, number, lambda: forge.prs(branch),
+        dismissals=marks.marks if marks else None,
+    )  # fmt: skip
     under.mkdir(parents=True, exist_ok=True)
     for old in under.iterdir():
         with contextlib.suppress(OSError):  # another call may remove it first
@@ -531,8 +543,10 @@ def _forge_copy(repo: str, number: int, main_repo: Path, under: Path) -> Path:
                 shutil.rmtree(old, ignore_errors=True)
     copy = Path(tempfile.mkdtemp(prefix=f"gh-{repo_key(repo)}-{number}-", dir=under))
     local = work_local.LocalStore(copy)
-    for artifact in store.all():
+    store.all()
+    for artifact in store.records():
         local.put(artifact, store.log(*artifact.meta.key))
+    work_dismiss.sync_local(copy, store.marks)
     return copy
 
 
@@ -544,11 +558,4 @@ def open_ticket(ref: str, main_repo: Path) -> Sources:
         from . import work_gitea_sources  # it imports this module
 
         return work_gitea_sources.sources(ref, main_repo)
-    try:
-        parsed = ticket_refs.parse_ref(ref)
-    except HiveError:
-        raise HiveError(
-            f"not a ticket reference: {ref!r}",
-            hint=REF_HINT,
-        ) from None
-    return _github(parsed, main_repo)
+    return _github(ref, main_repo)
