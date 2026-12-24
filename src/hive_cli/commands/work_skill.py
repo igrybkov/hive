@@ -93,6 +93,21 @@ def _installed_line(done: work_skill.Installed) -> str:
     return lines[done.action]
 
 
+def _leftover_line(left: work_skill.Leftover) -> str:
+    lines = {
+        "restored": (
+            f"Restored the copy an interrupted install left in {left.staging} "
+            f"to {left.target}."
+        ),
+        "deleted": f"Deleted {left.staging}, left by an interrupted install.",
+        "left": (
+            f"Left {left.staging} alone: hive cannot prove that an interrupted "
+            "install made it."
+        ),
+    }
+    return lines[left.action]
+
+
 @skill_app.command(name="install")
 def install(
     *, agent: AgentOpt = None, profile: ProfileOpt = None, force: ForceOpt = False
@@ -105,8 +120,11 @@ def install(
         if not _report_skipped(sel, f"{_NONE}; nothing installed."):
             return
         ts = sel.targets
+        many = _labelled(ts)
+        for t, left in work_skill.recover_many(ts):
+            sys.stdout.write(_prefix(t, many) + _leftover_line(left) + "\n")
         for t, done in work_skill.install_many(ts, force=force):
-            sys.stdout.write(_prefix(t, _labelled(ts)) + _installed_line(done) + "\n")
+            sys.stdout.write(_prefix(t, many) + _installed_line(done) + "\n")
     except HiveError as exc:
         _fail(exc, flags)
 

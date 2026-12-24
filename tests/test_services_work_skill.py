@@ -18,8 +18,9 @@ from hive_cli import __version__
 from hive_cli.agents import profiles
 from hive_cli.config import reset_settings
 from hive_cli.core.errors import HiveError
-from hive_cli.services import work_chat, work_skill
+from hive_cli.services import work_chat, work_skill, work_skill_files
 from hive_cli.services.work_skill import State
+from hive_cli.work import skills
 
 REAL_SOURCE = work_skill.SOURCE
 
@@ -115,7 +116,7 @@ def test_install_into_missing_target(claude_home):
     marker = json.loads((t / work_skill.MARKER).read_text())
     assert marker == {
         "version": __version__,
-        "digest": work_skill.tree_digest(REAL_SOURCE),
+        "digest": work_skill_files.tree_digest(REAL_SOURCE),
     }
     assert work_skill.check(t).state is State.CURRENT
 
@@ -423,7 +424,7 @@ def test_install_into_unwritable_place_is_a_hive_error(
     not_a_dir = tmp_path / "cfg-file"
     not_a_dir.write_text("x")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(not_a_dir))
-    with pytest.raises(HiveError, match="cannot install"):
+    with pytest.raises(HiveError, match="is a file, not a folder"):
         work_skill.install(work_skill.target())
 
 
@@ -633,3 +634,442 @@ def test_doctor_value_for_the_shared_copy(claude_home, fake_source):
     value = work_skill.doctor_value(shared)
     assert value.startswith("stale: ")
     assert value.endswith("fix: hive work skill install --agent codex")
+
+
+def test_install_dir_and_lookup_agree_under_claude_config_dir(
+    claude_home, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    work_skill.install(work_skill.target())
+    assert skills.resolves(
+        "hive-workflow", "claude", workflow_dir=None, repo_root=None, home=claude_home
+    )
+
+
+def test_blank_claude_config_dir_is_unset_everywhere(claude_home, monkeypatch):
+    (claude_home / ".claude").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "  ")
+    assert work_skill.detect("claude") == (True, "~/.claude")
+    assert work_skill.target() == _target(claude_home)
+
+
+# --- a file where a folder is expected ----------------------------------------
+
+
+def _file_at(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    return path
+
+
+def test_profiles_root_is_a_file_names_it(claude_home):
+    root = _file_at(profiles.get_profiles_root())
+    with pytest.raises(HiveError) as info:
+        work_skill.skills_dir("work", create_profile=True)
+    assert str(info.value) == (
+        f"{root} is a file, not a folder: hive needs a folder there to hold "
+        f"{root / 'claude' / 'work'}. Move or delete it, then run the command again."
+    )
+    assert info.value.hint is None
+
+
+def test_status_under_a_file_names_it(claude_home):
+    root = _file_at(profiles.get_profiles_root())
+    with pytest.raises(HiveError) as info:
+        work_skill.check(work_skill.target("work"))
+    assert f"{root} is a file, not a folder" in str(info.value)
+
+
+def test_skills_dir_is_a_file_names_it(claude_home):
+    blocker = _file_at(profiles.get_profiles_root() / "claude" / "work" / "skills")
+    with pytest.raises(HiveError) as info:
+        work_skill.install(work_skill.target("work", create_profile=True))
+    assert f"{blocker} is a file, not a folder" in str(info.value)
+
+
+def test_unmakeable_profile_dir_is_a_hive_error(claude_home, mocker):
+    mocker.patch.object(
+        profiles, "resolve_profile_env", side_effect=PermissionError(13, "denied")
+    )
+    with pytest.raises(HiveError, match="cannot create the profile dir .*denied"):
+        work_skill.skills_dir("work", create_profile=True)
+
+
+def test_broken_symlink_parent_is_named(claude_home, tmp_path):
+    link = _target(claude_home).parent
+    link.parent.mkdir()
+    os.symlink(tmp_path / "nowhere", link)
+    with pytest.raises(HiveError) as info:
+        work_skill.check(work_skill.target())
+    assert f"{link} is a broken symlink, not a folder" in str(info.value)
+
+
+def test_symlinked_parent_folder_is_fine(claude_home, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = _target(claude_home).parent
+    link.parent.mkdir()
+    os.symlink(real, link)
+    t = work_skill.target()
+    assert work_skill.check(t).state is State.MISSING
+    work_skill.install(t)
+    assert (real / "hive-workflow" / "SKILL.md").is_file()
+
+
+# --- leftovers of an interrupted install --------------------------------------
+
+
+def _interrupt_install(mocker, t: Path, *, after_move: bool) -> None:
+    """Run an install whose publish step (the second os.replace) gets Ctrl+C,
+    before or after it moves `new` into place."""
+    real = os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append((src, dst))
+        if len(calls) == 2:
+            if after_move:
+                real(src, dst)
+            raise KeyboardInterrupt
+        return real(src, dst)
+
+    patched = mocker.patch.object(work_skill.os, "replace", side_effect=flaky)
+    with pytest.raises(KeyboardInterrupt):
+        work_skill.install(t)
+    mocker.stop(patched)
+
+
+def _hive_copy(at: Path, text: str = "old\n") -> Path:
+    """A copy as hive writes it: a skill file and a marker with its digest."""
+    at.mkdir(parents=True)
+    (at / "SKILL.md").write_text(text)
+    marker = {"version": "0.1", "digest": work_skill_files.tree_digest(at)}
+    (at / work_skill.MARKER).write_text(json.dumps(marker))
+    return at
+
+
+def _leftover(t: Path, suffix: str = "abcd1234", text: str = "old\n") -> Path:
+    """What Ctrl+C between the two renames leaves: `old` and a staged `new`."""
+    staging = t.with_name(f".{t.name}.{suffix}")
+    _hive_copy(staging / "old", text)
+    _hive_copy(staging / "new", "new\n")
+    return staging
+
+
+def _hidden(t: Path) -> list[Path]:
+    return sorted(t.parent.glob(f".{t.name}.*"))
+
+
+def _files(root: Path) -> dict[str, str]:
+    """Every path under `root` and what it holds, links not followed."""
+    return {
+        str(p.relative_to(root)): (
+            os.readlink(p)
+            if p.is_symlink()
+            else p.read_text()
+            if p.is_file()
+            else "dir"
+        )
+        for p in root.rglob("*")
+    }
+
+
+def _recover(t: Path) -> list[tuple[Path, str]]:
+    return [(x.staging, x.action) for x in work_skill_files.recover(t)]
+
+
+def test_interrupt_before_publish_leaves_a_leftover(claude_home, fake_source, mocker):
+    t = work_skill.target()
+    work_skill.install(t)
+    _edit(fake_source)
+    _interrupt_install(mocker, t, after_move=False)
+    assert not t.exists()
+    (left,) = _hidden(t)
+    assert sorted(p.name for p in left.iterdir()) == ["new", "old"]
+
+
+def test_recover_restores_when_target_missing(claude_home, fake_source, mocker):
+    t = work_skill.target()
+    work_skill.install(t)
+    _edit(fake_source)
+    _interrupt_install(mocker, t, after_move=False)
+    (staging,) = _hidden(t)
+    (claude,) = work_skill.targets(["claude"])
+    assert list(work_skill.recover_many([claude])) == [
+        (claude, work_skill_files.Leftover(t, staging, "restored"))
+    ]
+    assert work_skill.check(t).state is State.STALE
+    assert _hidden(t) == []
+
+
+def test_recover_deletes_when_target_present(claude_home, fake_source, mocker):
+    t = work_skill.target()
+    work_skill.install(t)
+    _edit(fake_source)
+    _interrupt_install(mocker, t, after_move=True)
+    assert work_skill.check(t).state is State.CURRENT
+    (staging,) = _hidden(t)
+    (claude,) = work_skill.targets(["claude"])
+    assert list(work_skill.recover_many([claude])) == [
+        (claude, work_skill_files.Leftover(t, staging, "deleted"))
+    ]
+    assert _hidden(t) == []
+    assert work_skill.check(t).state is State.CURRENT
+
+
+def test_recover_with_nothing_left_is_a_no_op(claude_home):
+    t = work_skill.target()
+    assert list(work_skill_files.recover(t)) == []
+    work_skill.install(t)
+    assert list(work_skill_files.recover(t)) == []
+    assert work_skill.check(t).state is State.CURRENT
+
+
+def test_recover_failure_is_a_hive_error(claude_home, mocker):
+    t = work_skill.target()
+    staging = _leftover(t)
+    mocker.patch.object(
+        work_skill_files.os, "replace", side_effect=PermissionError(13, "denied")
+    )
+    with pytest.raises(HiveError, match="cannot clean up next to"):
+        list(work_skill.recover_many(work_skill.targets(["claude"])))
+    assert (staging / "old" / "SKILL.md").is_file()
+
+
+def test_restore_is_reported_when_the_cleanup_fails_and_retried(
+    claude_home, fake_source, mocker
+):
+    t = work_skill.target()
+    work_skill.install(t)
+    _edit(fake_source)
+    _interrupt_install(mocker, t, after_move=False)
+    (staging,) = _hidden(t)
+    ts = work_skill.targets(["claude"])
+    broken = mocker.patch.object(
+        work_skill_files.shutil, "rmtree", side_effect=PermissionError(13, "denied")
+    )
+    got = work_skill.recover_many(ts)
+    assert next(got)[1] == work_skill_files.Leftover(t, staging, "restored")
+    with pytest.raises(HiveError, match="cannot clean up next to"):
+        next(got)
+    assert work_skill.check(t).state is State.STALE
+    assert staging.is_dir()
+    mocker.stop(broken)
+    (again,) = list(work_skill.recover_many(ts))
+    assert again[1] == work_skill_files.Leftover(t, staging, "deleted")
+    assert _hidden(t) == []
+
+
+def test_half_deleted_copy_is_never_restored(claude_home, fake_source, mocker):
+    t = work_skill.target()
+    work_skill.install(t)
+    _edit(fake_source)
+    broken = mocker.patch.object(
+        work_skill_files.shutil, "rmtree", side_effect=KeyboardInterrupt
+    )
+    with pytest.raises(KeyboardInterrupt):
+        work_skill.install(t)  # published, then Ctrl+C in the cleanup
+    (staging,) = _hidden(t)
+    (staging / "old" / "SKILL.md").unlink()  # it got this far
+    mocker.stop(broken)
+    work_skill.remove(t)
+    assert _recover(t) == [(staging, "left")]
+    assert not t.exists() and staging.is_dir()
+
+
+def test_symlink_to_a_file_is_named_as_such(claude_home, tmp_path):
+    link = _target(claude_home).parent
+    link.parent.mkdir()
+    os.symlink(_file_at(tmp_path / "plain"), link)
+    with pytest.raises(HiveError) as info:
+        work_skill.check(work_skill.target())
+    assert f"{link} is a symlink to a file, not a folder" in str(info.value)
+
+
+def test_config_dir_with_a_trailing_space_is_kept(claude_home, monkeypatch, tmp_path):
+    spaced = tmp_path / "step "
+    spaced.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(spaced))
+    monkeypatch.setenv("COPILOT_HOME", str(spaced))
+    assert work_skill.skills_dir() == spaced / "skills"
+    assert work_skill.detect("claude")[0] and work_skill.detect("copilot")[0]
+
+
+def test_recover_restores_the_newest_and_deletes_the_rest(claude_home):
+    t = work_skill.target()
+    newer = _leftover(t, "aaaaaaaa", "newer\n")
+    older = _leftover(t, "bbbbbbbb", "older\n")
+    os.utime(newer, (2000, 2000))
+    os.utime(older, (1000, 1000))
+    assert _recover(t) == [(newer, "restored"), (older, "deleted")]
+    assert (t / "SKILL.md").read_text() == "newer\n"
+    assert _hidden(t) == []
+
+
+def test_recover_restores_an_edited_old_copy(claude_home):
+    # A restore loses nothing, so `old` needs no matching digest for it.
+    t = work_skill.target()
+    staging = _leftover(t)
+    (staging / "old" / "SKILL.md").write_text("my edit\n")
+    assert _recover(t) == [(staging, "restored")]
+    assert (t / "SKILL.md").read_text() == "my edit\n"
+    assert _hidden(t) == []
+
+
+def _plain_files(b: Path) -> None:
+    (b / "old").write_text("my old\n")
+    (b / "new").write_text("my new\n")
+
+
+def _edited_new_and_a_draft(b: Path) -> None:
+    # Copying the installed skill copies hive's marker with it.
+    (_hive_copy(b / "new") / "SKILL.md").write_text("my edit\n")
+    (b / "old").write_text("my draft\n")
+
+
+def _edited_old(b: Path) -> None:
+    (_hive_copy(b / "old") / "SKILL.md").write_text("my edit\n")
+
+
+def _file_added_to_new(b: Path) -> None:
+    _hive_copy(b / "old")
+    (_hive_copy(b / "new") / ".notes").write_text("mine\n")
+
+
+def _no_marker(b: Path) -> None:
+    for name in ("old", "new"):
+        (_hive_copy(b / name) / work_skill.MARKER).unlink()
+
+
+def _odd_marker(b: Path) -> None:
+    _hive_copy(b / "old")
+    (_hive_copy(b / "new") / work_skill.MARKER).write_text("[]")
+
+
+def _extra_entry(b: Path) -> None:
+    _hive_copy(b / "old")
+    _hive_copy(b / "new")
+    (b / "keep.txt").write_text("mine\n")
+
+
+def _nothing(b: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize(
+    "fill",
+    [
+        _plain_files,
+        _edited_new_and_a_draft,
+        _edited_old,
+        _file_added_to_new,
+        _no_marker,
+        _odd_marker,
+        _extra_entry,
+        _nothing,
+    ],
+)
+def test_recover_leaves_what_it_cannot_prove(claude_home, installed, fill):
+    t = work_skill.target()
+    if installed:
+        work_skill.install(t)
+    backup = t.with_name(f".{t.name}.20261223")
+    backup.mkdir(parents=True)
+    fill(backup)
+    before = _files(backup)
+    ts = work_skill.targets(["claude"])
+    assert [x.action for _t, x in work_skill.recover_many(ts)] == ["left"]
+    assert t.exists() == installed
+    list(work_skill.install_many(ts))
+    assert backup.is_dir() and _files(backup) == before
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize("where", ["trash", "old", "new", "old/link", "new/link"])
+def test_recover_refuses_any_symlink_inside(claude_home, tmp_path, installed, where):
+    outside = _hive_copy(tmp_path / "outside")
+    t = work_skill.target()
+    if installed:
+        work_skill.install(t)
+    staging = _leftover(t)
+    link = staging / where
+    if link.is_dir():
+        shutil.rmtree(link)
+    os.symlink(outside, link)
+    before, kept = _files(staging), _files(outside)
+    assert _recover(t) == [(staging, "left")]
+    assert _files(staging) == before and _files(outside) == kept
+    assert t.exists() == installed
+
+
+def test_recover_ignores_other_names_and_reports_a_linked_folder(claude_home, tmp_path):
+    t = work_skill.target()
+    bad_name = _leftover(t, "hive-tmp")
+    linked = tmp_path / "linked"
+    _hive_copy(linked / "old")
+    _hive_copy(linked / "new")
+    link = t.with_name(f".{t.name}.zzzz9999")
+    os.symlink(linked, link)
+    assert _recover(t) == [(link, "left")]
+    assert _hidden(t) == sorted([bad_name, link])
+    assert (linked / "old" / "SKILL.md").is_file()
+    assert not t.exists()
+
+
+def test_recover_leaves_an_unreadable_folder(claude_home):
+    t = work_skill.target()
+    staging = _leftover(t)
+    staging.chmod(0)
+    try:
+        assert _recover(t) == [(staging, "left")]
+    finally:
+        staging.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("var", "agent"), [("CLAUDE_CONFIG_DIR", "claude"), ("CODEX_HOME", "codex")]
+)
+def test_config_dir_of_an_unknown_user_is_a_hive_error(
+    claude_home, monkeypatch, var, agent
+):
+    monkeypatch.setenv(var, "~nonexistent_hive_user_34/config")
+    with pytest.raises(HiveError, match=f"{var}=~nonexistent_hive_user_34/config"):
+        work_skill.detect(agent)
+    if agent == "claude":
+        with pytest.raises(HiveError, match="cannot expand"):
+            work_skill.target()
+    assert "cannot expand" in work_skill.doctor_value((agent,))
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize("mode", [0, 0o444], ids=["no-access", "list-only"])
+def test_recover_leaves_a_folder_with_an_unreadable_part(claude_home, installed, mode):
+    t = work_skill.target()
+    if installed:
+        work_skill.install(t)
+    staging = _leftover(t)
+    private = staging / "old" / "private"
+    private.mkdir()
+    os.symlink(claude_home, private / "link")
+    before = _files(staging)
+    private.chmod(mode)
+    try:
+        assert _recover(t) == [(staging, "left")]
+    finally:
+        private.chmod(0o755)
+    assert _files(staging) == before
+    assert t.exists() == installed
+
+
+@pytest.mark.parametrize("part", ["old", "new"])
+def test_recover_leaves_a_marker_that_is_not_a_file(claude_home, part):
+    # Opening a FIFO would wait for a writer (the test timeout catches it).
+    t = work_skill.target()
+    work_skill.install(t)
+    staging = _leftover(t)
+    marker = staging / part / work_skill.MARKER
+    marker.unlink()
+    os.mkfifo(marker)
+    assert _recover(t) == [(staging, "left")]
+    assert marker.is_fifo()

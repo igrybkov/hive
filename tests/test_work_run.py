@@ -781,13 +781,91 @@ def test_missing_skill_is_a_startup_error_for_a_human(repo, monkeypatch):
     # Validation already rejects an unknown skill; this is the pre-launch
     # check, for a skill that went away after the run started.
     _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
-    monkeypatch.setattr(work_steps, "missing_skill", lambda env, p, a: "gone")
+    monkeypatch.setattr(work_steps, "missing_skill", lambda *a: "gone")
     agent = FakeAgent()
     report = _run(repo, agent)
     assert report.finished == "needs-human"
     assert agent.calls == []
     (a,) = report.artifacts
     assert (a.outcome, a.error_kind) == ("error", "startup")
+
+
+@pytest.mark.parametrize(
+    ("folder", "finished"), [("cfg", "done"), ("other", "needs-human")]
+)
+def test_prelaunch_skill_check_uses_the_steps_config_dir(
+    repo, tmp_path, folder, finished
+):
+    skill = tmp_path / "cfg" / "skills" / "only-cfg"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("x")
+    # Templated, so validation leaves the check to the launch.
+    value = f"{{{{ '{tmp_path / folder}' }}}}"
+    _flow(
+        repo,
+        "steps:\n  - name: a\n    agent: claude\n    prompt: /only-cfg\n"
+        f'    env: {{CLAUDE_CONFIG_DIR: "{value}"}}\n',
+    )
+    agent = FakeAgent()
+    assert _run(repo, agent).finished == finished
+    assert bool(agent.calls) == (finished == "done")
+
+
+def test_step_env_is_rendered_once_for_the_check_and_the_launch(repo, monkeypatch):
+    _flow(
+        repo,
+        "steps:\n  - name: a\n    agent: claude\n    prompt: x\n"
+        '    env: {CLAUDE_CONFIG_DIR: "/cfg/{{ range(100000) | random }}"}\n',
+    )
+    checked = []
+    real = work_steps.missing_skill
+
+    def spy(env, prompt, agent, step_env):
+        checked.append(step_env["CLAUDE_CONFIG_DIR"])
+        return real(env, prompt, agent, step_env)
+
+    monkeypatch.setattr(work_steps, "missing_skill", spy)
+    agent = FakeAgent()
+    assert _run(repo, agent).finished == "done"
+    assert [c["env"]["CLAUDE_CONFIG_DIR"] for c in agent.calls] == checked
+
+
+@pytest.mark.parametrize("prompt", ["/x", "/hive:hive-workflow", "do it"])
+def test_unexpandable_rendered_config_dir_is_a_startup_error(repo, prompt):
+    # Templated, so only the check before the launch can see it.
+    _flow(
+        repo,
+        f"steps:\n  - name: a\n    agent: claude\n    prompt: {prompt}\n"
+        "    env: {CLAUDE_CONFIG_DIR: \"{{ '~nonexistent_hive_user_34/c' }}\"}\n",
+    )
+    agent = FakeAgent()
+    report = _run(repo, agent)
+    assert report.finished == "needs-human"
+    assert agent.calls == []
+    (a,) = report.artifacts
+    assert (a.outcome, a.error_kind) == ("error", "startup")
+
+
+def test_unexpandable_shell_config_dir_stops_a_plugin_prompt(repo, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~nonexistent_hive_user_34/c")
+    _flow(repo, "steps:\n  - {name: a, agent: claude, prompt: /hive:x}\n")
+    agent = FakeAgent()
+    report = _run(repo, agent)
+    assert (report.finished, agent.calls) == ("needs-human", [])
+    assert report.artifacts[0].error_kind == "startup"
+
+
+def test_a_good_step_config_dir_wins_over_a_bad_shell_one(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~nonexistent_hive_user_34/c")
+    skill = tmp_path / "cfg" / "skills" / "only-cfg"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("x")
+    _flow(
+        repo,
+        "steps:\n  - name: a\n    agent: claude\n    prompt: /only-cfg\n"
+        f'    env: {{CLAUDE_CONFIG_DIR: "{tmp_path / "cfg"}"}}\n',
+    )
+    assert _run(repo, FakeAgent()).finished == "done"
 
 
 def test_usage_limit_pauses_that_agent_only(repo):

@@ -219,6 +219,8 @@ def clean_environment(tmp_path, short_tmp, monkeypatch):
         "ZELLIJ_SESSION_NAME",
         "TMUX",
         "TMUX_PANE",
+        # Moves the folders Claude skills are looked up in (work/skills.py).
+        "CLAUDE_CONFIG_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
 

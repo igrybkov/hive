@@ -1326,6 +1326,12 @@ one `hive run -p NAME` gives Claude). After a hive upgrade,
 `hive work skill status` and `hive doctor` say the copy is stale, and
 `hive work skill install` refreshes it. An older hand-made symlink to the
 skill is replaced the same way. `hive work skill remove` takes it out.
+If an install was interrupted, the next `hive work skill install` puts the
+previous copy back (or deletes the leftover when the new copy is in) and
+says so. A folder that hive cannot prove it made stays as it is, and the
+install names it. `hive work validate` looks for Claude skills in
+`$CLAUDE_CONFIG_DIR/skills` when it is set, in the step's `env:` or in
+your shell.
 
 By default `install`, `status` and `remove` cover every agent found on
 this machine: Claude Code (`$CLAUDE_CONFIG_DIR` or `~/.claude` exists),

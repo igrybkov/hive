@@ -23,7 +23,6 @@ so a copy from an older hive (stale) tells apart from one the user edited.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -37,11 +36,13 @@ from pathlib import Path
 from .. import __version__, config
 from ..agents import profiles
 from ..core.errors import HiveError
+from ..work import skills
+from . import work_skill_files
+from .work_skill_files import IGNORED, MARKER, Leftover
 
 NAME = "hive-workflow"
 SOURCE = Path(__file__).resolve().parent.parent / "work" / "plugin" / "skills" / NAME
-MARKER = ".hive-skill.json"
-CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
+CONFIG_DIR_ENV = skills.CLAUDE_CONFIG_ENV
 # Codex's system-wide config dir: one more sign Codex is on this machine.
 # Tests point it at a tmp path.
 SYSTEM_CODEX_DIR = Path("/etc/codex")
@@ -62,10 +63,6 @@ _CODEX_PROFILE = (
     "Codex reads personal skills only from ~/.agents/skills, "
     "so a profile cannot get its own copy; run codex without --profile"
 )
-# Names the digest and the copy skip: hive's marker and Finder/Python litter.
-# Any other file, hidden or not, counts, so a user's .notes marks the copy
-# modified instead of being deleted with a stale copy.
-_IGNORED = frozenset({MARKER, ".DS_Store", "__pycache__"})
 # The old README's `ln -s "$(hive work plugin-dir)/skills/hive-workflow" ...`.
 _LEGACY_SUFFIX = ("work", "plugin", "skills", NAME)
 INSTALL = "hive work skill install"
@@ -161,9 +158,9 @@ def detect(
     where hive looked, for a "not found" note."""
     env = os.environ if environ is None else environ
     var, default = _CONFIG_HOMES[agent]
-    value = env.get(var)
-    if value:
-        folder, where = Path(value).expanduser(), f"${var}={value}"
+    value = env.get(var, "")
+    if value.strip():  # blank is unset, as in claude_config_dir
+        folder, where = skills.expand_dir(var, value), f"${var}={value}"
     else:
         folder, where = (home or Path.home()) / default, f"~/{default}"
     found = folder.exists() or (agent == "codex" and SYSTEM_CODEX_DIR.exists())
@@ -208,11 +205,7 @@ def select(
 
 
 def _claude_default_dir(environ: Mapping[str, str] | None, home: Path | None) -> Path:
-    env = os.environ if environ is None else environ
-    value = env.get(CONFIG_DIR_ENV)
-    if value:
-        return Path(value).expanduser() / "skills"
-    return (home or Path.home()) / ".claude" / "skills"
+    return skills.claude_config_dir(environ, home) / "skills"
 
 
 def _shared_dir(home: Path | None) -> Path:
@@ -229,15 +222,18 @@ def _profile_dir(agent: str, profile: str, create_profile: bool) -> Path:
             f"(agents.configs.{agent}.profile.config_dir_env)"
         )
     key = cfg.profile.config_dir_env
+    folder = profiles.get_profiles_root() / agent / profile
     if create_profile:
-        overlay = profiles.resolve_profile_env(agent, profile)
+        work_skill_files.need_folder(folder)
+        with _fs_errors("create the profile dir for", folder):
+            overlay = profiles.resolve_profile_env(agent, profile)
     else:
         # The same overlay resolve_profile_env builds (extra_env may override
         # the dir), without creating or seeding the profile.
-        overlay = {key: str(profiles.get_profiles_root() / agent / profile)}
+        overlay = {key: str(folder)}
         overlay.update(cfg.profile.extra_env)
     # Both branches read the dir the same way, `~` included.
-    return Path(overlay[key]).expanduser() / "skills"
+    return skills.expand_dir(key, overlay[key]) / "skills"
 
 
 def skills_dir(
@@ -291,21 +287,6 @@ def target(profile: str | None = None, *, create_profile: bool = False) -> Path:
     return skills_dir(profile, create_profile=create_profile) / NAME
 
 
-def tree_digest(root: Path) -> str:
-    """sha256 over sorted relative paths and bytes; `_IGNORED` names skipped."""
-    h = hashlib.sha256()
-    files = sorted(
-        p
-        for p in root.rglob("*")
-        if p.is_file() and _IGNORED.isdisjoint(p.relative_to(root).parts)
-    )
-    for p in files:
-        rel = p.relative_to(root).as_posix()
-        h.update(rel.encode() + b"\0")
-        h.update(p.read_bytes() + b"\0")
-    return "sha256:" + h.hexdigest()
-
-
 def _check_link(t: Path) -> SkillStatus:
     link = os.readlink(t)
     alive = t.exists()
@@ -323,8 +304,8 @@ def _check_copy(t: Path) -> SkillStatus:
         version, digest = str(marker["version"]), str(marker["digest"])
     except OSError, ValueError, KeyError, TypeError:
         return SkillStatus(t, State.MODIFIED, "a copy with an unreadable marker")
-    now = tree_digest(t)
-    if now == tree_digest(SOURCE):
+    now = work_skill_files.tree_digest(t)
+    if now == work_skill_files.tree_digest(SOURCE):
         return SkillStatus(t, State.CURRENT, f"a copy from hive {version}", version)
     if now == digest:
         return SkillStatus(t, State.STALE, f"a copy from hive {version}", version)
@@ -353,14 +334,11 @@ def _fs_errors(verb: str, t: Path) -> Iterator[None]:
         raise HiveError(f"cannot {verb} {where}: {exc.strerror or exc}") from exc
 
 
-def _present(p: Path) -> bool:
-    return p.is_symlink() or p.exists()
-
-
 def _inspect(t: Path) -> SkillStatus:
     if t.is_symlink():  # before exists(): a broken link does not "exist"
         return _check_link(t)
     if not t.exists():
+        work_skill_files.need_folder(t.parent)
         return SkillStatus(t, State.MISSING, "not installed")
     if not t.is_dir():
         return SkillStatus(t, State.FOREIGN, "a file")
@@ -379,7 +357,7 @@ def _delete(p: Path) -> None:
 
 def _swap(new: Path, t: Path, old: Path) -> None:
     """Put `new` at `t`; the previous `t` waits at `old` until `new` is in."""
-    had = _present(t)
+    had = work_skill_files.present(t)
     if had:
         os.replace(t, old)  # a symlink moves as a link; nothing is followed
     try:
@@ -391,20 +369,23 @@ def _swap(new: Path, t: Path, old: Path) -> None:
 
 
 def _write_copy(t: Path) -> None:
+    work_skill_files.need_folder(t.parent)
     t.parent.mkdir(parents=True, exist_ok=True)
     # A fresh staging dir per call: never touch a sibling hive did not make.
-    staging = Path(tempfile.mkdtemp(prefix=f".{t.name}.", dir=t.parent))
+    prefix = work_skill_files.staging_prefix(t)
+    staging = Path(tempfile.mkdtemp(prefix=prefix, dir=t.parent))
     old = staging / "old"
     published = False
     try:
         new = staging / "new"
-        shutil.copytree(SOURCE, new, ignore=lambda _d, names: _IGNORED & set(names))
-        marker = {"version": __version__, "digest": tree_digest(new)}
+        shutil.copytree(SOURCE, new, ignore=lambda _d, names: IGNORED & set(names))
+        marker = {"version": __version__, "digest": work_skill_files.tree_digest(new)}
         (new / MARKER).write_text(json.dumps(marker, indent=2) + "\n")
         _swap(new, t, old)
         published = True
     except OSError as exc:
-        if _present(old):  # the rollback failed: say where the old copy is
+        # The rollback failed: say where the old copy is.
+        if work_skill_files.present(old):
             raise HiveError(
                 f"cannot install {t}: {exc.strerror or exc}",
                 hint=f"The previous install is kept at {old}",
@@ -412,8 +393,9 @@ def _write_copy(t: Path) -> None:
         raise
     finally:
         # Keep staging while it holds the only copy of the previous install
-        # (a failed rollback, or Ctrl+C between the two renames).
-        if published or not _present(old):
+        # (a failed rollback, or Ctrl+C between the two renames). The next
+        # install cleans it up: recover_many.
+        if published or not work_skill_files.present(old):
             shutil.rmtree(staging)  # unlinks a moved symlink, never follows it
 
 
@@ -470,6 +452,16 @@ def _refuse_unforced(ts: list[Target], verbs: tuple[str, str, str]) -> None:
             raise _refusal(s, verbs)
 
 
+def recover_many(ts: list[Target]) -> Iterator[tuple[Target, Leftover]]:
+    """Put back or delete what an interrupted install left next to each
+    target, or report a folder hive cannot prove it made. Finish this before
+    install_many, so its up-front --force check sees the restored copies."""
+    for t in ts:
+        with _fs_errors("clean up next to", t.path):
+            for left in work_skill_files.recover(t.path):
+                yield t, left
+
+
 def install_many(
     ts: list[Target], *, force: bool = False
 ) -> Iterator[tuple[Target, Installed]]:
@@ -516,12 +508,12 @@ def doctor_value(agents: tuple[str, ...] = DEFAULT_AGENTS) -> str:
     read. Pass agents that share one folder."""
     try:
         s = check(targets(agents)[0].path)
+        if s.state is State.MISSING:
+            return _doctor_missing(s, agents)
     except HiveError as exc:
         return f"error: {exc}"
     if s.state is State.CURRENT:
         return f"current ({s.target})"
-    if s.state is State.MISSING:
-        return _doctor_missing(s, agents)
     return f"{s.state}: {s.detail}; fix: {fix_command(s, agents=agents)}"
 
 

@@ -134,7 +134,7 @@ def test_install_into_a_file_prints_an_error(
     result = cli_runner.invoke(app, ["work", "skill", "install"])
     assert result.exit_code == 1
     assert result.exception is None
-    assert "cannot install" in result.output
+    assert "is a file, not a folder" in result.output
 
 
 # --- --agent ------------------------------------------------------------------
@@ -358,3 +358,115 @@ def test_unknown_agent_is_rejected(cli_runner, claude_home):
     result = _run(cli_runner, "install", "--agent", "gemini")
     assert result.exit_code != 0
     assert not (claude_home / ".claude" / "skills").exists()
+
+
+# --- a file where the profiles folder should be --------------------------------
+
+
+@pytest.mark.parametrize("command", ["install", "status", "remove"])
+def test_profile_under_a_file_prints_an_error(cli_runner, claude_home, command):
+    root = profiles.get_profiles_root()
+    root.parent.mkdir(parents=True, exist_ok=True)
+    root.write_text("x")
+    result = _run(cli_runner, command, "--agent", "claude", "-p", "work")
+    assert result.exit_code == 1
+    assert result.exception is None
+    assert f"{root} is a file, not a folder" in result.output
+    assert "--agent claude" not in result.output  # no hint with flags glued on
+    assert "missing:" not in result.output
+    assert root.read_text() == "x"
+
+
+# --- leftovers of an interrupted install ----------------------------------------
+
+
+def _set_aside(t, *, published=False):
+    """Move the copy at `t` into a staging dir, as Ctrl+C mid-swap leaves it:
+    the staged new copy is still there unless it was `published`."""
+    staging = t.with_name(f".{t.name}.abcd1234")
+    staging.mkdir()
+    if not published:
+        work_skill.install(staging / "new")
+    os.replace(t, staging / "old")
+    return staging
+
+
+def _restored(t, staging):
+    return f"Restored the copy an interrupted install left in {staging} to {t}.\n"
+
+
+def test_install_after_interrupt_restores_and_says_so(
+    cli_runner, claude_home, monkeypatch, tmp_path
+):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    src = tmp_path / "pkg" / "work" / "plugin" / "skills" / "hive-workflow"
+    shutil.copytree(work_skill.SOURCE, src)
+    (src / "SKILL.md").write_text("new\n")
+    monkeypatch.setattr(work_skill, "SOURCE", src)
+    staging = _set_aside(t)
+    result = _run(cli_runner, "install", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith(
+        _restored(t, staging) + f"Updated /hive-workflow at {t}"
+    )
+    assert (t / "SKILL.md").read_text() == "new\n"
+    assert [p.name for p in t.parent.iterdir()] == [t.name]
+
+
+def test_restored_edited_copy_still_needs_force(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    (t / "SKILL.md").write_text("edited\n")
+    staging = _set_aside(t)
+    result = _run(cli_runner, "install", "--agent", "claude")
+    assert result.exit_code == 1
+    assert _restored(t, staging) in result.output
+    assert "not replacing it" in result.output
+    assert "hive work skill install --force --agent claude" in result.output
+    assert (t / "SKILL.md").read_text() == "edited\n"
+
+
+def test_restored_edited_copy_blocks_other_targets(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    (t / "SKILL.md").write_text("edited\n")
+    staging = _set_aside(t)
+    result = _run(cli_runner, "install", "--agent", "all")
+    assert result.exit_code == 1
+    assert "claude: " + _restored(t, staging) in result.output
+    assert not _shared(claude_home).exists()
+
+
+def test_install_after_interrupt_with_copy_in_place_deletes_and_says_so(
+    cli_runner, claude_home
+):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _set_aside(t, published=True)
+    shutil.copytree(staging / "old", t)
+    result = _run(cli_runner, "install", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"Deleted {staging}, left by an interrupted install.\n"
+        f"/hive-workflow is already installed and current at {t}. Nothing changed.\n"
+    )
+    assert not staging.exists()
+
+
+def test_install_leaves_an_unproven_folder_and_says_so(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    backup = t.with_name(f".{t.name}.20261223")
+    shutil.copytree(t, backup / "new")
+    (backup / "new" / "SKILL.md").write_text("my edit\n")
+    (backup / "old").write_text("my draft\n")
+    result = _run(cli_runner, "install", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"Left {backup} alone: hive cannot prove that an interrupted install "
+        "made it.\n"
+        f"/hive-workflow is already installed and current at {t}. Nothing changed.\n"
+    )
+    assert (backup / "new" / "SKILL.md").read_text() == "my edit\n"
+    assert (backup / "old").read_text() == "my draft\n"

@@ -31,6 +31,7 @@ from ..agents.runner import (
 )
 from ..core import proc
 from ..core.cancel import Cancel, CancelGroup
+from ..core.errors import HiveError
 from ..work import skills, templates
 from ..work.artifacts import STOPPED, Artifact, ArtifactMeta, Finding, Outcome
 from ..work.common import parse_duration
@@ -137,7 +138,13 @@ def _prompt_text(env: StepEnv, step: Any) -> str:
     return (env.workflow_folder / step.prompt_file).read_text(encoding="utf-8")
 
 
-def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
+def build_prompt(
+    env: StepEnv,
+    run: RunStep,
+    agent: str,
+    ctx: dict,
+    step_env: Mapping[str, str] | None = None,
+) -> str:
     preamble = _render(env, _preamble(env), ctx)
     prompt = _render(env, _prompt_text(env, run.step), ctx)
     if skills.slash_name(prompt):
@@ -146,6 +153,7 @@ def build_prompt(env: StepEnv, run: RunStep, agent: str, ctx: dict) -> str:
             workflow_dir=env.workflow_folder,
             repo_root=env.worktree,
             home=Path.home(),
+            environ={**os.environ, **(step_env or {})},
         )
         # A slash command only expands at the very start of the prompt.
         return f"{skills.translate_slash(prompt, agent, dirs).rstrip()}\n\n{preamble}"
@@ -237,15 +245,29 @@ def _prepare_worktree(env: StepEnv, agent: str) -> None:
         _link_codex_skills(env)
 
 
-def missing_skill(env: StepEnv, prompt: str, agent: str) -> str | None:
-    """The `/name` a prompt starts with, when the agent cannot see it."""
+def missing_skill(
+    env: StepEnv, prompt: str, agent: str, step_env: dict[str, str]
+) -> str | None:
+    """Why the agent cannot run the `/name` a prompt starts with, or None.
+    `step_env` (the step's rendered `env:`) wins over hive's environment. A
+    CLAUDE_CONFIG_DIR the step sets must expand even without a `/name`."""
     name = skills.slash_name(prompt)
-    if not name:
+    if not name and skills.CLAUDE_CONFIG_ENV not in step_env:
         return None
-    seen = skills.resolves(
-        name, agent, workflow_dir=env.workflow_folder, repo_root=env.worktree
-    )
-    return None if seen else name
+    environ = {**os.environ, **step_env}
+    try:
+        if agent == "claude":  # before resolves(), which passes plugin names
+            skills.claude_config_dir(environ)
+        seen = not name or skills.resolves(
+            name,
+            agent,
+            workflow_dir=env.workflow_folder,
+            repo_root=env.worktree,
+            environ=environ,
+        )
+    except HiveError as exc:  # a CLAUDE_CONFIG_DIR that does not expand
+        return str(exc).rstrip(".")
+    return None if seen else f"Skill `/{name}` is not visible to {agent}"
 
 
 def _meta(env: StepEnv, run: RunStep, outcome: Outcome, **kw: Any) -> ArtifactMeta:
@@ -339,13 +361,8 @@ def init_check(required_skill: str | None) -> Callable[[AgentEvent], None]:
     return check
 
 
-def _skill_missing_artifact(
-    env: StepEnv, run: RunStep, agent: str, name: str
-) -> Artifact:
-    body = (
-        f"## Summary\n\nSkill `/{name}` is not visible to {agent}. "
-        "The step did not start.\n"
-    )
+def _not_started_artifact(env: StepEnv, run: RunStep, agent: str, why: str) -> Artifact:
+    body = f"## Summary\n\n{why}. The step did not start.\n"
     meta = _meta(env, run, "error", agent=agent, error_kind="startup")
     return Artifact(meta=meta, body=body)
 
@@ -356,16 +373,22 @@ def last_message_path(worktree: Path, step: str, round_: int, attempt: int) -> P
     return worktree / ".work" / "last-message" / f"{name}.{round_}-{attempt}.txt"
 
 
+def _step_env(env: StepEnv, run: RunStep, ctx: dict) -> dict[str, str]:
+    return {k: _render(env, v, ctx) for k, v in getattr(run.step, "env", {}).items()}
+
+
 def _request(
-    env: StepEnv, run: RunStep, runner: AgentRunner, prompt: str, ctx: dict, vars_: dict
+    env: StepEnv,
+    run: RunStep,
+    runner: AgentRunner,
+    prompt: str,
+    step_env: dict[str, str],
+    vars_: dict,
 ) -> StepRequest:
     outbox = outbox_path(env.worktree, run.path, run.round, run.attempt)
     outbox.unlink(missing_ok=True)
     last = last_message_path(env.worktree, run.path, run.round, run.attempt)
     last.parent.mkdir(parents=True, exist_ok=True)
-    step_env = {
-        k: _render(env, v, ctx) for k, v in getattr(run.step, "env", {}).items()
-    }
     allowed = clean_env(
         os.environ,
         runner.env_allow,
@@ -457,11 +480,13 @@ def run_agent(env: StepEnv, run: RunStep) -> tuple[Artifact, str | None]:
     runner = env.runners[agent]
     ctx = step_context(env, run, vars_)
     rendered = _render(env, _prompt_text(env, run.step), ctx)
-    missing = missing_skill(env, rendered, agent)
-    if missing:
-        return _skill_missing_artifact(env, run, agent, missing), None
-    prompt = build_prompt(env, run, agent, ctx)
-    req = _request(env, run, runner, prompt, ctx, vars_)
+    # Rendered once: a second render may differ (a random filter, an include).
+    step_env = _step_env(env, run, ctx)
+    problem = missing_skill(env, rendered, agent, step_env)
+    if problem:
+        return _not_started_artifact(env, run, agent, problem), None
+    prompt = build_prompt(env, run, agent, ctx, step_env)
+    req = _request(env, run, runner, prompt, step_env, vars_)
     _prepare_worktree(env, agent)
     check = init_check(_required_skill(rendered))
     argv, resumed = work_sessions.agent_argv(env, run, runner, req)
