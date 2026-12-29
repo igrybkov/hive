@@ -11,9 +11,9 @@ frontmatter `status:`) is the truth; the records say how it got there:
   platform state differs from the last record's target.
 - `check`: a startup check failed before the state ran, or hive could not
   commit a visit's work; it went to needs-human, and its visit is not over.
-  It also leaves by `check` when its steps ran out of tries on usage limits
-  only. A rerun takes such a ticket (or one with held work) back to that
-  visit by `check` too.
+  It also leaves by `check` when its steps ran out of tries on usage or
+  rate limits only. A rerun takes such a ticket (or one with held work) back
+  to that visit by `check` too.
 
 A visit is one run of a state's pipeline, keyed `<state>@<visit>/` in the
 store. Entering a state opens a new visit when its last visit ended with an

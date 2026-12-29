@@ -465,7 +465,8 @@ def _stderr_section(log: str) -> str:
 
 def _iso(epoch: float | None, now: float) -> str | None:
     # A reset time that is not in the future would never be waited for: store
-    # none, so the limit gets a guessed wait (engine.LIMIT_GUESSES of them).
+    # none, so a usage limit gets a guessed wait (engine.LIMIT_GUESSES of
+    # them) and a rate limit the error backoff.
     if epoch is None or epoch <= now:
         return None
     stamp = datetime.fromtimestamp(epoch, UTC).replace(microsecond=0)

@@ -101,9 +101,17 @@ CLAUDE_LIMITS = [
     "You've hit your monthly spend limit \u00b7 /usage-credits to raise it",
     "spend limit reached \u00b7 resets Jan 2 at 5am",
     "Usage limit reached",
+    # Names both: the usage limit wins.
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error",'
+    '"message":"You have reached your monthly spend limit"}}',
+]
+CLAUDE_RATE_LIMITS = [
     'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}',
     "API Error: rate limit exceeded",
     "Rate limit hit: 40000 input tokens per minute",  # names tokens, still a limit
+    "You've hit your rate limit",
+    "You've been rate-limited",
+    "Server is temporarily limiting requests (not your usage limit)",
 ]
 CLAUDE_NOT_LIMITS = [
     "Context limit reached \u00b7 /compact to continue",
@@ -118,7 +126,7 @@ CLAUDE_NOT_LIMITS = [
     "You've hit your file size limit",
     "You've hit your upload size limit for images",
     "Budget limit reached ($5.00)",
-    "Server is temporarily limiting requests (not your usage limit)",
+    "could not generate a rate table",
     "crashed; resets 11pm (UTC)",
 ]
 COPILOT_LIMITS = [
@@ -128,6 +136,16 @@ COPILOT_LIMITS = [
         None,
     ),
     ("No remaining quota for premium requests", None),
+    ("You have reached your usage limit for this month.", None),
+    ("Request failed", "quota"),  # errorType decides, the text says nothing
+    # Text and errorType disagree: the usage limit wins.
+    ("No remaining quota for premium requests", "rate_limit"),
+    ("You've exceeded your monthly quota", "rate_limit"),
+    ("You've exceeded your monthly quota.", "rate_limit"),  # not a file name
+    ("You've used your quota. Upgrade your plan.", None),
+    ("Rate limit exceeded", "quota"),
+]
+COPILOT_RATE_LIMITS = [
     (
         "Sorry, you've hit a rate limit that restricts the number of Copilot "
         "model requests you can make within a specific time period.",
@@ -135,8 +153,13 @@ COPILOT_LIMITS = [
     ),
     ("You've been rate limited on the current model.", None),
     ("Rate limit exceeded", None),
-    ("You have reached your usage limit for this month.", None),
-    ("Request failed", "quota"),  # errorType decides, the text says nothing
+    ("You've hit your session rate limit.", None),
+    ("You've reached your weekly rate limit.", None),
+    (
+        "Copilot received too many requests from your account in a short time,"
+        " across all of your sessions.",
+        None,
+    ),
     ("Request failed", "rate_limit"),
 ]
 COPILOT_NOT_LIMITS = [
@@ -310,6 +333,18 @@ class TestClaude:
         (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
         assert event.failed and event.error_kind == "usage_limit"
 
+    @pytest.mark.parametrize("text", CLAUDE_RATE_LIMITS)
+    def test_rate_limit_phrases(self, text):
+        (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
+        assert event.failed and event.error_kind == "rate_limit"
+        assert event.retry_at is None
+
+    def test_rate_limit_keeps_its_reset_time(self):
+        text = "Rate limit reached \u00b7 resets 11pm (UTC)"
+        (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
+        assert event.error_kind == "rate_limit"
+        assert 0 < event.retry_at - time.time() <= 86400
+
     @pytest.mark.parametrize("text", CLAUDE_NOT_LIMITS)
     def test_other_limits_are_plain_errors(self, text):
         (event,) = RUNNERS["claude"].parse_line(claude_failure(text))
@@ -428,6 +463,11 @@ class TestCopilot:
     def test_usage_limit_phrases(self, text, error_type):
         (event,) = RUNNERS["copilot"].parse_line(copilot_error(text, error_type))
         assert event.failed and event.error_kind == "usage_limit"
+
+    @pytest.mark.parametrize(("text", "error_type"), COPILOT_RATE_LIMITS)
+    def test_rate_limit_phrases(self, text, error_type):
+        (event,) = RUNNERS["copilot"].parse_line(copilot_error(text, error_type))
+        assert event.failed and event.error_kind == "rate_limit"
 
     @pytest.mark.parametrize(("text", "error_type"), COPILOT_NOT_LIMITS)
     def test_other_limits_are_cli_errors(self, text, error_type):

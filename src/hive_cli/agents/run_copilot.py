@@ -21,15 +21,19 @@ from .runner import AgentEvent, StepRequest
 ALLOW = ("shell(hive:*)",)
 DENY = ("shell(git push)",)
 
-# session.error errorType values that mean an account limit.
-_LIMIT_TYPES = ("quota", "rate_limit")
-# The same limits by their text, for events with no errorType or another one:
-# "Quota exceeded", "No remaining quota for premium requests", "you've hit a
-# rate limit". Never a bare "limit" ("prompt token count of N exceeds the
-# limit of M") or a full disk ("disk quota exceeded").
+# session.error errorType values that name an account limit.
+_USAGE_TYPE = "quota"
+_RATE_TYPE = "rate_limit"
+# The same limits by their text, for events with no errorType or another one.
+# Usage: "Quota exceeded", "No remaining quota for premium requests", "usage
+# limit". Never a full disk ("disk quota exceeded") or a quota.json.
 _USAGE_LIMIT = re.compile(
-    r"\brate[ _-]?limit|(?<!disk )(?<![/\\.])\bquota\b(?![./\\])|\busage limit\b", re.I
+    r"(?<!disk )(?<![/\\.])\bquota\b(?!\.\w|[/\\])|\busage limit\b", re.I
 )
+# Rate: "you've hit a rate limit", "rate limited", "You've reached your weekly
+# rate limit", "Copilot received too many requests". Never a bare "limit"
+# ("prompt token count of N exceeds the limit of M").
+_RATE_LIMIT = re.compile(r"\brate[ _-]?limit|\btoo many requests\b", re.I)
 
 TOKEN_VAR = "COPILOT_GITHUB_TOKEN"
 # A fine-grained PAT. Only one with the single "Copilot Requests" permission
@@ -131,10 +135,19 @@ def _tool(kind: str, data: dict) -> list[AgentEvent]:
     return [AgentEvent("tool", _text(data) or kind)]
 
 
+def _limit_kind(error_type: object, text: str) -> str:
+    """usage_limit, rate_limit or cli. errorType and text count the same; a
+    usage limit wins over a rate limit."""
+    if error_type == _USAGE_TYPE or _USAGE_LIMIT.search(text):
+        return "usage_limit"
+    if error_type == _RATE_TYPE or _RATE_LIMIT.search(text):
+        return "rate_limit"
+    return "cli"
+
+
 def _error(kind: str, data: dict) -> list[AgentEvent]:
     text = _text(data) or "copilot session error"
-    limit = data.get("errorType") in _LIMIT_TYPES or _USAGE_LIMIT.search(text)
-    error_kind = "usage_limit" if limit else "cli"
+    error_kind = _limit_kind(data.get("errorType"), text)
     return [AgentEvent("error", text, failed=True, error_kind=error_kind)]
 
 

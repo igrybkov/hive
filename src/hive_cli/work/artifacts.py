@@ -82,7 +82,7 @@ class StateMove(BaseModel):
     to: str
     visit: int = Field(ge=1)
     # check: a startup check failed before the state ran, or its work could
-    # not be committed, or its steps ran out of tries on usage limits only
+    # not be committed, or its steps ran out of tries on usage/rate limits only
     # (and the rerun that takes it back); its visit goes on.
     by: Literal["start", "agent", "human", "check"]
     capped: bool = False
@@ -109,7 +109,7 @@ class ArtifactMeta(BaseModel):
     host: str | None = None
     exit_code: int | None = None
     # error only: why (usage_limit, rate_limit, timeout, startup, bad_flag,
-    # commit, stopped), and when an agent's usage limit resets (ISO 8601, UTC).
+    # commit, stopped), and when an agent's limit resets (ISO 8601, UTC).
     error_kind: str | None = None
     retry_at: str | None = None
     # error_kind COMMIT only: the step's own outcome, kept until hive commits.

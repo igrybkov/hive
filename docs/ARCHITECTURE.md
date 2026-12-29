@@ -150,7 +150,7 @@ hive_cli/
                          other visits
             work_states_board.py a states ticket on a platform board: who moved it (writers only), fired signals, one
                          comment per state change, question comments; no-ops for local tickets
-            work_limits.py usage limits: which steps may start now, and when a reset is past the wait cap; the guessed waits for a limit with no reset time, spread over the cap
+            work_limits.py usage and rate limits: which steps may start now, and when a reset is past the wait cap; the guessed waits for a usage limit with no reset time, spread over the cap
             work_dismiss.py dismissal records (`<step>/<round>-<attempt>.<id hash>.dismissed.json`, then `.2.undismissed.json`, `.3.dismissed.json`: write-once, the highest number wins): read, list, write and delete locally, sync_local (a forge mirror's records match the PR)
             work_github_dismiss.py dismissals on the forge store (needs work.forge_reports.reviews): ForgeDismissals (the open PR's resolved finding threads, read once per head; dismiss = reply + resolve, undismiss = unresolve), open_store for `hive work dismiss|undismiss`
             work_ops.py  `hive work done|ask|findings|show|status|dismiss|undismiss` (done/ask write the worktree outbox, never the store;

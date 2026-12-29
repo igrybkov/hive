@@ -126,7 +126,7 @@ class AgentEvent:
     session_id: str | None = None
     failed: bool = False
     error_kind: str | None = None  # usage_limit | rate_limit | cli | startup
-    retry_at: float | None = None  # usage limit: when it resets (epoch s)
+    retry_at: float | None = None  # usage or rate limit: its reset (epoch s)
     cost_usd: float | None = None
     premium_requests: float | None = None
     tokens: Mapping[str, int] = field(default_factory=dict)

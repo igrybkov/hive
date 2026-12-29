@@ -26,7 +26,7 @@ session that step had in the state's previous visit (same agent). If that
 try errors (the agent no longer has the session), the retry starts fresh.
 
 A rerun of a ticket hive put in needs-human goes back to that visit when
-the visit stopped on usage limits only, or holds uncommitted work
+the visit stopped on usage or rate limits only, or holds uncommitted work
 (work/rerun.py); `--from` runs in the ticket's state, or the one a
 needs-human ticket came from. `hive work fix` hands the PR's review threads
 to the first visit the run runs (`threads`).
@@ -311,7 +311,7 @@ def _checked_target(d: Drive, moves: int) -> tuple[str, int] | None:
 def _back_why(d: Drive) -> tuple[str, int, str] | None:
     """(state, visit, why) a plain rerun takes a needs-human ticket back
     to: a visit hive left with work a failed commit left staged, or one
-    that stopped on usage limits only."""
+    that stopped on usage or rate limits only."""
     ledger = _ledger(d)
     back = rerun.came_from(d.model, ledger)
     visit = ledger.visit_of(back) if back else None
@@ -448,7 +448,7 @@ def _visit_move(d: Drive, approved: list[str]) -> tuple[states.Transition, str] 
     if work_publish.held_back(items, pipeline) or rerun.limit_stopped(
         pipeline, [a.meta for a in items], d.opts.error_retries
     ):
-        # Work hive could not commit, or steps out of tries on usage limits
+        # Work hive could not commit, or steps out of tries on limits
         # only: the visit goes on when it is back (_rerun_back), and the next
         # run commits held work first (moving back must not open a visit
         # that runs the agent again).

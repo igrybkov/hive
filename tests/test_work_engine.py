@@ -743,6 +743,14 @@ def _tries(*outcomes, **extra):
             _tries("error", error_kind="usage_limit", retry_at="2026-01-01T00:00:00Z"),
             0.0,
         ),
+        # A rate limit is a plain error: the short waits, never the guess.
+        (_tries("error", error_kind="rate_limit"), 30.0),
+        (_tries("error", "error", error_kind="rate_limit"), 120.0),
+        (_tries("error", "error", "error", error_kind="rate_limit"), 300.0),
+        (
+            _tries("error", error_kind="rate_limit", retry_at="2026-01-01T00:00:00Z"),
+            0.0,
+        ),
     ],
 )
 def test_backoff(tries, wait):
@@ -800,10 +808,33 @@ def test_limit_guesses_spread_the_default_cap():
             False,
         ),
         (_tries("error", "pass", error_kind="usage_limit"), False),
+        (_tries("error", error_kind="rate_limit"), False),
     ],
 )
 def test_unknown_limit(tries, unknown):
     assert _engine.unknown_limit([("s", 1)], tries) is unknown
+
+
+@pytest.mark.parametrize(
+    ("kind", "retry_at", "paused"),
+    [
+        ("usage_limit", "1970-01-12T14:00:00Z", True),
+        ("rate_limit", "1970-01-12T14:00:00Z", True),
+        ("usage_limit", None, False),
+        ("rate_limit", None, False),
+    ],
+)
+def test_agent_pauses_for_any_limit_with_a_reset_time(kind, retry_at, paused):
+    m = meta("s", 1, 1, "error").model_copy(
+        update={"error_kind": kind, "retry_at": retry_at, "agent": "claude"}
+    )
+    assert ("claude" in _engine.agent_pauses([m], now=0.0)) is paused
+
+
+def test_rate_limits_without_reset_time_use_error_retries():
+    tries = _tries(*["error"] * 4, error_kind="rate_limit")
+    assert _engine.out_of_tries(tries[:3], 3) is None
+    assert _engine.out_of_tries(tries, 3) == "still failing with errors after 4 tries"
 
 
 def test_a_commit_error_stops_for_a_human_and_is_not_retried():

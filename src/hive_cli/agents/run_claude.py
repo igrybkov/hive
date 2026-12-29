@@ -28,25 +28,31 @@ _RESETS = re.compile(
 )
 # Usage-limit failures Claude Code prints: "Claude usage limit reached",
 # "You've hit your 5-hour limit", "You've hit your limit", "monthly spend
-# limit", an API rate_limit_error. Never a bare "limit": "Context limit
-# reached" and "Budget limit reached" are plain errors.
+# limit". Never a bare "limit": "Context limit reached" and "Budget limit
+# reached" are plain errors.
 _USAGE_LIMIT = re.compile(
-    r"\b(?:usage|rate|spend|session|weekly|daily|monthly)[ _-]limit"
+    r"\b(?:usage|spend|session|weekly|daily|monthly)[ _-]limit"
     r"|\b\d+-hour limit"
     r"|\bhit your "
-    r"(?:(?!context|token|length|input|output|prompt|budget|file|size|upload|image)"
-    r"[\w'\u2019-]+ ){0,3}limit\b",
+    r"(?:(?!context|token|length|input|output|prompt|budget|file|size|upload|image"
+    r"|rate)[\w'\u2019-]+ ){0,3}limit\b",
     re.I,
 )
+# Rate limits: "rate limit exceeded", an API 429 rate_limit_error, "rate
+# limited", "Server is temporarily limiting requests".
+_RATE_LIMIT = re.compile(r"\brate[ _-]?limit|\blimiting requests\b", re.I)
 # "Server is temporarily limiting requests (not your usage limit)".
 _NOT_USAGE_LIMIT = re.compile(r"\bnot your usage limit\b", re.I)
 
 
-def is_usage_limit(text: str) -> bool:
-    """Does a failed result's text say the account hit a usage or rate
-    limit? Context, token, length, budget
-    and file size limits are not."""
-    return bool(_USAGE_LIMIT.search(text)) and not _NOT_USAGE_LIMIT.search(text)
+def limit_kind(text: str) -> str | None:
+    """The limit a failed result's text names: "usage_limit" (usage, spend,
+    session, N-hour limits), "rate_limit", or None. A usage limit wins when
+    the text names both. Context, token, length, budget and file size limits
+    are None."""
+    if _USAGE_LIMIT.search(_NOT_USAGE_LIMIT.sub("", text)):
+        return "usage_limit"
+    return "rate_limit" if _RATE_LIMIT.search(text) else None
 
 
 def project_slug(cwd: Path) -> str:
@@ -131,7 +137,7 @@ class ClaudeRunner:
         if kind == "result":
             text = event.get("result") or ""
             failed = bool(event.get("is_error")) or event.get("subtype") != "success"
-            limit = "usage_limit" if failed and is_usage_limit(text) else None
+            limit = limit_kind(text) if failed else None
             return [
                 AgentEvent(
                     "result",
@@ -149,8 +155,8 @@ class ClaudeRunner:
 def clock_reset(
     text: str, now: float | None = None, local: tzinfo | None = None
 ) -> float | None:
-    """When a Claude usage limit resets, as epoch seconds; None when the text
-    names no time hive can read. Forms: "limit reached|<epoch>", "resets
+    """When a Claude usage or rate limit resets, as epoch seconds; None when
+    the text names no time hive can read. Forms: "limit reached|<epoch>", "resets
     11pm", "Resets at 5pm", "resets 11:30pm (America/Chicago)", "resets Dec
     16, 5am (Europe/London)". A clock time is its next occurrence after
     `now`; no zone means `local` (default: this host's zone); an unknown

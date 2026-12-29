@@ -1,11 +1,12 @@
-"""Usage limits in a `hive work` run: which steps may start now, and when
-waiting for a limit's reset is past the cap.
+"""Usage and rate limits in a `hive work` run: which steps may start now, and
+when waiting for a limit's reset is past the cap.
 
-A usage limit belongs to the account, so a step that hit one pauses every
-step of that agent until the reset (`engine.agent_pauses`). A limit that
-named no reset time does not use error retries: it has engine.LIMIT_GUESSES
-guessed waits, each engine.LIMIT_WAIT or the wait cap / LIMIT_GUESSES,
-whichever is shorter (`backoff`).
+A usage or rate limit belongs to the account, so one with a reset time pauses
+every step of that agent until the reset (`engine.agent_pauses`). With no
+reset time the two differ. A rate limit clears soon: it is an error, with
+error retries and engine.BACKOFF. A usage limit does not use error retries:
+it has engine.LIMIT_GUESSES guessed waits, each engine.LIMIT_WAIT or the wait
+cap / LIMIT_GUESSES, whichever is shorter (`backoff`).
 """
 
 from __future__ import annotations
@@ -51,17 +52,17 @@ def past_cap(wait: float, now: float, limit: float | None) -> engine.Next | None
         return None
     return engine.Next(
         finished="needs-human",
-        reason=f"usage limit resets at {at(now, wait)}, past the wait cap",
+        reason=f"usage or rate limit resets at {at(now, wait)}, past the wait cap",
     )
 
 
 def wait_for_limit(wait: float, beat, opts, sleep) -> engine.Next | None:
-    """Sleep until a usage limit resets, keeping the claim alive; a reset
-    past the cap stops the run for a human instead. `sleep(opts, seconds)`
+    """Sleep until a usage or rate limit resets, keeping the claim alive; a
+    reset past the cap stops the run for a human instead. `sleep(opts, seconds)`
     is the run's own sleep (it wakes on a stop)."""
     stop = past_cap(wait, opts.clock(), opts.max_limit_wait)
     if stop is None:
-        opts.progress(f"usage limit: waiting until {at(opts.clock(), wait)}")
+        opts.progress(f"usage or rate limit: waiting until {at(opts.clock(), wait)}")
         with beat:
             sleep(opts, wait)
     return stop
