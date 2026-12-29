@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from hive_cli.agents.profiles import (
+    check_profile_dir,
     create_profile,
     ensure_gemini_hooks,
     get_profiles_root,
@@ -14,6 +17,7 @@ from hive_cli.agents.profiles import (
     resolve_profile_env,
 )
 from hive_cli.config import reset_settings
+from hive_cli.core.errors import HiveError
 from hive_cli.hooks.templates import gemini_settings
 
 # ---------------------------------------------------------------------------
@@ -223,6 +227,75 @@ class TestListProfiles:
         with patch("hive_cli.config.loader.find_config_files", return_value=[]):
             result = list_profiles("claude")
         assert result == ["work"]
+
+
+# ---------------------------------------------------------------------------
+# a file or a broken symlink where a profile folder is needed
+# ---------------------------------------------------------------------------
+
+
+class TestBlockedProfileDir:
+    """A blocked profile folder is a HiveError that names the blocker."""
+
+    @pytest.fixture(autouse=True)
+    def _tmp_home(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        reset_settings()
+        with patch("hive_cli.config.loader.find_config_files", return_value=[]):
+            yield
+        reset_settings()
+
+    @staticmethod
+    def _file_at(path: Path) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+        return path
+
+    @staticmethod
+    def _message(root: Path) -> str:
+        return (
+            f"{root} is a file, not a folder: hive needs a folder there to hold "
+            f"{root / 'claude' / 'work'}. Move or delete it, then run the "
+            "command again."
+        )
+
+    @pytest.mark.parametrize(
+        "call", [resolve_profile_env, check_profile_dir, create_profile]
+    )
+    def test_root_is_a_file(self, call):
+        root = self._file_at(get_profiles_root())
+        with pytest.raises(HiveError) as info:
+            call("claude", "work")
+        assert str(info.value) == self._message(root)
+
+    def test_broken_symlink_above_the_root(self, tmp_path):
+        link = get_profiles_root().parent
+        link.parent.mkdir(parents=True)
+        link.symlink_to(tmp_path / "nowhere")
+        with pytest.raises(HiveError) as info:
+            resolve_profile_env("claude", "work")
+        assert f"{link} is a broken symlink, not a folder" in str(info.value)
+
+    @pytest.mark.parametrize("parts", [("claude",), ("claude", "work")])
+    def test_file_below_the_root(self, parts):
+        blocker = self._file_at(get_profiles_root().joinpath(*parts))
+        with pytest.raises(HiveError) as info:
+            resolve_profile_env("claude", "work")
+        assert f"{blocker} is a file, not a folder" in str(info.value)
+
+    @pytest.mark.parametrize(
+        ("agent", "profile"),
+        [("claude", None), ("claude", ""), ("unknown-agent", "work")],
+    )
+    def test_no_profile_dir_in_use_checks_nothing(self, agent, profile):
+        self._file_at(get_profiles_root())
+        check_profile_dir(agent, profile)
+        assert resolve_profile_env(agent, profile) == {}
+
+    def test_check_creates_nothing(self, tmp_path):
+        check_profile_dir("claude", "work")
+        assert not (tmp_path / "xdg").exists()
 
 
 # ---------------------------------------------------------------------------

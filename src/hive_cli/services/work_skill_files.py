@@ -1,5 +1,5 @@
-"""Filesystem checks for `hive work skill`: name the file that sits where a
-folder is needed, and clean up after an interrupted install. No printing.
+"""Filesystem work for `hive work skill`: digest a skill copy, and clean up
+after an interrupted install. No printing.
 
 Ctrl+C between the two renames of work_skill._write_copy keeps its hidden
 staging folder, which holds the previous copy. The next install puts that
@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..core.errors import HiveError
+from ..core import paths
 
 # tempfile.mkdtemp's random part.
 _RANDOM = r"[a-z0-9_]{8}"
@@ -34,37 +34,6 @@ class Leftover:
     target: Path  # the skill folder the staging dir belonged to
     staging: Path  # the hidden folder the install left
     action: str  # "restored" (to `target`) | "deleted" | "left" (untouched)
-
-
-def present(p: Path) -> bool:
-    """Something is at `p`, a broken symlink included."""
-    return p.is_symlink() or p.exists()
-
-
-def _not_a_folder(folder: Path) -> Path | None:
-    """The nearest existing path at or above `folder` when it is not a
-    folder (a file, or a symlink that leads to no folder), else None."""
-    for p in (folder, *folder.parents):
-        if p.is_dir():  # follows symlinks: a link to a folder is fine
-            return None
-        if present(p):
-            return p
-    return None
-
-
-def need_folder(folder: Path) -> None:
-    """Raise HiveError when something that is not a folder sits at `folder`
-    or above it. No hint: the command would append its flags to it."""
-    blocker = _not_a_folder(folder)
-    if blocker is None:
-        return
-    kind = "a file"
-    if blocker.is_symlink():
-        kind = "a symlink to a file" if blocker.exists() else "a broken symlink"
-    raise HiveError(
-        f"{blocker} is {kind}, not a folder: hive needs a folder there to "
-        f"hold {folder}. Move or delete it, then run the command again."
-    )
 
 
 def staging_prefix(t: Path) -> str:
@@ -158,7 +127,7 @@ def _candidates(t: Path) -> list[Path]:
 def _delete(staging: Path) -> None:
     # `new` first: with `new` gone, a half deleted `old` is never restored.
     for name in ("new", "old"):
-        if present(staging / name):
+        if paths.present(staging / name):
             shutil.rmtree(staging / name)
     staging.rmdir()  # fails, rather than deletes, if something else came in
 
@@ -171,13 +140,13 @@ def recover(t: Path) -> Iterator[Leftover]:
     Raises OSError; the caller wraps it."""
     found = _candidates(t)
     restored = None
-    if not present(t):
+    if not paths.present(t):
         restored = next((p for p in found if _proves(_restorable, p)), None)
     if restored is not None:
         os.replace(restored / "old", t)
         yield Leftover(t, restored, "restored")
     for staging in found:
-        if not present(t) or not _proves(_deletable, staging):
+        if not paths.present(t) or not _proves(_deletable, staging):
             yield Leftover(t, staging, "left")
             continue
         _delete(staging)

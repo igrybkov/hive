@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
+import pytest
 from conftest import CycloptsTestRunner
+from rich.text import Text
 
 from hive_cli.app import app
 from hive_cli.commands.run import _resolved_extra_dirs
@@ -904,6 +906,32 @@ class TestRunProfile:
         expected_path = tmp_path / "hive" / "profiles" / "claude" / "work"
         assert captured_env.get("CLAUDE_CONFIG_DIR") == str(expected_path)
 
+    @pytest.mark.parametrize("folder", ["xdg", "x[dim]dg"])
+    def test_profiles_root_is_a_file_is_a_clear_error(
+        self, cli_runner: CycloptsTestRunner, monkeypatch, tmp_path, folder
+    ):
+        """No traceback, no agent, no worktree selection: one error, exit 1."""
+        xdg = tmp_path / folder
+        root = xdg / "hive" / "profiles"
+        root.parent.mkdir(parents=True)
+        root.write_text("x")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+        with (
+            patch("shutil.which", return_value="/usr/bin/claude"),
+            patch("hive_cli.config.loader.find_config_files", return_value=[]),
+            patch("hive_cli.commands.run.run_in_worktree") as mock_loop,
+        ):
+            reload_config()
+            result = cli_runner.invoke(app, ["run", "-a", "claude", "-p", "work"])
+
+        assert result.exit_code == 1
+        assert result.exception is None  # a clean exit, no traceback
+        assert f"{root} is a file, not a folder" in result.output
+        assert f"hold {root / 'claude' / 'work'}." in result.output
+        mock_loop.assert_not_called()
+
 
 class TestRunHooks:
     """Tests for hive-hook injection when hooks.enabled is true (F5).
@@ -1081,6 +1109,34 @@ class TestDynamicAgentRunnerPaneTitle:
         runner(["claude"])
 
         assert {"agent": "codex"} in updates
+
+    def test_hive_error_at_launch_is_printed_and_returned(self, monkeypatch):
+        """A folder that breaks mid-session, or a Ctrl+A switch to an agent
+        whose profile folder is blocked: the loop gets an exit code."""
+        from hive_cli.commands.run import _make_dynamic_agent_runner
+
+        def boom(*args, **kwargs):
+            raise HiveError("/a[dim]b is a file", exit_code=3)
+
+        printed: list[str] = []
+        monkeypatch.setattr(
+            "hive_cli.commands.run._detect_current_agent",
+            lambda preferred, args: ("codex", ["codex"]),
+        )
+        monkeypatch.setattr("hive_cli.commands.run.pane.run_with_resume", boom)
+        monkeypatch.setattr("hive_cli.commands.run.error", printed.append)
+
+        runner = _make_dynamic_agent_runner(
+            agent=None,
+            args=(),
+            resume=False,
+            cli_specified_agent=False,
+            ctx=Mock(),
+            hive_hook="",
+        )
+
+        assert runner(["codex"]) == 3
+        assert [Text.from_markup(m).plain for m in printed] == ["/a[dim]b is a file"]
 
 
 class TestRunHelp:

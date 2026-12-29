@@ -6,8 +6,9 @@ import sys
 from typing import Annotated
 
 from cyclopts import App, Parameter
+from rich.markup import escape
 
-from ..agents import detect_agent
+from ..agents import detect_agent, profiles
 from ..agents.launch import get_extra_dirs_args, hive_hook_path, hook_args
 from ..config import (
     KNOWN_AGENTS,
@@ -128,6 +129,19 @@ def _require_detected_agent(agent: str | None):
     sys.exit(1)
 
 
+def _require_profile_dir(agent_name: str, profile: str | None) -> None:
+    """Error and exit when a file sits where the profile folder must go.
+
+    Runs before the worktree picker and the restart loop, so the error shows
+    once. The dynamic runner covers an agent or profile picked later.
+    """
+    try:
+        profiles.check_profile_dir(agent_name, profile)
+    except HiveError as exc:
+        error(escape(str(exc)))
+        sys.exit(exc.exit_code)
+
+
 def _make_dynamic_agent_runner(
     agent, args, resume, cli_specified_agent, ctx, hive_hook
 ):
@@ -171,18 +185,22 @@ def _make_dynamic_agent_runner(
             current_agent_name, hive_hook=hive_hook, settings=get_settings()
         )
 
-        return pane.run_with_resume(
-            current_cmd,
-            current_agent_name,
-            current_agent_config,
-            skip_perm_args,
-            agent_extra_args,
-            extra_dir_args,
-            current_hook_args,
-            args,
-            resume,
-            ctx=ctx,
-        )
+        try:
+            return pane.run_with_resume(
+                current_cmd,
+                current_agent_name,
+                current_agent_config,
+                skip_perm_args,
+                agent_extra_args,
+                extra_dir_args,
+                current_hook_args,
+                args,
+                resume,
+                ctx=ctx,
+            )
+        except HiveError as exc:
+            error(escape(str(exc)))
+            return exc.exit_code
 
     return run_with_dynamic_agent
 
@@ -355,6 +373,7 @@ def run(
     # Initial agent detection (for validation and pane name)
     # This may be overridden by HIVE_AGENT set during worktree selection (Ctrl+A)
     detected = _require_detected_agent(agent)
+    _require_profile_dir(detected.name, rt.agent_profile)
 
     # Check if we need resume logic (agent has resume_args configured)
     agent_config = get_agent_config(detected.name) if resume else None

@@ -35,6 +35,7 @@ from pathlib import Path
 
 from .. import __version__, config
 from ..agents import profiles
+from ..core import paths
 from ..core.errors import HiveError
 from ..work import skills
 from . import work_skill_files
@@ -224,7 +225,7 @@ def _profile_dir(agent: str, profile: str, create_profile: bool) -> Path:
     key = cfg.profile.config_dir_env
     folder = profiles.get_profiles_root() / agent / profile
     if create_profile:
-        work_skill_files.need_folder(folder)
+        paths.need_folder(folder)
         with _fs_errors("create the profile dir for", folder):
             overlay = profiles.resolve_profile_env(agent, profile)
     else:
@@ -338,7 +339,7 @@ def _inspect(t: Path) -> SkillStatus:
     if t.is_symlink():  # before exists(): a broken link does not "exist"
         return _check_link(t)
     if not t.exists():
-        work_skill_files.need_folder(t.parent)
+        paths.need_folder(t.parent)
         return SkillStatus(t, State.MISSING, "not installed")
     if not t.is_dir():
         return SkillStatus(t, State.FOREIGN, "a file")
@@ -357,7 +358,7 @@ def _delete(p: Path) -> None:
 
 def _swap(new: Path, t: Path, old: Path) -> None:
     """Put `new` at `t`; the previous `t` waits at `old` until `new` is in."""
-    had = work_skill_files.present(t)
+    had = paths.present(t)
     if had:
         os.replace(t, old)  # a symlink moves as a link; nothing is followed
     try:
@@ -369,7 +370,7 @@ def _swap(new: Path, t: Path, old: Path) -> None:
 
 
 def _write_copy(t: Path) -> None:
-    work_skill_files.need_folder(t.parent)
+    paths.need_folder(t.parent)
     t.parent.mkdir(parents=True, exist_ok=True)
     # A fresh staging dir per call: never touch a sibling hive did not make.
     prefix = work_skill_files.staging_prefix(t)
@@ -385,7 +386,7 @@ def _write_copy(t: Path) -> None:
         published = True
     except OSError as exc:
         # The rollback failed: say where the old copy is.
-        if work_skill_files.present(old):
+        if paths.present(old):
             raise HiveError(
                 f"cannot install {t}: {exc.strerror or exc}",
                 hint=f"The previous install is kept at {old}",
@@ -395,7 +396,7 @@ def _write_copy(t: Path) -> None:
         # Keep staging while it holds the only copy of the previous install
         # (a failed rollback, or Ctrl+C between the two renames). The next
         # install cleans it up: recover_many.
-        if published or not work_skill_files.present(old):
+        if published or not paths.present(old):
             shutil.rmtree(staging)  # unlinks a moved symlink, never follows it
 
 
