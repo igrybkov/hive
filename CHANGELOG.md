@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v0.29.1 (2026-12-29)
+
+### Bug Fixes
+
+- **run**: Name the file that blocks the profile folder
+  ([#60](https://github.com/igrybkov/hive/pull/60),
+  [`78f973e`](https://github.com/igrybkov/hive/commit/78f973ef84c143da972f64b4866c6532fd161a50))
+
+### Testing
+
+- **tui**: Gate the fake watch instead of racing a timer
+  ([#59](https://github.com/igrybkov/hive/pull/59),
+  [`31633e0`](https://github.com/igrybkov/hive/commit/31633e0e8970612bdb11f8eb6b6268aab9379eab))
+
+
 ## v0.29.0 (2026-12-24)
 
 ### Features
