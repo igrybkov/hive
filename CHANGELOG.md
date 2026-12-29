@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.29.3 (2026-12-29)
+
+### Bug Fixes
+
+- **work**: Skill remove and status handle install leftovers
+  ([#62](https://github.com/igrybkov/hive/pull/62),
+  [`eedb87e`](https://github.com/igrybkov/hive/commit/eedb87e83cb266a9fd14dfdb8e04fca86d4e3cb1))
+
+
 ## v0.29.2 (2026-12-29)
 
 ### Bug Fixes
