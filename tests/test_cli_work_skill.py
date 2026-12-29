@@ -391,6 +391,22 @@ def _set_aside(t, *, published=False):
     return staging
 
 
+def _deletable(t):
+    """A leftover of a finished swap, next to the copy at `t`."""
+    staging = _set_aside(t, published=True)
+    shutil.copytree(staging / "old", t)
+    return staging
+
+
+def _unproven_backup(t):
+    """A user's folder with a staging dir's name."""
+    backup = t.with_name(f".{t.name}.20261223")
+    shutil.copytree(t, backup / "new")
+    (backup / "new" / "SKILL.md").write_text("my edit\n")
+    (backup / "old").write_text("my draft\n")
+    return backup
+
+
 def _restored(t, staging):
     return f"Restored the copy an interrupted install left in {staging} to {t}.\n"
 
@@ -457,10 +473,7 @@ def test_install_after_interrupt_with_copy_in_place_deletes_and_says_so(
 def test_install_leaves_an_unproven_folder_and_says_so(cli_runner, claude_home):
     t = _target(claude_home)
     _run(cli_runner, "install", "--agent", "claude")
-    backup = t.with_name(f".{t.name}.20261223")
-    shutil.copytree(t, backup / "new")
-    (backup / "new" / "SKILL.md").write_text("my edit\n")
-    (backup / "old").write_text("my draft\n")
+    backup = _unproven_backup(t)
     result = _run(cli_runner, "install", "--agent", "claude")
     assert result.exit_code == 0, result.output
     assert result.output == (
@@ -468,5 +481,135 @@ def test_install_leaves_an_unproven_folder_and_says_so(cli_runner, claude_home):
         "made it.\n"
         f"/hive-workflow is already installed and current at {t}. Nothing changed.\n"
     )
+    assert (backup / "new" / "SKILL.md").read_text() == "my edit\n"
+    assert (backup / "old").read_text() == "my draft\n"
+
+
+def _kept(staging):
+    return f"Left {staging} alone: hive cannot prove that it wrote every file in it.\n"
+
+
+def test_status_names_a_leftover_install_would_restore(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _set_aside(t)
+    result = _run(cli_runner, "status", "--agent", "claude")
+    assert result.exit_code == 1
+    assert result.output == (
+        f"missing: {t}\n"
+        f"  leftover: {staging}; the next install puts its copy back\n"
+        "Fix: hive work skill install --agent claude\n"
+    )
+    assert staging.is_dir() and not t.exists()
+
+
+def test_status_names_a_leftover_install_would_delete(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _deletable(t)
+    result = _run(cli_runner, "status", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"current: {t}\n  leftover: {staging}; the next install deletes it\n"
+    )
+    assert staging.is_dir()
+
+
+def test_status_names_a_leftover_install_would_leave(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    backup = _unproven_backup(t)
+    result = _run(cli_runner, "status", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"current: {t}\n  leftover: {backup}; the next install leaves it alone\n"
+    )
+
+
+def test_status_leftover_with_several_targets(cli_runner, claude_home):
+    claude, shared = _target(claude_home), _shared(claude_home)
+    _run(cli_runner, "install", "--agent", "all")
+    staging = _deletable(claude)
+    result = _run(cli_runner, "status", "--agent", "all")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"claude: current: {claude}\n"
+        f"  leftover: {staging}; the next install deletes it\n"
+        f"codex, copilot: current: {shared}\n"
+    )
+
+
+def test_remove_deletes_a_proven_leftover(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _deletable(t)
+    result = _run(cli_runner, "remove", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"Removed /hive-workflow from {t}.\n"
+        f"Deleted {staging}, left by an interrupted install.\n"
+    )
+    assert list(t.parent.iterdir()) == []
+
+
+def test_remove_leftover_with_several_targets(cli_runner, claude_home):
+    claude, shared = _target(claude_home), _shared(claude_home)
+    _run(cli_runner, "install", "--agent", "all")
+    staging = _deletable(shared)
+    result = _run(cli_runner, "remove", "--agent", "all")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"claude: Removed /hive-workflow from {claude}.\n"
+        f"codex, copilot: Removed /hive-workflow from {shared}.\n"
+        f"codex, copilot: Deleted {staging}, left by an interrupted install.\n"
+    )
+
+
+def test_remove_with_the_target_missing_never_restores(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _set_aside(t)
+    result = _run(cli_runner, "remove", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        f"/hive-workflow is not installed at {t}.\n"
+        f"Deleted {staging}, left by an interrupted install.\n"
+    )
+    assert list(t.parent.iterdir()) == []
+
+
+def test_remove_names_an_edited_leftover_and_keeps_it(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    (t / "SKILL.md").write_text("edited\n")
+    staging = _set_aside(t)
+    result = _run(cli_runner, "remove", "--agent", "claude")
+    assert result.exit_code == 0, result.output
+    assert _kept(staging) in result.output
+    assert (staging / "old" / "SKILL.md").read_text() == "edited\n"
+    assert not t.exists()
+
+
+def test_remove_refusal_keeps_leftovers(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    staging = _deletable(t)
+    (t / "SKILL.md").write_text("edited\n")
+    result = _run(cli_runner, "remove", "--agent", "claude")
+    assert result.exit_code == 1
+    assert "hive work skill remove --force --agent claude" in result.output
+    assert (t / "SKILL.md").read_text() == "edited\n"
+    assert (staging / "old" / "SKILL.md").is_file()
+
+
+def test_forced_remove_keeps_an_unproven_leftover(cli_runner, claude_home):
+    t = _target(claude_home)
+    _run(cli_runner, "install", "--agent", "claude")
+    backup = _unproven_backup(t)
+    (t / "SKILL.md").write_text("edited\n")
+    result = _run(cli_runner, "remove", "--agent", "claude", "--force")
+    assert result.exit_code == 0, result.output
+    assert _kept(backup) in result.output
+    assert not t.exists()
     assert (backup / "new" / "SKILL.md").read_text() == "my edit\n"
     assert (backup / "old").read_text() == "my draft\n"

@@ -108,6 +108,14 @@ def _leftover_line(left: work_skill.Leftover) -> str:
     return lines[left.action]
 
 
+def _purged_line(left: work_skill.Leftover) -> str:
+    if left.action == "deleted":
+        return _leftover_line(left)
+    return (
+        f"Left {left.staging} alone: hive cannot prove that it wrote every file in it."
+    )
+
+
 @skill_app.command(name="install")
 def install(
     *, agent: AgentOpt = None, profile: ProfileOpt = None, force: ForceOpt = False
@@ -141,25 +149,40 @@ def remove(
         if not _report_skipped(sel, f"{_NONE}; nothing removed."):
             return
         ts = sel.targets
+        many = _labelled(ts)
         for t, removed in work_skill.remove_many(ts, force=force):
             line = (
                 f"/hive-workflow is not installed at {t.path}."
                 if removed is None
                 else f"Removed /hive-workflow from {t.path}."
             )
-            sys.stdout.write(_prefix(t, _labelled(ts)) + line + "\n")
+            sys.stdout.write(_prefix(t, many) + line + "\n")
+        for t, left in work_skill.purge_many(ts):
+            sys.stdout.write(_prefix(t, many) + _purged_line(left) + "\n")
     except HiveError as exc:
         _fail(exc, flags)
 
 
+_NEXT_INSTALL = {
+    "restored": "the next install puts its copy back",
+    "deleted": "the next install deletes it",
+    "left": "the next install leaves it alone",
+}
+
+
 def _status_lines(
-    t: work_skill.Target, s: work_skill.SkillStatus, profile: str | None, many: bool
+    t: work_skill.Target,
+    s: work_skill.SkillStatus,
+    lefts: list[work_skill.Leftover],
+    profile: str | None,
+    many: bool,
 ) -> list[str]:
     """One target's lines. Several targets: the agents prefix the first
     line and the fix is indented under it."""
     out = [f"{_prefix(t, many)}{s.state}: {s.target}"]
     if s.state not in (work_skill.State.CURRENT, work_skill.State.MISSING):
         out.append(f"  {s.detail}")
+    out += [f"  leftover: {x.staging}; {_NEXT_INSTALL[x.action]}" for x in lefts]
     fix = work_skill.fix_command(s, profile, agents=t.agents)
     if fix:
         out.append(("  " if many else "") + f"Fix: {fix}")
@@ -171,7 +194,10 @@ def status(*, agent: AgentOpt = None, profile: ProfileOpt = None) -> None:
     """Show whether /hive-workflow is installed and current (exit 1 if not)."""
     try:
         sel = work_skill.select(agent, profile)
-        checked = [(t, work_skill.check(t.path)) for t in sel.targets]
+        checked = [
+            (t, work_skill.check(t.path), work_skill.leftovers(t.path))
+            for t in sel.targets
+        ]
     except HiveError as exc:
         _fail(exc)
         return
@@ -179,8 +205,8 @@ def status(*, agent: AgentOpt = None, profile: ProfileOpt = None) -> None:
         sys.exit(1)
     ts = sel.targets
     out: list[str] = []
-    for t, s in checked:
-        out += _status_lines(t, s, profile, _labelled(ts))
+    for t, s, lefts in checked:
+        out += _status_lines(t, s, lefts, profile, _labelled(ts))
     sys.stdout.write("\n".join(out) + "\n")
-    if any(s.state is not work_skill.State.CURRENT for _t, s in checked):
+    if any(s.state is not work_skill.State.CURRENT for _t, s, _lefts in checked):
         sys.exit(1)
