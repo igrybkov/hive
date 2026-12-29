@@ -174,7 +174,8 @@ hive_cli/
                          agents by folder; install/remove/check; a marker + digest tell current/stale/modified/legacy
                          link/foreign; the two `hive doctor` rows
             work_skill_files.py  leftovers of an interrupted skill install (hidden staging dir): restore or delete when its
-                         layout and digests prove hive made it, else leave it; tree_digest() (no printing)
+                         layout and digests prove hive made it, else leave it; preview() of that for status;
+                         purge() for remove (deletes only proven copies, never restores); tree_digest() (no printing)
             work_tab.py  the ticket tab: mode() (off/open/here/elsewhere from get_mux() and HIVE_TICKET_TAB), open_tab()
                          (create, focus, or reopen the coordinator pane: `hive work coordinator <ref> --repo <repo>`,
                          which execs Claude with hive's plugin and coordinator_env() of its own environment,

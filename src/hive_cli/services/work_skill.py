@@ -395,7 +395,7 @@ def _write_copy(t: Path) -> None:
     finally:
         # Keep staging while it holds the only copy of the previous install
         # (a failed rollback, or Ctrl+C between the two renames). The next
-        # install cleans it up: recover_many.
+        # install (recover_many) or remove (purge_many) cleans it up.
         if published or not paths.present(old):
             shutil.rmtree(staging)  # unlinks a moved symlink, never follows it
 
@@ -460,6 +460,22 @@ def recover_many(ts: list[Target]) -> Iterator[tuple[Target, Leftover]]:
     for t in ts:
         with _fs_errors("clean up next to", t.path):
             for left in work_skill_files.recover(t.path):
+                yield t, left
+
+
+def leftovers(t: Path) -> list[Leftover]:
+    """What the next install would do with each leftover next to `t`, for
+    `status`. Changes nothing."""
+    with _fs_errors("look for leftovers next to", t):
+        return work_skill_files.preview(t)
+
+
+def purge_many(ts: list[Target]) -> Iterator[tuple[Target, Leftover]]:
+    """Delete, after remove_many, every leftover next to each target that
+    holds only untouched hive copies; report the rest. Never restores."""
+    for t in ts:
+        with _fs_errors("clean up next to", t.path):
+            for left in work_skill_files.purge(t.path):
                 yield t, left
 
 

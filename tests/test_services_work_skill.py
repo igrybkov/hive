@@ -956,20 +956,21 @@ def _nothing(b: Path) -> None:
     pass
 
 
+# Folders with a staging dir's name that hive cannot prove it made.
+_UNPROVEN = [
+    _plain_files,
+    _edited_new_and_a_draft,
+    _edited_old,
+    _file_added_to_new,
+    _no_marker,
+    _odd_marker,
+    _extra_entry,
+    _nothing,
+]
+
+
 @pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
-@pytest.mark.parametrize(
-    "fill",
-    [
-        _plain_files,
-        _edited_new_and_a_draft,
-        _edited_old,
-        _file_added_to_new,
-        _no_marker,
-        _odd_marker,
-        _extra_entry,
-        _nothing,
-    ],
-)
+@pytest.mark.parametrize("fill", _UNPROVEN)
 def test_recover_leaves_what_it_cannot_prove(claude_home, installed, fill):
     t = work_skill.target()
     if installed:
@@ -1073,3 +1074,186 @@ def test_recover_leaves_a_marker_that_is_not_a_file(claude_home, part):
     os.mkfifo(marker)
     assert _recover(t) == [(staging, "left")]
     assert marker.is_fifo()
+
+
+# --- leftovers: preview (status) and purge (remove) ---------------------------
+
+
+def _purge(t: Path) -> list[tuple[Path, str]]:
+    return [(x.staging, x.action) for x in work_skill_files.purge(t)]
+
+
+def _unproven(t: Path, fill) -> Path:
+    backup = t.with_name(f".{t.name}.20261223")
+    backup.mkdir(parents=True)
+    fill(backup)
+    return backup
+
+
+def _intact(t: Path) -> None:
+    _leftover(t)
+
+
+def _intact_with_edited_old(t: Path) -> None:
+    (_leftover(t) / "old" / "SKILL.md").write_text("my edit\n")
+
+
+def _only_old(t: Path) -> None:
+    # Ctrl+C after the publish: `new` is already at the target.
+    shutil.rmtree(_leftover(t) / "new")
+
+
+def _two_leftovers(t: Path) -> None:
+    os.utime(_leftover(t, "aaaaaaaa", "newer\n"), (2000, 2000))
+    os.utime(_leftover(t, "bbbbbbbb", "older\n"), (1000, 1000))
+
+
+def _unproven_newer_than_intact(t: Path) -> None:
+    os.utime(_unproven(t, _extra_entry), (2000, 2000))
+    os.utime(_leftover(t), (1000, 1000))
+
+
+def _link_in_new(t: Path) -> None:
+    os.symlink(t.parent, _leftover(t) / "new" / "link")
+
+
+def _no_leftover(t: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize(
+    "setup",
+    [
+        _intact,
+        _intact_with_edited_old,
+        _only_old,
+        _two_leftovers,
+        _unproven_newer_than_intact,
+        _link_in_new,
+        _no_leftover,
+        *(
+            pytest.param(lambda t, f=f: _unproven(t, f), id=f.__name__)
+            for f in _UNPROVEN
+        ),
+    ],
+)
+def test_preview_matches_recover(claude_home, installed, setup):
+    t = work_skill.target()
+    if installed:
+        work_skill.install(t)
+    setup(t)
+    before = _files(t.parent)
+    got = work_skill_files.preview(t)
+    assert _files(t.parent) == before
+    assert list(work_skill_files.recover(t)) == got
+
+
+def test_preview_of_an_unreadable_folder_says_left(claude_home):
+    t = work_skill.target()
+    staging = _leftover(t)
+    staging.chmod(0)
+    try:
+        got = work_skill_files.preview(t)
+    finally:
+        staging.chmod(0o755)
+    assert got == [work_skill_files.Leftover(t, staging, "left")]
+
+
+def test_leftovers_failure_is_a_hive_error(claude_home, mocker):
+    mocker.patch.object(
+        work_skill_files, "_candidates", side_effect=PermissionError(13, "denied")
+    )
+    with pytest.raises(HiveError, match="cannot look for leftovers next to"):
+        work_skill.leftovers(work_skill.target())
+
+
+def test_purge_deletes_a_proven_leftover_with_the_target_missing(claude_home):
+    t = work_skill.target()
+    staging = _leftover(t)
+    assert list(work_skill_files.purge(t)) == [
+        work_skill_files.Leftover(t, staging, "deleted")
+    ]
+    assert not t.exists()  # nothing restored
+    assert _hidden(t) == []
+
+
+def test_purge_deletes_a_proven_leftover_with_the_target_present(claude_home):
+    t = work_skill.target()
+    work_skill.install(t)
+    staging = _leftover(t)
+    assert _purge(t) == [(staging, "deleted")]
+    assert _hidden(t) == []
+    assert work_skill.check(t).state is State.CURRENT
+
+
+def test_purge_keeps_an_edited_old_copy(claude_home):
+    # recover would restore this one: its `old` is the user's work.
+    t = work_skill.target()
+    staging = _leftover(t)
+    (staging / "old" / "SKILL.md").write_text("my edit\n")
+    before = _files(staging)
+    assert _purge(t) == [(staging, "left")]
+    assert _files(staging) == before
+    assert not t.exists()
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+@pytest.mark.parametrize("fill", _UNPROVEN)
+def test_purge_leaves_what_it_cannot_prove(claude_home, installed, fill):
+    t = work_skill.target()
+    if installed:
+        work_skill.install(t)
+    backup = _unproven(t, fill)
+    before = _files(backup)
+    assert _purge(t) == [(backup, "left")]
+    assert backup.is_dir() and _files(backup) == before
+    assert t.exists() == installed
+
+
+@pytest.mark.parametrize("where", ["trash", "old", "new", "old/link", "new/link"])
+def test_purge_refuses_any_symlink_inside(claude_home, tmp_path, where):
+    outside = _hive_copy(tmp_path / "outside")
+    t = work_skill.target()
+    staging = _leftover(t)
+    link = staging / where
+    if link.is_dir():
+        shutil.rmtree(link)
+    os.symlink(outside, link)
+    before, kept = _files(staging), _files(outside)
+    assert _purge(t) == [(staging, "left")]
+    assert _files(staging) == before and _files(outside) == kept
+
+
+def test_purge_reports_a_linked_folder_and_ignores_other_names(claude_home, tmp_path):
+    t = work_skill.target()
+    bad_name = _leftover(t, "hive-tmp")
+    linked = tmp_path / "linked"
+    _hive_copy(linked / "old")
+    _hive_copy(linked / "new")
+    link = t.with_name(f".{t.name}.zzzz9999")
+    os.symlink(linked, link)
+    before = _files(linked)
+    assert _purge(t) == [(link, "left")]
+    assert _hidden(t) == sorted([bad_name, link])
+    assert _files(linked) == before
+
+
+def test_purge_many_failure_is_a_hive_error(claude_home, mocker):
+    staging = _leftover(work_skill.target())
+    mocker.patch.object(
+        work_skill_files.shutil, "rmtree", side_effect=PermissionError(13, "denied")
+    )
+    with pytest.raises(HiveError, match="cannot clean up next to"):
+        list(work_skill.purge_many(work_skill.targets(["claude"])))
+    assert (staging / "new" / "SKILL.md").is_file()
+
+
+def test_purge_many_covers_every_target(claude_home):
+    ts = work_skill.targets(["claude", "copilot"])
+    assert len(ts) == 2
+    want = [
+        (t, work_skill_files.Leftover(t.path, _leftover(t.path), "deleted")) for t in ts
+    ]
+    assert list(work_skill.purge_many(ts)) == want
+    assert all(_hidden(t.path) == [] for t in ts)

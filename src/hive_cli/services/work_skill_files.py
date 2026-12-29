@@ -4,7 +4,9 @@ after an interrupted install. No printing.
 Ctrl+C between the two renames of work_skill._write_copy keeps its hidden
 staging folder, which holds the previous copy. The next install puts that
 copy back (target missing) or deletes it (target present), but only when the
-folder's layout and digests prove that hive made it."""
+folder's layout and digests prove that hive made it. `preview` tells `status`
+what the next install would do; `purge` deletes, for `remove`, every staging
+folder that holds only untouched hive copies."""
 
 from __future__ import annotations
 
@@ -33,7 +35,9 @@ IGNORED = frozenset({MARKER, ".DS_Store", "__pycache__"})
 class Leftover:
     target: Path  # the skill folder the staging dir belonged to
     staging: Path  # the hidden folder the install left
-    action: str  # "restored" (to `target`) | "deleted" | "left" (untouched)
+    # "restored" (to `target`) | "deleted" | "left" (untouched); preview() uses
+    # the same values for what recover() would do.
+    action: str
 
 
 def staging_prefix(t: Path) -> str:
@@ -110,7 +114,7 @@ def _restorable(staging: Path) -> bool:
 
 
 def _deletable(staging: Path) -> bool:
-    """Target present: hive wrote every file in `staging`."""
+    """Hive wrote every file in `staging`, and none was edited."""
     parts = _parts(staging)
     return bool(parts) and all(_untouched_copy(staging / name) for name in parts)
 
@@ -132,6 +136,14 @@ def _delete(staging: Path) -> None:
     staging.rmdir()  # fails, rather than deletes, if something else came in
 
 
+def _pick_restore(t: Path, found: list[Path]) -> Path | None:
+    """The staging dir whose `old` goes back to `t`: the newest one that
+    proves restorable, and only while nothing is at `t`."""
+    if paths.present(t):
+        return None
+    return next((p for p in found if _proves(_restorable, p)), None)
+
+
 def recover(t: Path) -> Iterator[Leftover]:
     """Clean up after an interrupted install at `t`. Target missing: the
     newest previous copy moves back. Then every folder that holds only files
@@ -139,9 +151,7 @@ def recover(t: Path) -> Iterator[Leftover]:
     A generator: a restore is reported before the deletes, which may fail.
     Raises OSError; the caller wraps it."""
     found = _candidates(t)
-    restored = None
-    if not paths.present(t):
-        restored = next((p for p in found if _proves(_restorable, p)), None)
+    restored = _pick_restore(t, found)
     if restored is not None:
         os.replace(restored / "old", t)
         yield Leftover(t, restored, "restored")
@@ -152,3 +162,31 @@ def recover(t: Path) -> Iterator[Leftover]:
         _delete(staging)
         if staging != restored:
             yield Leftover(t, staging, "deleted")
+
+
+def preview(t: Path) -> list[Leftover]:
+    """What `recover(t)` would do now, in the same order; changes nothing.
+    Raises OSError; the caller wraps it."""
+    found = _candidates(t)
+    restored = _pick_restore(t, found)
+    out = [] if restored is None else [Leftover(t, restored, "restored")]
+    has_target = restored is not None or paths.present(t)
+    for staging in found:
+        if staging == restored:
+            continue  # recover deletes its remains without a second record
+        ok = has_target and _proves(_deletable, staging)
+        out.append(Leftover(t, staging, "deleted" if ok else "left"))
+    return out
+
+
+def purge(t: Path) -> Iterator[Leftover]:
+    """For `hive work skill remove`: delete each staging dir next to `t` that
+    holds only untouched hive copies, whatever is at `t`. Never restores;
+    every other folder stays as it is and is reported as "left".
+    A generator. Raises OSError; the caller wraps it."""
+    for staging in _candidates(t):
+        if not _proves(_deletable, staging):
+            yield Leftover(t, staging, "left")
+            continue
+        _delete(staging)
+        yield Leftover(t, staging, "deleted")
