@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.29.2 (2026-12-29)
+
+### Bug Fixes
+
+- **work**: Retry agent rate limits with the short error backoff
+  ([#61](https://github.com/igrybkov/hive/pull/61),
+  [`0004f16`](https://github.com/igrybkov/hive/commit/0004f16b182e4f31885bf6d129cffb725c3b7e8c))
+
+
 ## v0.29.1 (2026-12-29)
 
 ### Bug Fixes
