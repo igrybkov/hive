@@ -20,7 +20,7 @@ from .ledger import Ledger
 from .models import BUILTIN_STATES, NEEDS_HUMAN, Workflow, agent_of, step_agents
 
 HELD_RERUN = "rerun: commit the work a failed commit left staged"
-LIMIT_RERUN = "rerun: retry the steps that ran out of tries on usage limits"
+LIMIT_RERUN = "rerun: retry the steps that ran out of tries on usage or rate limits"
 RATE_LIMIT = "rate_limit"
 RESUMABLE_ERRORS = frozenset({USAGE_LIMIT, RATE_LIMIT})
 

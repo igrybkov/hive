@@ -634,10 +634,12 @@ def test_parallel_block_commits_once_naming_its_steps(repo):
     assert outputs == {str(report.worktree / ".work/last-message/reviews__c.1-1.txt")}
 
 
-def _limit(retry_at=None):
-    return StepResult(
-        exit_code=1, failed=True, error_kind="usage_limit", retry_at=retry_at
-    )
+def _limit(retry_at=None, kind="usage_limit"):
+    return StepResult(exit_code=1, failed=True, error_kind=kind, retry_at=retry_at)
+
+
+# A limit with a reset time is waited for, whichever kind it is.
+LIMIT_KINDS = pytest.mark.parametrize("kind", ["usage_limit", "rate_limit"])
 
 
 class Clock:
@@ -653,15 +655,25 @@ class Clock:
         self.now += seconds
 
 
-def test_usage_limit_waits_for_reset_and_pauses_the_same_agent(repo):
+@LIMIT_KINDS
+def test_limit_waits_for_reset_and_pauses_the_same_agent(repo, kind):
     _flow(repo, PARALLEL)
     clock = Clock()
+    lines: list[str] = []
     reset = clock.now + 3600
     agent = FakeAgent(
-        results={"reviews/a": lambda n: _limit(reset) if n == 1 else None}
+        results={"reviews/a": lambda n: _limit(reset, kind) if n == 1 else None}
     )
-    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    report = _run(
+        repo,
+        agent,
+        clock=clock,
+        sleep=clock.sleep,
+        progress=lines.append,
+        max_limit_wait=6 * 3600,
+    )
     assert report.finished == "done"
+    assert any(x.startswith("usage or rate limit: waiting until") for x in lines)
     a = [(m.attempt, m.outcome) for m in report.artifacts if m.step == "reviews/a"]
     assert a == [(1, "error"), (2, "pass")]
     assert clock.slept == [3600]  # the wait, and no error backoff on top
@@ -696,12 +708,14 @@ def test_usage_limit_pause_survives_a_restart(repo):
     assert [c["step"] for c in agent.calls] == ["b"]
 
 
-def test_usage_limit_past_the_cap_goes_to_a_human(repo):
+@LIMIT_KINDS
+def test_limit_past_the_cap_goes_to_a_human(repo, kind):
     _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
     clock = Clock()
-    agent = FakeAgent(results={"a": _limit(clock.now + 7 * 3600)})
+    agent = FakeAgent(results={"a": _limit(clock.now + 7 * 3600, kind)})
     report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
     assert report.finished == "needs-human"
+    assert "usage or rate limit resets at" in report.reason
     assert "past the wait cap" in report.reason
     assert clock.slept == []
 
@@ -750,6 +764,16 @@ def test_usage_limit_without_reset_time_backs_off_then_needs_human(repo):
         line.startswith("usage limit with no reset time: waiting until")
         for line in lines
     )
+
+
+def test_rate_limit_without_reset_time_uses_the_error_backoff(repo):
+    _flow(repo, "steps:\n  - {name: a, prompt: x}\n")
+    clock = Clock()
+    agent = FakeAgent(results={"a": _limit(kind="rate_limit")})
+    report = _run(repo, agent, clock=clock, sleep=clock.sleep, max_limit_wait=6 * 3600)
+    assert report.finished == "needs-human"
+    assert "still failing with errors after 4 tries" in report.reason
+    assert clock.slept == [30.0, 120.0, 300.0]
 
 
 def test_usage_limit_without_reset_time_wait_is_capped(repo):
@@ -868,14 +892,15 @@ def test_a_good_step_config_dir_wins_over_a_bad_shell_one(repo, tmp_path, monkey
     assert _run(repo, FakeAgent()).finished == "done"
 
 
-def test_usage_limit_pauses_that_agent_only(repo):
+@LIMIT_KINDS
+def test_limit_pauses_that_agent_only(repo, kind):
     _flow(repo, PARALLEL)
     clock = Clock()
     reset = clock.now + 3600
     crash = StepResult(exit_code=1, got_result=True)
     agent = FakeAgent(
         results={
-            "reviews/a": lambda n: _limit(reset) if n == 1 else None,
+            "reviews/a": lambda n: _limit(reset, kind) if n == 1 else None,
             "reviews/b": lambda n: crash if n == 1 else None,
             "reviews/c": lambda n: crash if n == 1 else None,
         }
