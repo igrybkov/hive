@@ -25,6 +25,28 @@ def get_profiles_root() -> Path:
     return paths.xdg_config_home() / "hive" / "profiles"
 
 
+def _profile_dir(agent_name: str, profile_name: str) -> Path:
+    return get_profiles_root() / agent_name / profile_name
+
+
+def check_profile_dir(agent_name: str, profile_name: str | None) -> None:
+    """Check that nothing blocks the folder `resolve_profile_env` would create.
+
+    Does nothing in the cases where `resolve_profile_env` returns an empty
+    dict. Creates nothing.
+
+    Raises:
+        HiveError: a file or a broken symlink sits at the profile folder or
+            above it.
+    """
+    if not profile_name:
+        return
+    cfg = get_agent_config(agent_name)
+    if cfg.profile is None or not cfg.profile.config_dir_env:
+        return
+    paths.need_folder(_profile_dir(agent_name, profile_name))
+
+
 def resolve_profile_env(agent_name: str, profile_name: str | None) -> dict[str, str]:
     """Build env-var overrides for the given agent + profile combination.
 
@@ -42,6 +64,10 @@ def resolve_profile_env(agent_name: str, profile_name: str | None) -> dict[str, 
 
     Returns:
         Dict of env var name → value to overlay onto the child environment.
+
+    Raises:
+        HiveError: a file or a broken symlink sits at the profile folder or
+            above it.
     """
     if not profile_name:
         return {}
@@ -50,12 +76,13 @@ def resolve_profile_env(agent_name: str, profile_name: str | None) -> dict[str, 
     if cfg.profile is None or not cfg.profile.config_dir_env:
         return {}
 
-    profile_dir = get_profiles_root() / agent_name / profile_name
+    profile_dir = _profile_dir(agent_name, profile_name)
     # Ensure the profile dir exists and seed files are written (idempotent).
     # This handles `hive run --profile work` for a never-created profile:
     # without mkdir+seed, the dir is empty and the agent misses hardening files
     # (e.g. codex config.toml forcing file-based auth), silently defeating
     # the credential-isolation the profile was meant to provide.
+    paths.need_folder(profile_dir)
     profile_dir.mkdir(parents=True, exist_ok=True)
     if cfg.profile.seed_files:
         for filename, contents in cfg.profile.seed_files.items():
@@ -132,8 +159,13 @@ def create_profile(agent_name: str, profile_name: str) -> Path:
 
     Returns:
         Path to the created profile directory.
+
+    Raises:
+        HiveError: a file or a broken symlink sits at the profile folder or
+            above it.
     """
-    profile_dir = get_profiles_root() / agent_name / profile_name
+    profile_dir = _profile_dir(agent_name, profile_name)
+    paths.need_folder(profile_dir)
     profile_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = get_agent_config(agent_name)

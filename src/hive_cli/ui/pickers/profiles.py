@@ -9,9 +9,11 @@ from __future__ import annotations
 import re
 
 from rich.console import Console
+from rich.markup import escape
 
 from ...agents.profiles import create_profile, list_profiles
 from ...config import get_agent_config
+from ...core.errors import HiveError
 from .fuzzy import FuzzyItem, fuzzy_select
 
 # Sentinel value returned from select_profile when user creates a new profile
@@ -153,7 +155,11 @@ def _prompt_new_profile(agent_name: str) -> str | None:
         )
         return None
 
-    profile_dir = create_profile(agent_name, name)
+    try:
+        profile_dir = create_profile(agent_name, name)
+    except HiveError as exc:
+        stderr_console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
+        return None
     stderr_console.print(
         f"[green]Created profile [bold]{name}[/bold] at {profile_dir}[/green]"
     )

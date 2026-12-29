@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
+from hive_cli.core.errors import HiveError
+
 
 def test_xdg_config_home_env_and_default(monkeypatch, tmp_path):
     from hive_cli.core import paths
@@ -63,3 +67,52 @@ def test_agents_layout_file_lives_in_session_sock_dir(monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/tmp/hvabc")
     result = paths.agents_layout_file("myrepo")
     assert result == paths.session_sock_dir("myrepo") / "agents_layout"
+
+
+class TestNeedFolder:
+    """need_folder(): name the path that sits where a folder is needed."""
+
+    def test_missing_folder_is_fine_and_not_created(self, tmp_path):
+        from hive_cli.core import paths
+
+        paths.need_folder(tmp_path / "a" / "b")
+        assert not (tmp_path / "a").exists()
+
+    def test_file_above_is_named(self, tmp_path):
+        from hive_cli.core import paths
+
+        blocker = tmp_path / "a"
+        blocker.write_text("x")
+        folder = blocker / "b" / "c"
+        with pytest.raises(HiveError) as info:
+            paths.need_folder(folder)
+        assert str(info.value).startswith(f"{blocker} is a file, not a folder")
+        assert f"hold {folder}" in str(info.value)
+        assert info.value.hint is None
+
+    def test_broken_symlink_is_named(self, tmp_path):
+        from hive_cli.core import paths
+
+        link = tmp_path / "a"
+        link.symlink_to(tmp_path / "nowhere")
+        with pytest.raises(HiveError) as info:
+            paths.need_folder(link / "b")
+        assert f"{link} is a broken symlink, not a folder" in str(info.value)
+
+    def test_symlink_to_a_file_is_named(self, tmp_path):
+        from hive_cli.core import paths
+
+        (tmp_path / "file").write_text("x")
+        link = tmp_path / "a"
+        link.symlink_to(tmp_path / "file")
+        with pytest.raises(HiveError) as info:
+            paths.need_folder(link / "b")
+        assert f"{link} is a symlink to a file, not a folder" in str(info.value)
+
+    def test_symlink_to_a_folder_is_fine(self, tmp_path):
+        from hive_cli.core import paths
+
+        (tmp_path / "real").mkdir()
+        link = tmp_path / "a"
+        link.symlink_to(tmp_path / "real")
+        paths.need_folder(link / "b")

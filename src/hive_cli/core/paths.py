@@ -1,4 +1,5 @@
-"""XDG dirs, runtime dir, socket paths, layouts dir.
+"""XDG dirs, runtime dir, socket paths, layouts dir, and `need_folder()`: name
+the file that sits where hive needs a folder.
 
 None of these create directories except ``runtime_dir()``; callers ``mkdir``.
 """
@@ -10,6 +11,8 @@ import re
 import shutil
 import sys
 from pathlib import Path
+
+from .errors import HiveError
 
 _SANITIZE_RE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -86,6 +89,38 @@ def agents_layout_file(session: str) -> Path:
 
 def layouts_dir() -> Path:
     return xdg_state_home() / "hive" / "layouts"
+
+
+def present(p: Path) -> bool:
+    """Something is at `p`, a broken symlink included."""
+    return p.is_symlink() or p.exists()
+
+
+def _not_a_folder(folder: Path) -> Path | None:
+    """The nearest existing path at or above `folder` when it is not a
+    folder (a file, or a symlink that leads to no folder), else None."""
+    for p in (folder, *folder.parents):
+        if p.is_dir():  # follows symlinks: a link to a folder is fine
+            return None
+        if present(p):
+            return p
+    return None
+
+
+def need_folder(folder: Path) -> None:
+    """Raise HiveError when something that is not a folder sits at `folder`
+    or above it. Creates nothing. No hint: a command may append its flags to
+    one."""
+    blocker = _not_a_folder(folder)
+    if blocker is None:
+        return
+    kind = "a file"
+    if blocker.is_symlink():
+        kind = "a symlink to a file" if blocker.exists() else "a broken symlink"
+    raise HiveError(
+        f"{blocker} is {kind}, not a folder: hive needs a folder there to "
+        f"hold {folder}. Move or delete it, then run the command again."
+    )
 
 
 def hive_executable() -> str:

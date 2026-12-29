@@ -106,3 +106,25 @@ class TestSelectProfile:
         ):
             result = select_profile("claude")
         assert result is None
+
+    def test_new_profile_blocked_by_a_file_returns_none(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """A file at the profiles root: print which path blocks it, no crash."""
+        xdg = tmp_path / "x[dim]dg"
+        root = xdg / "hive" / "profiles"
+        root.parent.mkdir(parents=True)
+        root.write_text("x")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+        with (
+            patch("hive_cli.config.loader.find_config_files", return_value=[]),
+            patch(
+                "hive_cli.ui.pickers.profiles.fuzzy_select",
+                return_value=NEW_PROFILE_ITEM_VALUE,
+            ),
+            patch("builtins.input", return_value="work"),
+        ):
+            result = select_profile("claude")
+        assert result is None
+        assert f"{root} is a file, not a folder" in capsys.readouterr().err

@@ -53,7 +53,7 @@ time. Types and dataclasses may be imported by name.
 hive_cli/
   __init__.py            __version__ only (hooks and tests rely on it staying empty)
   app.py                 composition root: lazy command registration, dispatch()/main() → HiveError → exit code
-  core/    paths.py      XDG dirs, runtime dir, socket paths, layouts dir
+  core/    paths.py      XDG dirs, runtime dir, socket paths, layouts dir; need_folder() names a file that sits where a folder is needed
            proc.py       run(argv, *, cwd, timeout, env) → Result; the only subprocess wrapper for captured commands; traced
            hostid.py     this_host() / is_here(): this machine's name in claim owners and ArtifactMeta.host (macOS: LocalHostName via scutil, once per process; accepts older gethostname() names)
            trace.py      HIVE_TRACE=1 phase/spawn timings (stderr)
@@ -173,8 +173,7 @@ hive_cli/
                          agents or every detected one (detect(): the agent's config dir exists); targets() groups
                          agents by folder; install/remove/check; a marker + digest tell current/stale/modified/legacy
                          link/foreign; the two `hive doctor` rows
-            work_skill_files.py  names the file that sits where a skill or profile folder is needed; leftovers of
-                         an interrupted skill install (hidden staging dir): restore or delete when its
+            work_skill_files.py  leftovers of an interrupted skill install (hidden staging dir): restore or delete when its
                          layout and digests prove hive made it, else leave it; tree_digest() (no printing)
             work_tab.py  the ticket tab: mode() (off/open/here/elsewhere from get_mux() and HIVE_TICKET_TAB), open_tab()
                          (create, focus, or reopen the coordinator pane: `hive work coordinator <ref> --repo <repo>`,
